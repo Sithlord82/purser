@@ -166,10 +166,10 @@ you ask it to re-categorize transactions you choose, Purser sends:
 
 - its payee, description and amount
 - your categories and their descriptions
-- the names and paths of your open accounts, offered as transfer targets
 
-Nothing else is sent: no balances, no other transactions, and never your bank
-login or Purser's encryption key. The settings card shows the same list, and
+The category list excludes real accounts. The model can answer `transfer`
+without naming a destination. Purser keeps balances, other transactions, bank
+logins and its encryption key on your server. The settings card shows the same list, and
 Purser's tests keep it in step with what the prompts contain.
 
 By itself Purser sends only transactions that have no category, at most a

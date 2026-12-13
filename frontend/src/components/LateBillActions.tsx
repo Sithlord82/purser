@@ -68,13 +68,9 @@ const isRecurring = (b: Bill) => !!b.schedule_id && !b.one_time;
 export const billName = (b: Bill, entry = false) =>
   b.description || b.payee || (entry ? "Entry" : "Expected payment");
 
-/** Where a row's name opens: the expected row in its register, or the
- * scheduled transactions when it has no account. A hand entry is an actual
- * entry the bank has not shown, in the register's Unmatched view; every
- * other expected row (a schedule occurrence, an uncleared imported row) is a
- * plan, in Upcoming (#1186). `edit` opens the entry's own edit form. */
+/** The register view that contains the row. `edit` opens its own edit form. */
 export function billPath(b: Bill, { edit = false }: { edit?: boolean } = {}): string {
-  const view = b.hand_entry ? "unmatched" : "upcoming";
+  const view = b.pending ? "pending" : b.hand_entry ? "unmatched" : "upcoming";
   return b.account_id
     ? `/accounts/${b.account_id}?status=${view}&start=${b.date}&end=${b.date}&transaction=${b.transaction_id}${edit ? "&edit=1" : ""}`
     : "/schedules";
@@ -466,7 +462,8 @@ export function BillPanel({ bill, panel, actions }: { bill: Bill; panel: PanelKi
   }, [region]);
   const detail = useQuery({ ...expectedQuery(bill.transaction_id), staleTime: 0, gcTime: 0 });
   const { stale } = actions;
-  const settledElsewhere = detail.data && !detail.data.open ? detail.data : null;
+  const open = panel === "find" ? detail.data?.can_match : detail.data?.open;
+  const settledElsewhere = detail.data && !open ? detail.data : null;
   const reported = useRef(false);
   useEffect(() => {
     if (!settledElsewhere || reported.current) return;
@@ -504,7 +501,9 @@ export function BillPanel({ bill, panel, actions }: { bill: Bill; panel: PanelKi
           </div>
         </div>
       )}
-      {detail.data?.open && panel === "find" && <FindPanel bill={bill} detail={detail.data} actions={actions} />}
+      {detail.data && detail.data.can_match && panel === "find" && (
+        <FindPanel bill={bill} detail={detail.data} actions={actions} />
+      )}
       {detail.data?.open && panel === "settle" && <SettlePanel bill={bill} detail={detail.data} actions={actions} />}
       {detail.data?.open && panel === "date" && <DatePanel bill={bill} detail={detail.data} actions={actions} />}
       {detail.data?.open && panel === "skip" && <SkipPanel bill={bill} detail={detail.data} actions={actions} />}

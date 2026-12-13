@@ -75,18 +75,17 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   {
     path: "agents",
     label: "Agents & API",
-    description: "The tokens your agents connect with, browser sign-ins, events, and Ask me before.",
+    description: "Agent tools, API tokens, browser sign-ins and events.",
     group: "agents",
     adminOnly: false,
     // One page had grown to six cards (#771): the tokens agents connect
-    // with, the browser sign-ins, and the agents' event subscriptions. Ask
-    // me before is last (#779): off by default, and of use only with an
-    // agent app that can ask.
+    // with, the browser sign-ins, and the agents' event subscriptions.
     tabs: [
       { path: "", label: "Tokens", adminOnly: false },
       { path: "sign-ins", label: "Sign-ins", adminOnly: false },
       { path: "events", label: "Events", adminOnly: true },
       { path: "ask-before", label: "Ask me before", adminOnly: true },
+      { path: "ui-integration", label: "Agent Purser UI integration", adminOnly: false },
     ],
   },
   {

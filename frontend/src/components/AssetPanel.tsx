@@ -5,9 +5,12 @@ import { api, errorDetail } from "../lib/api";
 import { formatDate } from "../lib/dates";
 import { compareMoney, formatMoney, moneySign } from "../lib/money";
 import { useLedgerToday } from "../lib/clock";
+import type { PayoffOut } from "../lib/loanTypes";
+import { loanPayoffKey } from "../lib/loanQueries";
 import { Button, Card, ErrorText, Input } from "./ui";
 import { useAccounts } from "./AccountsTable";
 import { ASSET_KINDS, AccountIcon, assetKindLabel, type AssetKind } from "./AccountIcon";
+import { LoanFacts, LoanFigures } from "./loans/LoanSummary";
 
 type AccountOut = components["schemas"]["AccountOut"];
 
@@ -22,7 +25,17 @@ const VALUE = /^\d{1,16}(\.\d{1,4})?$/;
  * record a change (+/−, or money put in). Every entry lands in the register
  * below, where a wrong one is undone. A loan gets the same two ways for its
  * balance and nothing else (#815, decision 190). */
-export function AssetPanel({ account }: { account: AccountOut }) {
+export function AssetPanel({
+  account,
+  hasLoanTerms = false,
+  payoff,
+  onEditTerms,
+}: {
+  account: AccountOut;
+  hasLoanTerms?: boolean;
+  payoff?: PayoffOut | null;
+  onEditTerms?: () => void;
+}) {
   const qc = useQueryClient();
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -34,6 +47,7 @@ export function AssetPanel({ account }: { account: AccountOut }) {
     qc.invalidateQueries({ queryKey: ["accounts"] });
     qc.invalidateQueries({ queryKey: ["transactions"] });
     qc.invalidateQueries({ queryKey: ["networth"] });
+    if (account.type === "loan") qc.invalidateQueries({ queryKey: loanPayoffKey(account.id) });
   };
   const done = (message: string) => {
     setOpen(null);
@@ -44,15 +58,17 @@ export function AssetPanel({ account }: { account: AccountOut }) {
 
   if (account.type === "loan") {
     return (
-      <Card className="space-y-3" role="region" aria-label="Loan balance">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <p className="text-sm text-muted-foreground">
-            The balance is the register. Record the balance your lender states, or a change the
-            register does not show (interest, a fee).
-            {account.connection_id &&
-              " This loan follows its lender: an entry you make is kept, and the next sync on or " +
-                "after its date brings the balance back to the lender's figure."}
-          </p>
+      <Card className="space-y-3" role="region" aria-label={hasLoanTerms ? "Loan" : "Loan balance"}>
+        <div className={hasLoanTerms ? "space-y-3" : "flex flex-wrap items-start justify-between gap-3"}>
+          {hasLoanTerms ? <LoanFacts payoff={payoff} /> : (
+            <p className="text-sm text-muted-foreground">
+              The balance is the register. Record the balance your lender states, or a change the
+              register does not show (interest, a fee).
+              {account.connection_id &&
+                " This loan follows its lender: an entry you make is kept, and the next sync on or " +
+                  "after its date brings the balance back to the lender's figure."}
+            </p>
+          )}
           {!closed && (
             <div className="flex flex-wrap gap-2">
               <Button size="sm" onClick={() => setOpen(open === "value" ? null : "value")}>
@@ -65,6 +81,11 @@ export function AssetPanel({ account }: { account: AccountOut }) {
               >
                 Change balance
               </Button>
+              {onEditTerms && (
+                <Button size="sm" variant="ghost" onClick={onEditTerms}>
+                  {hasLoanTerms ? "Edit terms" : "Add loan terms"}
+                </Button>
+              )}
             </div>
           )}
         </div>
@@ -76,6 +97,7 @@ export function AssetPanel({ account }: { account: AccountOut }) {
         )}
         {notice && <p className="text-sm text-muted-foreground" role="status">{notice}</p>}
         <ErrorText>{error}</ErrorText>
+        {hasLoanTerms && payoff && <LoanFigures payoff={payoff} />}
       </Card>
     );
   }
@@ -121,7 +143,7 @@ export function AssetPanel({ account }: { account: AccountOut }) {
               </span>
             </p>
           )}
-          {account.secured_loan_ids.length > 0 && (
+          {account.secured_loan_ids.length > 0 && account.equity != null && (
             <p>
               Equity{" "}
               <span className="font-semibold">

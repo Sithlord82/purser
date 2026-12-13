@@ -80,9 +80,24 @@ def _schedule(client: TestClient, **fields: Any) -> tuple[str, date]:
     return str(instance["transaction_id"]), date.fromisoformat(instance["date"])
 
 
-def _row(client: TestClient, engine: Engine, slot: date, row: tuple[str, int, str]) -> str:
+def _row(
+    client: TestClient,
+    engine: Engine,
+    slot: date,
+    row: tuple[str, int, str],
+    *,
+    transaction_id: uuid.UUID | None = None,
+) -> str:
     amount, days, payee = row
-    return _imported(client, engine, CHECKING, amount, slot + timedelta(days=days), payee=payee)
+    return _imported(
+        client,
+        engine,
+        CHECKING,
+        amount,
+        slot + timedelta(days=days),
+        payee=payee,
+        transaction_id=transaction_id,
+    )
 
 
 def _run(client: TestClient) -> dict[str, int]:
@@ -251,7 +266,12 @@ def test_the_issue_s_transfer_schedule(
         "/accounts", json={"name": "Retirement", "type": "savings", "path": "assets.retirement"}
     )
     assert resp.status_code == 201, resp.text
-    expected_id, slot = _schedule(client, category=None, counterparty_account="assets.retirement")
+    expected_id, slot = _schedule(
+        client,
+        category=None,
+        counterparty_account="assets.retirement",
+        autopost_policy="wait_for_match",
+    )
     _row(client, migrated_engine, slot, P2P)
     _run(client)
     broker = _row(client, migrated_engine, slot, BROKER)
@@ -281,20 +301,15 @@ def test_a_lower_row_in_a_later_sync_replaces_nothing(
 def test_a_row_that_scores_the_same_replaces_nothing(
     seeded: None, client: TestClient, migrated_engine: Engine
 ) -> None:
-    """A row exactly like the proposal's ties with it. The pass's best breaks
-    a tie by id, so rows are added until one sorts after the proposal's row
-    and is the pass's best: tied, it is ambiguous, and the proposal stays."""
+    """The higher ID wins the tie-break, but the ambiguity keeps the first proposal."""
     _, slot = _schedule(client)
-    first = _row(client, migrated_engine, slot, BROKER)
-    _run(client)
-    for _ in range(50):
-        tied = _row(client, migrated_engine, slot, BROKER)
-        _run(client)
-        (live,) = _live(migrated_engine)
-        assert live["posted_id"] == first
-        if tied > first:
-            break
-    assert tied > first
+    first = _row(client, migrated_engine, slot, BROKER, transaction_id=uuid.UUID(int=1))
+    assert _run(client)["proposed"] == 1
+
+    _row(client, migrated_engine, slot, BROKER, transaction_id=uuid.UUID(int=2))
+    assert _run(client)["proposed"] == 0
+    (live,) = _live(migrated_engine)
+    assert live["posted_id"] == first
 
 
 def test_a_row_only_slightly_better_replaces_nothing(
@@ -638,7 +653,7 @@ def _scheduled_bill() -> uuid.UUID:
         session.commit()
         bill: uuid.UUID = session.execute(
             select(Transaction.id).where(
-                Transaction.schedule_id == schedule.id, Transaction.status == "expected"
+                Transaction.schedule_id == schedule.id, Transaction.status == "pending"
             )
         ).scalar_one()
         return bill

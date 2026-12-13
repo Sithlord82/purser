@@ -156,12 +156,37 @@ def test_an_entry_outside_the_row_window_is_no_combination(
     assert sorted(e["days_from_row"] for e in found["entries"]) == [-11, -2]
 
 
+def test_manual_merge_lists_bank_rows_in_both_waiting_directions(
+    clean_db: None, db_session: Session
+) -> None:
+    book = Ledger(db_session)
+    _split(book, 21, "-100.00")
+    _split(book, 20, "200.00")
+    deposit = book.row(book.plan, "100.00", 1)
+    withdrawal = book.row(book.plan, "-200.00", 1)
+    db_session.flush()
+
+    item = _only(db_session, book)
+    assert item["combinations"] == []
+    assert {row["transaction_id"] for row in item["rows"]} == {
+        str(deposit.id),
+        str(withdrawal.id),
+    }
+
+
 def test_one_entry_that_fits_alone_is_the_one_to_one_cards(
     clean_db: None, db_session: Session
 ) -> None:
     book = Ledger(db_session)
     alone = _split(book, 10, "-100.00")
-    exact = book.row(book.plan, "100.00", 1)
+    fetch = RawFetch(
+        connection_id=book.connection.id,
+        content_hash=uuid.uuid4().hex,
+        payload_enc=crypto.encrypt_json({"accounts": []}),
+    )
+    db_session.add(fetch)
+    db_session.flush()
+    exact = book.row(book.plan, "100.00", 1, source_fetch_id=fetch.id)
     db_session.flush()
     # One entry, one row of its amount: never a combination.
     assert _only(db_session, book)["combinations"] == []

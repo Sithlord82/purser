@@ -124,8 +124,9 @@ class TestMarkAndUnmark:
     ) -> None:
         row = _post(admin_client, BROKER, "-250.00", payee="YOU BOUGHT")
         marked = _mark(admin_client, row["id"]).json()
-        assert marked["id"] != row["id"]  # the correction pair's replacement
-        assert marked["reverses_id"] is not None
+        assert marked["id"] == row["id"]
+        history = admin_client.get(f"/transactions/{row['id']}/history").json()
+        assert any(change["reversal_revision_id"] for change in history["changes"])
         assert marked["securities_trade"] is True
         # Spending reports never count it.
         summary = ledger.spending_summary(db_session, group_by="category")
@@ -312,7 +313,7 @@ class TestRules:
         trades = [t for t in listed if t["securities_trade"]]
         assert len(trades) == 2 and all(not t["securities_trade_locked"] for t in trades)
         assert other["id"] in {t["id"] for t in listed if not t["securities_trade"]}
-        assert {t["id"] for t in trades}.isdisjoint({r["id"] for r in rows})  # corrected
+        assert {t["id"] for t in trades} == {r["id"] for r in rows}
 
     def test_the_nightly_pass_marks_uncategorized_rows(
         self, broker: dict[str, str], admin_client: TestClient, db_session: Session

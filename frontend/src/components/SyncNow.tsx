@@ -134,10 +134,13 @@ export type SyncNow = ReturnType<typeof useSyncNow>;
 
 /** What a sync of one connection covers, from the provider's trait: a Plaid
  * link is one bank login; a SimpleFIN connection may hold several banks. */
-export function connectionScope(connection: HealthOut): string {
-  return connection.one_login
-    ? "Syncs every account at this bank login"
-    : `Syncs every account on this ${providerName(connection.provider)} connection`;
+export function connectionScope(
+  connection: HealthOut,
+  { includeProvider = true }: { includeProvider?: boolean } = {},
+): string {
+  if (connection.one_login) return "Syncs every account at this bank login";
+  const provider = includeProvider ? `${providerName(connection.provider)} ` : "";
+  return `Syncs every account on this ${provider}connection`;
 }
 
 /** When the day's requests are used on every connection a sync would reach,
@@ -190,13 +193,15 @@ function newRows(n: number): string {
   return n > 0 ? plural(n, "new transaction", "new transactions") : "No new transactions";
 }
 
-/** "<provider> reported with the latest sync: see Connections", the words
- * the Connections page heads the same messages with. */
-function Reported({ providers }: { providers: string[] }) {
+/** The Accounts summary identifies the connection providers. The account
+ * page already shows its provider in the header. */
+function Reported({ providers }: { providers?: string[] }) {
+  const message = providers
+    ? `${providers.map(providerName).join(" and ")} reported with the latest sync:`
+    : "To review sync issues,";
   return (
     <>
-      {" · "}
-      {providers.map(providerName).join(" and ")} reported with the latest sync:{" "}
+      {" · "}{message}{" "}
       <Link to="/settings/connections" className="text-primary underline">
         see Connections
       </Link>
@@ -236,7 +241,7 @@ export function SyncResult({
       <p role="status" className={cn("text-[13px] text-muted-foreground", className)}>
         {newRows(imported)}
         {imported === 0 && account?.balance_date && ` · Bank last reported ${formatDate(account.balance_date)}`}
-        {issues.length > 0 && <Reported providers={issues} />}
+        {issues.length > 0 && <Reported />}
       </p>
     );
   }

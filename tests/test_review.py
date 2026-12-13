@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from purser import crypto, review
 from tests.conftest import today
+from tests.revision_rows import exact_revision
 
 UNCATEGORIZED = review.REASON_UNCATEGORIZED
 ADJUSTMENT = review.REASON_ADJUSTMENT
@@ -101,6 +102,7 @@ def _manual(
     amount: str = "-10.00",
     status: str = "posted",
     headers: dict[str, str] | None = None,
+    days: int = 0,
 ) -> dict[str, Any]:
     resp = client.post(
         "/transactions",
@@ -109,7 +111,7 @@ def _manual(
             "account": "assets.checking",
             "category": category,
             "amount": amount,
-            "date": today().isoformat(),
+            "date": (today() + timedelta(days=days)).isoformat(),
             "payee": "Synthetic Manual Payee",
             "status": status,
         },
@@ -134,8 +136,7 @@ ALL_STATUSES = ["expected", "pending", "posted", "void"]
 
 
 def _all_rows(client: TestClient, **params: object) -> list[dict[str, Any]]:
-    """Every row the API will show — all statuses, correction chains
-    uncollapsed — paged through so nothing hides past `limit`."""
+    """Page through every current row in every status."""
     items: list[dict[str, Any]] = []
     offset = 0
     while True:
@@ -143,7 +144,6 @@ def _all_rows(client: TestClient, **params: object) -> list[dict[str, Any]]:
             "/transactions",
             params={
                 "status": ALL_STATUSES,
-                "include_collapsed": True,
                 "limit": 200,
                 "offset": offset,
                 **params,
@@ -359,7 +359,7 @@ class TestUncategorized:
         assert row is not None and successor is not None
         reconcile.void_pending(db_session, row, successor=successor)
         db_session.commit()
-        assert _detail(client, pending)["status"] == "void"
+        assert exact_revision(pending)["status"] == "void"
         assert _assert_one_predicate(client, db_session) == {}
 
     def test_a_corrected_row_that_is_still_uncategorized_still_needs_review(
@@ -373,7 +373,7 @@ class TestUncategorized:
         resp = client.patch(f"/transactions/{original}", json={"description": "Synthetic note"})
         assert resp.status_code == 200, resp.text
         head = resp.json()
-        assert head["id"] != str(original)
+        assert head["id"] == str(original)
         assert head["origin"] == "human" and head["source_fetch_id"] is None
         assert head["review_reason"] == UNCATEGORIZED
         # The original and its reversal are never asked about.
@@ -751,8 +751,10 @@ class TestOnePredicate:
     ) -> None:
         feed = _feed_row(db_session)
         pending = _feed_row(db_session, status="pending")
-        recategorized = _correct(db_session, _feed_row(db_session), "expenses.dining")
-        still_uncategorized = _correct(db_session, _feed_row(db_session), "expenses.uncategorized")
+        recategorized = _feed_row(db_session)
+        still_uncategorized = _feed_row(db_session)
+        _correct(db_session, recategorized, "expenses.dining")
+        _correct(db_session, still_uncategorized, "expenses.uncategorized")
         db_session.commit()
         adjustment = _adjustment(client, seeded)
         _manual(client)
@@ -795,11 +797,11 @@ class TestOnePredicate:
             head = tx_id
             if correction is not None and status == "posted":
                 head = _correct(db_session, tx_id, correction)
-            heads.append(str(head))
+            heads.append(str(tx_id))
             category = correction if head != tx_id else "expenses.uncategorized"
             assert category is not None
             if from_feed and category.endswith("uncategorized"):
-                want[str(head)] = UNCATEGORIZED
+                want[str(tx_id)] = UNCATEGORIZED
         db_session.commit()
         flagged = _assert_one_predicate(client, db_session)
         assert {h: flagged.get(h) for h in heads} == {h: want.get(h) for h in heads}
@@ -920,9 +922,8 @@ class TestUncategorizedOther:
         _correct(session, corrected, "expenses.groceries")
         session.commit()
         manual = _manual(client)
-        # A purchase entered ahead of the bank with no category: expected,
-        # so never counted (and never listed by the link).
-        _manual(client, status="expected")
+        # An upcoming purchase enters the count only on its date.
+        _manual(client, status="expected", days=1)
         return {"bank": bank, "rows": {old_file, file_income, uuid.UUID(manual["id"])}}
 
     def test_counts_the_rows_that_need_no_review_on_every_read(

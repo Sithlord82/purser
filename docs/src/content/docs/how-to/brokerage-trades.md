@@ -141,8 +141,9 @@ feed, and it never fires on data it cannot trust:
   the broker shows the money only once its row arrives, so the waiting
   entries' amount is held back, while any other difference is still adjusted
   (when nothing else is left the sync records `split_entries_waiting`). When
-  the row settles the entry the account is in step; **Keep** an entry whose
-  row will never come and the next sync adjusts it (see
+  the row settles the entry the account is in step. A split you make by
+  editing a file-imported transaction follows the same rule. **Keep** an
+  entry whose row will never come and the next sync can adjust it (see
   [Split a transaction](../../how-to/split-transactions/#settle-an-account-line));
 - the same sync already adjusted the account.
 

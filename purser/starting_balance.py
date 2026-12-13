@@ -53,7 +53,7 @@ from itertools import pairwise
 from typing import Any
 
 import structlog
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from purser import audit, clock, events, ledger
@@ -313,7 +313,7 @@ def _refuse(code: str, message: str) -> StartingBalanceError:
     return StartingBalanceError(message, code=code)
 
 
-def _bank_snapshot(session: Session, account: Account) -> tuple[Any, Any]:
+def _bank_snapshot(session: Session, account: Account) -> tuple[Any, Any, drift.DriftComparison]:
     """The bank's latest balance for ``account`` and the sync fetch it came
     from, refusing (``StartingBalanceError``) where it cannot be used."""
     from purser.feed import snapshot as snapshot_service
@@ -325,8 +325,8 @@ def _bank_snapshot(session: Session, account: Account) -> tuple[Any, Any]:
             f"{account.path} is a {account.type} account; a starting balance from the bank "
             f"is for {', '.join(sorted(drift.ELIGIBLE_TYPES))} accounts",
         )
-    snap = snapshot_service.account_snapshot(session, account)
-    if snap.status != "ok" or snap.comparison is None or snap.balance is None:
+    snap = snapshot_service.bank_report(session, account, clock.ledger_today())
+    if snap.status != "ok" or snap.comparison_unavailable is not None or snap.balance is None:
         why = snap.comparison_unavailable or snap.status
         raise _refuse(
             str(why),
@@ -342,7 +342,45 @@ def _bank_snapshot(session: Session, account: Account) -> tuple[Any, Any]:
     assert account.connection_id is not None  # snapshot status ok
     raw = latest_sync_fetch(session, account.connection_id)
     assert raw is not None  # snapshot status ok
-    return snap, raw
+    # Local entries belong in the register, alongside the bank's starting figure.
+    comp = drift.live_compare(session, account=account, sf_account={"balance": snap.balance})
+    assert comp is not None
+    return snap, raw, comp
+
+
+def _bank_anchor_sums(session: Session, account: Account) -> tuple[Decimal, Decimal]:
+    from purser import clearing, due_entries, merges, transfers
+
+    sides = clearing.balance_sides(session, [account], clock.ledger_today())
+    local = {
+        tx_id: side.amount
+        for (tx_id, _), side in sides.items()
+        if side.mark.status == "not_cleared"
+    }
+    local_pending = set(
+        session.scalars(
+            select(Transaction.id).where(
+                Transaction.id.in_(local),
+                Transaction.status == "pending",
+                due_entries.open_clause(),
+                or_(
+                    Transaction.split_account_id.is_(None),
+                    Transaction.split_account_id == account.id,
+                ),
+            )
+        )
+    )
+    held_posted = Decimal(0)
+    held_pending = sum((local[tx_id] for tx_id in local_pending), Decimal(0))
+    for entry in merges.waiting_entries(session, account_ids=[account.id]):
+        held_pending += entry.leg
+        if entry.head.status == "posted":
+            held_posted += entry.leg
+    posted, included, _ = drift._ledger_sums(session, [account.id]).get(
+        account.id, (Decimal(0), Decimal(0), None)
+    )
+    posted_offset, included_offset = transfers.entered_bank_offsets(session, account.id)
+    return posted + posted_offset - held_posted, included + included_offset - held_pending
 
 
 def set_from_bank(
@@ -365,9 +403,9 @@ def set_from_bank(
     existing = get(session, account.id)
     if existing is not None:
         return _describe(session, account, existing)
-    snap, raw = _bank_snapshot(session, account)
-    comp = snap.comparison
-    basis = comp.basis if comp.basis_pinned else _fresh_basis(session, account)
+    snap, raw, comp = _bank_snapshot(session, account)
+    posted, pending = _bank_anchor_sums(session, account)
+    basis = comp.basis if comp.pinned else _fresh_basis(session, account)
     _, earliest = _history(session, account.id)
     horizon = earliest or snap.balance_date or clock.ledger_today()
     row = AccountStartingBalance(
@@ -376,8 +414,8 @@ def set_from_bank(
         raw_fetch_id=raw.id,
         balance_date=snap.balance_date,
         reported=_q(snap.balance),
-        posted_before=_q(comp.posted_balance),
-        pending_before=_q(comp.pending_inclusive_balance),
+        posted_before=_q(posted),
+        pending_before=_q(pending),
         basis=basis,
         horizon=horizon,
         amount=_q(Decimal(0)),
@@ -439,13 +477,13 @@ def reset_from_bank(
         )
     if account.closed_at is not None:
         raise ledger.LedgerError(f"{account.path} is closed (read-only); reopen it first")
-    snap, raw = _bank_snapshot(session, account)
-    comp = snap.comparison
+    snap, raw, comp = _bank_snapshot(session, account)
     current = _q(Decimal(row.amount))
     # The ledger's sums less the entry itself: what the account holds besides it.
-    posted_before = _q(comp.posted_balance - current)
-    pending_before = _q(comp.pending_inclusive_balance - current)
-    basis = comp.basis if comp.basis_pinned else _fresh_basis(session, account)
+    posted, pending = _bank_anchor_sums(session, account)
+    posted_before = _q(posted - current)
+    pending_before = _q(pending - current)
+    basis = comp.basis if comp.pinned else _fresh_basis(session, account)
     _, earliest = _history(session, account.id)
     reported = _q(snap.balance)
     amount = _q(reported - (posted_before if basis == drift.POSTED_ONLY else pending_before))
@@ -888,6 +926,23 @@ def counted_for_line(
     was_pending = then.status == core.Status.PENDING.value or (
         then.status == core.Status.VOID.value and then.superseded_by is not None
     )
+    from purser import hand_entries, merges
+
+    if (
+        path is not None
+        and then.split_account_id is not None
+        and then.split_account_id != account_id
+    ):
+        if merges._written_split(then):
+            cover = merges.coverage(session, path)
+            if cover.start is None or (then.split_line_date or then.date) >= cover.start:
+                amount = _q(Decimal(0))
+    elif (
+        was_pending
+        and then.source_fetch_id is None
+        and (then.schedule_id is not None or hand_entries.entered_by_hand(then))
+    ):
+        amount = _q(Decimal(0))
     if was_pending and _edited_since(session, then, row.created_at):
         raise _refuse(
             "cannot_tell",

@@ -39,8 +39,12 @@ Splitting needs the `write` scope. A split is never a transfer.
 
 `get_transaction(transaction_id)` shows a split's lines in the same shape;
 `unsplit_transaction(transaction_id)` removes it (refused while a merge
-settles one of its lines: `unmerge` first). The bank's own pending row is
-split only after it posts.
+settles one of its lines: `unmerge` first). A manual transaction can have
+account lines while it waits for its bank row. A pending split carries when
+Purser links its posted row. Set `takes_difference: true` on one category
+line to give it any amount difference, or leave it unset to use the largest
+category line in the transaction's direction. Account lines retain their
+amounts and clearing state.
 
 ## Split entries: when the contribution arrives later
 

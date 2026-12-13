@@ -8,6 +8,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from purser import transaction_identity
 from purser.mcp._registry import _principal, _run, _token_row, audited_tool
 from purser.privacy import NOTHING, Emits
 
@@ -67,7 +68,7 @@ async def accept_reconciliation_adjustment(
 
         accepted = reconciliation.accept_adjustment(
             session,
-            tx_id=uuid.UUID(transaction_id),
+            tx_id=transaction_identity.resolve(session, uuid.UUID(transaction_id)),
             token=_token_row(session, _principal()),
             note=note,
         )
@@ -89,20 +90,22 @@ async def recategorize_with_ai(transaction_ids: list[str], dry_run: bool = False
     100 ids a call). Use it when the person asks for the model's answer on
     particular rows; when you know the category yourself, set it with
     update_transaction. Each transaction is one request from Purser to that
-    provider (its payee, description and amount, and the category and
-    account names). The model is asked directly: rules and earlier choices
+    provider (its payee, description and amount, plus the category paths and
+    their descriptions). A row held for a scheduled transfer is skipped.
+    The model can answer transfer. Purser records the answer, leaves the
+    category as it was, and handles linking through its own transfer matching.
+    The model is asked directly: rules and earlier choices
     for the payee are not consulted. Each transaction sent, dry runs
     included, counts toward the daily limit automatic categorization uses:
     the call is refused when the limit is 0 or already reached, and past
     the limit the rest answer not_asked (limit: left_out, remaining_today,
-    resets_at). An
-    answer is applied only at or above the
-    confidence floor (at least 0.85 for a transfer, shown as [account path]):
+    resets_at). A category answer applies at or above the confidence floor:
     a pending transaction changes in place, a posted one becomes a reversal
-    plus a replacement, and current_id is the transaction that carries the
-    category now. results has one entry per id, in order, with outcome:
+    plus a replacement. current_id is the stable ID of the transaction with
+    the updated category. results has one entry per id, in order, with outcome:
     changed (old_category, new_category, confidence), unchanged (the model
-    chose the category it has), below_confidence (suggested_category,
+    chose the category it has), transfer (the model identified a transfer),
+    below_confidence (suggested_category,
     confidence, threshold; nothing written), no_answer (the reply was
     unusable), refused (the transaction cannot take the answer; reason),
     skipped (never sent: a split, a transfer, a securities trade, a balance

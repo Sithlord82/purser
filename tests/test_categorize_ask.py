@@ -28,6 +28,7 @@ from purser import appsettings, categorize, crypto, ledger
 from purser.core import ledger as core
 from purser.feed import trueup
 from tests.conftest import PinnedClock, today
+from tests.revision_rows import exact_revision, live_revision_id
 from tests.test_brokerage_trades import _deposit, _feed_broker, _fetch, _sf, _snapshot
 from tests.test_mcp import LiveServer, _mcp_call
 from tests.test_mcp import live_server as live_server
@@ -872,6 +873,9 @@ class TestNoTransactionWhileAsking:
         assert len(provider.prompts) == 5
         assert client.get("/categorize/status").json()["asked_today"] == 4
 
+    @pytest.mark.parametrize(
+        ("answer", "outcome"), [(GROCERIES, "refused"), ("transfer", "transfer")]
+    )
     def test_a_row_that_becomes_busy_while_the_provider_answers_is_counted(
         self,
         book: dict[str, str],
@@ -879,14 +883,17 @@ class TestNoTransactionWhileAsking:
         provider: Provider,
         monkeypatch: pytest.MonkeyPatch,
         migrated_engine: Engine,
+        answer: str,
+        outcome: str,
     ) -> None:
         """#935: every request that is made counts against the day. A row
         another writer took while the request was on the wire keeps its
-        state; the answer is recorded as refused and is not asked again."""
+        state and Purser remembers the outcome."""
         from purser import db
         from purser.models import Transaction
 
         _ai(monkeypatch, limit=5)
+        provider.reply = _reply(answer, 0.9)
         row = _row(client, "Example Shop")
         holder = db.get_sessionmaker()()
 
@@ -902,12 +909,72 @@ class TestNoTransactionWhileAsking:
             holder.rollback()
             holder.close()
         assert (stats["ai"], stats["unresolved"], stats["deferred"]) == (0, 1, 0)
-        assert [a["outcome"] for a in _asks(migrated_engine)] == ["refused"]
+        assert [a["outcome"] for a in _asks(migrated_engine)] == [outcome]
+        assert _audits(migrated_engine, "categorize.ask")[0]["after"]["outcome"] == outcome
         assert client.get("/categorize/status").json()["asked_today"] == 1
         assert _category(client, row) == UNCATEGORIZED
         provider.during = None
         assert _run(client)["unresolved"] == 1
         assert len(provider.prompts) == 1
+
+    def test_the_pass_skips_a_purged_row_and_records_the_next_transfer_answer(
+        self,
+        book: dict[str, str],
+        client: TestClient,
+        provider: Provider,
+        monkeypatch: pytest.MonkeyPatch,
+        migrated_engine: Engine,
+    ) -> None:
+        from sqlalchemy import select
+        from sqlalchemy.exc import OperationalError
+
+        from purser.admin.account_delete import execute_delete
+        from purser.models import Transaction
+
+        _ai(monkeypatch)
+        provider.reply = _reply("transfer", 0.9)
+        survivor = _row(
+            client, "Example Older Transfer", account=SAVINGS, on=today() - timedelta(days=1)
+        )
+        _row(client, "Example Transfer")
+
+        def purge(payee: str) -> None:
+            if payee == "Example Transfer":
+                with Session(migrated_engine) as deletion:
+                    account = ledger.resolve_account(deletion, CHECKING)
+                    assert (
+                        execute_delete(deletion, account, actor_token_id=None)[
+                            "transactions_deleted"
+                        ]
+                        == 1
+                    )
+                    deletion.commit()
+
+        record_ask = categorize._record_ask
+
+        def check_ask_lock(session: Session, tx_id: uuid.UUID, *args: Any, **kwargs: Any) -> None:
+            # A deletion that tries after the existence check must wait
+            # until the ask and its audit record commit.
+            with Session(migrated_engine) as deletion:
+                with pytest.raises(OperationalError) as locked:
+                    deletion.execute(
+                        select(Transaction.id)
+                        .where(Transaction.id == tx_id)
+                        .with_for_update(nowait=True)
+                    )
+                assert getattr(locked.value.orig, "sqlstate", None) == "55P03"
+            record_ask(session, tx_id, *args, **kwargs)
+
+        provider.during = purge
+        monkeypatch.setattr(categorize, "_record_ask", check_ask_lock)
+
+        stats = _run(client)
+        assert (stats["ai"], stats["unresolved"]) == (0, 1)
+        assert provider.payees == ["Example Transfer", "Example Older Transfer"]
+        (ask,) = _asks(migrated_engine)
+        assert (ask["transaction_id"], ask["outcome"]) == (survivor, "transfer")
+        (audit,) = _audits(migrated_engine, "categorize.ask")
+        assert (audit["entity_id"], audit["after"]["outcome"]) == (survivor, "transfer")
 
     def test_the_pass_does_not_overwrite_a_row_changed_while_the_provider_answers(
         self,
@@ -928,6 +995,9 @@ class TestNoTransactionWhileAsking:
         assert [a["outcome"] for a in _asks(migrated_engine)] == ["refused"]
         assert _audits(migrated_engine, "transaction.categorize") == []
 
+    @pytest.mark.parametrize(
+        ("answer", "outcome"), [(GROCERIES, "refused"), ("transfer", "transfer")]
+    )
     def test_an_ask_does_not_overwrite_a_row_changed_while_the_provider_answers(
         self,
         book: dict[str, str],
@@ -935,21 +1005,32 @@ class TestNoTransactionWhileAsking:
         provider: Provider,
         monkeypatch: pytest.MonkeyPatch,
         migrated_engine: Engine,
+        answer: str,
+        outcome: str,
     ) -> None:
         _ai(monkeypatch)
         changed = _row(client, "Example Shop")
         steady = _row(client, "Example Market")
+
+        def reply(payee: str) -> str:
+            return _reply(answer if payee == "Example Shop" else GROCERIES, 0.9)
+
+        provider.reply = reply
         provider.during = lambda payee: (
             _set_category(migrated_engine, changed, book[UNCATEGORIZED], book[DINING])
             if payee == "Example Shop"
             else None
         )
         out = _ask(client, [changed, steady])
-        assert [r["outcome"] for r in out["results"]] == ["refused", "changed"]
-        assert "changed while" in out["results"][0]["reason"]
+        assert [r["outcome"] for r in out["results"]] == [outcome, "changed"]
+        if outcome == "refused":
+            assert "changed while" in out["results"][0]["reason"]
+        else:
+            assert out["results"][0]["category"] == DINING
         assert _category(client, changed) == DINING
         assert _category(client, steady) == GROCERIES
-        assert [a["outcome"] for a in _asks(migrated_engine)] == ["refused", "applied"]
+        assert [a["outcome"] for a in _asks(migrated_engine)] == [outcome, "applied"]
+        assert _audits(migrated_engine, "categorize.ask")[0]["after"]["outcome"] == outcome
 
 
 # --------------------------------------------------------------------------
@@ -1078,7 +1159,7 @@ class TestAskOnRequest:
             GROCERIES,
         )
         replacement = result["current_id"]
-        assert replacement != tx_id
+        assert replacement == tx_id
         now_row = client.get(f"/transactions/{replacement}").json()
         assert (now_row["category_path"], now_row["status"], now_row["origin"]) == (
             GROCERIES,
@@ -1087,26 +1168,26 @@ class TestAskOnRequest:
         )
         assert now_row["amount"] == "-25.0000"
         # The posted original is untouched; a reversal stands between them.
-        assert _category(client, tx_id) == DINING
+        assert exact_revision(tx_id)["category_path"] == DINING
         with migrated_engine.connect() as conn:
             reversal = conn.execute(
                 text("SELECT id::text FROM transactions WHERE reverses_id = :id"), {"id": tx_id}
             ).scalar_one()
             chained = conn.execute(
                 text("SELECT reverses_id::text FROM transactions WHERE id = :id"),
-                {"id": replacement},
+                {"id": live_revision_id(replacement)},
             ).scalar_one()
         assert chained == reversal
         (row,) = _audits(migrated_engine, "transaction.categorize")
         assert row["entity_id"] == tx_id
         assert row["after"]["requested"] is True and row["after"]["source"] == "ai"
-        assert row["after"]["replacement_id"] == replacement
+        assert row["after"]["replacement_id"] == live_revision_id(replacement)
         # The ask is on record against the row that was asked.
         (ask,) = _asks(migrated_engine)
         assert (ask["transaction_id"], ask["outcome"]) == (tx_id, "applied")
-        # The original is no longer the current row: asking about it again is skipped.
+        # The saved ID asks about the active row with the updated category.
         (again,) = _ask(client, [tx_id])["results"]
-        assert again["outcome"] == "skipped" and "replaced" in again["reason"]
+        assert again["outcome"] == "unchanged"
 
     def test_unchanged_when_the_model_agrees(
         self,
@@ -1158,7 +1239,43 @@ class TestAskOnRequest:
         assert _audits(migrated_engine, "transaction.categorize") == []
         assert [a["outcome"] for a in _asks(migrated_engine)] == ["below_confidence"]
 
-    def test_an_account_answer_needs_the_higher_bar(
+    @pytest.mark.parametrize("category", [DINING, UNCATEGORIZED])
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_transfer_answer_is_recorded_without_a_ledger_change(
+        self,
+        book: dict[str, str],
+        client: TestClient,
+        provider: Provider,
+        monkeypatch: pytest.MonkeyPatch,
+        migrated_engine: Engine,
+        category: str,
+        dry_run: bool,
+    ) -> None:
+        _ai(monkeypatch)
+        tx_id = _row(client, "Example Transfer", category=category, status="posted")
+        provider.reply = _reply("transfer", 0.9)
+        result = _ask(client, [tx_id], dry_run=dry_run)
+        assert result["results"] == [
+            {
+                "transaction_id": tx_id,
+                "outcome": "transfer",
+                "category": category,
+                "suggested_category": "transfer",
+                "confidence": 0.9,
+            }
+        ]
+        assert result["counts"]["transfer"] == 1
+        row = client.get(f"/transactions/{tx_id}").json()
+        assert row["status"] == "posted" and row["category_path"] == category
+        assert row["is_transfer"] is False
+        assert _audits(migrated_engine, "transaction.categorize") == []
+        (ask,) = _asks(migrated_engine)
+        assert (ask["outcome"], ask["suggested_path"]) == ("transfer", "transfer")
+        (audit,) = _audits(migrated_engine, "categorize.ask")
+        assert audit["after"]["outcome"] == "transfer"
+        assert "assets.savings" not in provider.prompts[-1]
+
+    def test_real_account_answer_is_unusable_on_request(
         self,
         book: dict[str, str],
         client: TestClient,
@@ -1167,23 +1284,10 @@ class TestAskOnRequest:
     ) -> None:
         _ai(monkeypatch)
         tx_id = _row(client, "Example Transfer", category=DINING)
-        provider.reply = _reply(f"[{SAVINGS}]", 0.8)  # above 0.7, below 0.85
-        (held,) = _ask(client, [tx_id])["results"]
-        assert (held["outcome"], held["threshold"]) == ("below_confidence", 0.85)
-        assert client.get(f"/transactions/{tx_id}").json()["is_transfer"] is False
-
-        provider.reply = _reply(f"[{SAVINGS}]", 0.9)
-        (moved,) = _ask(client, [tx_id])["results"]
-        assert (moved["outcome"], moved["old_category"], moved["new_category"]) == (
-            "changed",
-            DINING,
-            f"[{SAVINGS}]",
-        )
-        row = client.get(f"/transactions/{moved['current_id']}").json()
-        assert row["is_transfer"] is True and row["transfer_account_path"] == SAVINGS
-        # The row's own account is never offered as a transfer target.
-        assert f"[{CHECKING}]" not in provider.prompts[-1]
-        assert f"[{SAVINGS}]" in provider.prompts[-1]
+        provider.reply = _reply(f"[{SAVINGS}]", 0.99)
+        (result,) = _ask(client, [tx_id])["results"]
+        assert result == {"transaction_id": tx_id, "outcome": "no_answer", "category": DINING}
+        assert _category(client, tx_id) == DINING
 
     def test_the_floor_setting_moves_the_bar(
         self,
@@ -1442,7 +1546,7 @@ NOT_A_CONFIDENCE = {
     "string_percent": '"95"',
     "string_word": '"high"',
 }
-ANSWERS = {"category": GROCERIES, "account": f"[{SAVINGS}]"}
+ANSWERS = {"category": GROCERIES, "transfer": "transfer"}
 
 
 class TestConfidenceOutOfRange:
@@ -1533,10 +1637,10 @@ class TestConfidenceOutOfRange:
         """The bound is inclusive (1, an integer in JSON, is a confidence), and
         a quoted number counts: small local models often quote theirs."""
         _ai(monkeypatch)
-        provider.reply = f'{{"category": "[{SAVINGS}]", "confidence": {confidence}}}'
+        provider.reply = f'{{"category": "{GROCERIES}", "confidence": {confidence}}}'
         tx_id = _row(client, "Example Transfer")
         assert _run(client)["ai"] == 1
-        assert client.get(f"/transactions/{tx_id}").json()["is_transfer"] is True
+        assert _category(client, tx_id) == GROCERIES
         (ask,) = _asks(migrated_engine)
         assert (ask["outcome"], ask["confidence"]) == ("applied", stored)
 
@@ -1702,8 +1806,9 @@ class TestSkippedRows:
             f"/transactions/{tx_id}", json={"category": GROCERIES, "account": CHECKING}
         )
         assert corrected.status_code == 200, corrected.text
-        assert corrected.json()["id"] != tx_id
-        assert "replaced" in self._skipped(client, provider, tx_id)
+        assert corrected.json()["id"] == tx_id
+        (again,) = _ask(client, [tx_id])["results"]
+        assert again["outcome"] == "unchanged"
 
 
 # --------------------------------------------------------------------------
@@ -2015,6 +2120,35 @@ class TestMcpTool:
         )
         assert "error" in denied and "scope" in denied["error"]
         assert len(provider.prompts) == sent
+
+    def test_transfer_outcome_is_visible_through_mcp(
+        self,
+        book: dict[str, str],
+        admin_client: TestClient,
+        live_server: LiveServer,
+        provider: Provider,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _ai(monkeypatch)
+        provider.reply = _reply("transfer", 0.9)
+        token = admin_client.post(
+            "/tokens", json={"name": "agent", "scopes": ["read", "write"]}
+        ).json()["token"]
+        tx_id = _row(admin_client, "Example Transfer")
+        (answer,) = _mcp_call(
+            live_server.url, token, [("recategorize_with_ai", {"transaction_ids": [tx_id]})]
+        )
+        assert answer["results"] == [
+            {
+                "transaction_id": tx_id,
+                "outcome": "transfer",
+                "category": UNCATEGORIZED,
+                "suggested_category": "transfer",
+                "confidence": 0.9,
+            }
+        ]
+        assert answer["counts"]["transfer"] == 1
+        assert _category(admin_client, tx_id) == UNCATEGORIZED
 
     def test_the_tool_is_held_to_the_daily_limit(
         self,

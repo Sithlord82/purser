@@ -469,6 +469,24 @@ class TestBasis:
         assert switched is not None and switched.basis == drift.POSTED_ONLY
 
 
+def test_setting_and_resetting_starting_balance_include_future_postings(
+    db_session: Session,
+) -> None:
+    account, category = _fed(
+        db_session,
+        bank_balance="100",
+        rows=[(0, Decimal("100"), core.Status.POSTED), (-1, Decimal("-10"), core.Status.POSTED)],
+    )
+    set_result = starting_balance.set_from_bank(
+        db_session, account_id=account.id, actor_token_id=None
+    )
+    assert set_result.amount == Decimal("10")
+    _row(db_session, account, category, Decimal("-15"), today() + timedelta(days=2))
+    reset = starting_balance.reset_from_bank(db_session, account_id=account.id, actor_token_id=None)
+    assert reset.amount == Decimal("25")
+    assert _total(db_session, account) == Decimal("100")
+
+
 class TestRefusals:
     def _refused(self, session: Session, account: Account) -> str:
         with pytest.raises(starting_balance.StartingBalanceError) as caught:
@@ -823,7 +841,7 @@ class TestOlderHistory:
         [entry] = _starting_rows(harness.client)
         assert Decimal(entry["amount"]) == BANK - ROWS_SUM
         balance = _balance(harness.client, mapped["account_id"])
-        assert Decimal(balance["bank_snapshot"]["comparison"]["difference"]) == Decimal("50.00")
+        assert Decimal(balance["bank_snapshot"]["comparison"]["difference"]) == Decimal("-50.00")
 
 
 class TestSeveralAccounts:

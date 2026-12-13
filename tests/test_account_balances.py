@@ -271,13 +271,7 @@ class TestAccountSurfaces:
         """A projection must begin at the number the register headline above
         it shows (decision 50) — so it carries the market value too.
 
-        The headline (`GET /accounts/{id}`) is the right comparison, not
-        `GET /accounts/{id}/balance`: the headline's basis is the LIVE
-        postings sum and the balance endpoint's is the stored running balance
-        at a date. They differ deliberately on future-dated rows, and the
-        forecast must use the live basis or a future-dated *pending* row —
-        which is not an `expected` row, so the event loop never sees it —
-        would vanish from the projection entirely.
+        A future manual transaction enters the projection on its date.
         """
         brokerage = seeded["assets.brokerage"]
         resp = client.post(
@@ -296,9 +290,14 @@ class TestAccountSurfaces:
         headline = Decimal(client.get(f"/accounts/{brokerage}").json()["balance"])
         forecast = client.get("/forecast", params={"account": "assets.brokerage"}).json()
         assert Decimal(forecast["start_balance"]) == headline
-        # The future-dated pending row is inside the live basis, and the
-        # market value rode along on top of it.
-        assert headline == Decimal("-500.00") + Decimal("2625.00")
+        assert headline == Decimal("2625.00")
+        (event,) = [
+            e
+            for day in forecast["days"]
+            for e in day["events"]
+            if e["transaction_id"] == resp.json()["id"]
+        ]
+        assert Decimal(event["amount"]) == Decimal("-500.00")
 
     def test_series_branches_on_account_type(
         self, seeded: dict[str, str], client: TestClient, db_session: Session

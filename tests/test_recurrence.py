@@ -33,7 +33,7 @@ def _monthly(day: int, months: int, end: date = TODAY) -> list[date]:
 
 class TestCadences:
     def test_semi_monthly_payroll_with_variable_net_pay(self) -> None:
-        # Accenture: the 6th and the 20th, net pay swinging with deductions.
+        # An employer paying on the 6th and the 20th, net pay swinging with deductions.
         dates = []
         for months_back in range(3, -1, -1):
             m = TODAY.month - months_back

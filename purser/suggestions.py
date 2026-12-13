@@ -78,6 +78,7 @@ from purser import ledger as ledger_service
 from purser import lineage as bank_lineage
 from purser import rules as rules_service
 from purser.admin import security
+from purser.core import ledger as core_ledger
 from purser.core import matching as core_matching
 from purser.core import rules as core_rules
 from purser.ledger import LedgerError, NotFoundError
@@ -189,7 +190,7 @@ class ScheduleDraft(BaseModel):
     # then apply when the draft is accepted.
     memo: str | None = Field(default=None, max_length=200)
     category: str | None = None
-    autopost_policy: Literal["auto_post", "wait_for_match", "reminder_only"] = "wait_for_match"
+    autopost_policy: Literal["auto_post", "wait_for_match"] = "auto_post"
     # Decision 197: the option a proposal was sent with; none means the kind's
     # default when the draft is accepted.
     amount_match: Literal["exact", "within", "any"] | None = None
@@ -1477,31 +1478,36 @@ def _match_rows(session: Session, match: Match) -> tuple[Transaction, Transactio
     return expected, posted
 
 
-def _actionable(match: Match, expected: Transaction, posted: Transaction) -> bool:
+def _actionable(session: Session, match: Match, expected: Transaction, posted: Transaction) -> bool:
     """A proposal confirming would act on: still proposed, its expected still
     open, its bank row still live."""
     from purser import matching
 
     return (
         match.state == "proposed"
-        and expected.status == "expected"
-        and expected.superseded_by is None
-        and posted.status in matching.MATCHABLE_STATUSES
-        and posted.superseded_by is None
+        and matching.proposal_is_actionable(session, match, expected, posted)
+        and (
+            match.restore_expected_status == "pending"
+            or (posted.status in matching.MATCHABLE_STATUSES and posted.superseded_by is None)
+        )
     )
 
 
-def _card_worthy(match: Match, expected: Transaction, posted: Transaction) -> bool:
+def _card_worthy(
+    session: Session, match: Match, expected: Transaction, posted: Transaction
+) -> bool:
     """An actionable proposal earns a card — except a bank row held for an
     expected TRANSFER (decision 65) while its other leg can still arrive: the
     merge usually settles it on its own, and the card would vanish a day
     later. The sweep surfaces it once that window has passed."""
     from purser import matching
 
-    if not _actionable(match, expected, posted):
+    if not _actionable(session, match, expected, posted):
         return False
     held = matching._hold_target(posted, expected) is not None
-    return not (held and posted.date >= clock.ledger_today() - held_card_wait())
+    return match.review_reason == "ambiguous" or not (
+        held and posted.date >= clock.ledger_today() - held_card_wait()
+    )
 
 
 def held_card_wait() -> timedelta:
@@ -1587,7 +1593,7 @@ def upsert_match_suggestion(
     if loaded is None:
         return None
     expected, posted = loaded
-    if not _card_worthy(match, expected, posted):
+    if not _card_worthy(session, match, expected, posted):
         return None
     parts = _match_card(session, match, expected, posted)
     if parts is None:
@@ -1840,7 +1846,7 @@ def sync_match_suggestions(
         select(Match).where(Match.state == "proposed").order_by(Match.created_at, Match.id)
     ).scalars():
         loaded = _match_rows(session, match)
-        if loaded is None or not _card_worthy(match, *loaded):
+        if loaded is None or not _card_worthy(session, match, *loaded):
             continue
         fingerprint = match_fingerprint(loaded[0], match.posted_id)
         existing = session.execute(
@@ -1906,7 +1912,7 @@ def _live_proposal_for(session: Session, row: Suggestion) -> Match | None:
     if match is None:
         return None
     loaded = _match_rows(session, match)
-    return match if loaded is not None and _actionable(match, *loaded) else None
+    return match if loaded is not None and _actionable(session, match, *loaded) else None
 
 
 def _reopen(
@@ -2478,6 +2484,7 @@ def decide(
         from purser import splits  # function-local: splits imports this module
 
         draft = SplitDraft.model_validate(row.draft)
+        single_schedule_line = draft.schedule_id is not None and len(draft.lines) == 1
         if decision == "edit_then_accept":
             unknown = set(edits or {}) - SPLIT_EDITABLE
             if unknown or not edits:
@@ -2487,24 +2494,60 @@ def decide(
             except ValidationError as exc:
                 raise SuggestionError(f"invalid lines: {exc.errors()[0]['msg']}") from exc
         head = bank_lineage.current_rows(session, [draft.transaction_id])[draft.transaction_id]
-        result = splits.split_transaction(
-            session,
-            tx_id=head,
-            lines=[
-                splits.LineInput(
-                    target=line.target,
-                    amount=line.amount,
-                    memo=line.memo,
-                    backing_ids=tuple(line.backing_ids),
-                )
-                for line in draft.lines
-            ],
-            token=token,
-            via_suggestion=row.id,
-        )
+        if (
+            single_schedule_line
+            and len(draft.lines) == 1
+            and core_ledger.parse_transfer_target(draft.lines[0].target) is None
+        ):
+            line = draft.lines[0]
+            tx = ledger_service.get_transaction(session, head)
+            own = splits.own_leg(tx)
+            if (
+                own is None
+                or tx.split_account_id is not None
+                or line.amount != own.amount
+                or line.backing_ids
+            ):
+                raise SuggestionError("give one category for the whole transaction amount")
+            result_id = ledger_service.update_transaction(
+                session, tx_id=head, category_ref=line.target, token=token
+            ).id
+            # Accepting the category is a person's decision even when the
+            # match already assigned the same category.
+            audit.record(
+                session,
+                actor_token_id=token.id,
+                action="transaction.categorize",
+                entity_type="transaction",
+                entity_id=result_id,
+                after={
+                    "category": line.target,
+                    "provenance_only": True,
+                    "source": "person",
+                    "suggestion_id": str(row.id),
+                },
+            )
+        else:
+            result = splits.split_transaction(
+                session,
+                tx_id=head,
+                lines=[
+                    splits.LineInput(
+                        target=line.target,
+                        amount=line.amount,
+                        memo=line.memo,
+                        backing_ids=tuple(line.backing_ids),
+                    )
+                    for line in draft.lines
+                ],
+                token=token,
+                via_suggestion=row.id,
+                allow_sole_account=single_schedule_line,
+            )
+            result_id = uuid.UUID(result["transaction_id"])
         row.status = STATUS_ACCEPTED
         row.result_entity_type = "transaction"
-        row.result_entity_id = uuid.UUID(result["transaction_id"])
+        row.result_entity_id = result_id
         row.draft = draft.stored()
     elif row.kind == KIND_SPLIT_BACKING and decision != "snooze":
         if decision == "edit_then_accept":
@@ -2847,27 +2890,46 @@ def _check_status(status: str) -> None:
 def _live_match_fingerprints(session: Session) -> set[str]:
     """Read the source of truth, including before a scheduled cleanup runs.
 
-    Fingerprints are plaintext identities. One join checks all proposals;
-    counting and paging use the same filter without decrypting every card.
+    Fingerprints are plaintext identities. One join finds the proposals;
+    only groups need the extra receipt and pending-entry reads.
     """
-    from sqlalchemy.orm import aliased
-
-    from purser import matching
+    from purser import due_entries, matching
 
     posted = aliased(Transaction)
+    pending_transfer = Match.restore_expected_status.is_not_distinct_from("pending")
     pairs = session.execute(
-        select(Transaction, Match.posted_id)
+        select(
+            Transaction, Match.posted_id, pending_transfer, matching.grouped_receipt_clause(posted)
+        )
         .join(Match, Match.expected_id == Transaction.id)
         .join(posted, posted.id == Match.posted_id)
         .where(
             Match.state == "proposed",
-            Transaction.status == "expected",
-            Transaction.superseded_by.is_(None),
-            posted.status.in_(matching.MATCHABLE_STATUSES),
-            posted.superseded_by.is_(None),
+            or_(
+                pending_transfer,
+                and_(
+                    due_entries.open_clause(),
+                    posted.status.in_(matching.MATCHABLE_STATUSES),
+                    posted.superseded_by.is_(None),
+                ),
+            ),
         )
+    ).all()
+    occupied = matching.receipts_claimed_elsewhere(
+        session, {posted_id for _, posted_id, pending, grouped in pairs if grouped and not pending}
     )
-    return {match_fingerprint(expected, posted_id) for expected, posted_id in pairs}
+    fingerprints = {
+        match_fingerprint(expected, posted_id)
+        for expected, posted_id, pending, _ in pairs
+        if not pending and posted_id not in occupied
+    }
+    if any(pending for _, _, pending, _ in pairs):
+        fingerprints.update(
+            match_fingerprint(expected, match.posted_id)
+            for match, expected, eligible in matching.pending_transfer_proposals(session)
+            if eligible
+        )
+    return fingerprints
 
 
 def detector_evidence_current(row: Suggestion) -> bool:

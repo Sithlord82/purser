@@ -1,10 +1,16 @@
-import { useMemo } from "react";
+import { usePickable } from "../../agent-ui/Pickable";
+import { AgentLiveTag, PreviousValue } from "../../agent-ui/LiveRow";
+import { transactionLabel } from "../../agent-ui/labels";
+import type { Anchor, PickedItem } from "../../agent-ui/types";
+import { useLiveHighlight } from "../../agent-ui/useLiveHighlight";
+import { useMemo, type ComponentProps, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import type { components } from "../../api/schema";
 import { api, errorDetail } from "../../lib/api";
+import { forecastQuery } from "../../lib/accountChart";
 import { addDays, formatDate } from "../../lib/dates";
-import { compareMoney, formatMoney, moneySign } from "../../lib/money";
+import { compareMoney, formatEstimate, formatMoney, moneySign } from "../../lib/money";
 import { accountNamesQuery, useAccountNames } from "../../lib/names";
 import { expectedRowView } from "../../lib/registerViews";
 import { acrossAccountsRow } from "../../lib/transfers";
@@ -58,6 +64,21 @@ export function forecastLow(forecast: ForecastOut): { balance: string; date: str
 /** The "Coming up" card (#826): the next 30 days of expected transactions,
  * soonest first, each linking to its account, and how low each checking
  * account gets in that time. */
+async function scheduleOccurrence(scheduleId: string, transactionId: string): Promise<Anchor> {
+  // An overridden due date can move an occurrence away from its rule's slot.
+  const { data, error } = await api.GET("/schedules/{schedule_id}", {
+    params: { path: { schedule_id: scheduleId } },
+  });
+  if (error) throw new Error(errorDetail(error));
+  const instance = data?.instances.find((item) => item.transaction_id === transactionId);
+  if (!instance) throw new Error("Could not find that scheduled occurrence.");
+  return {
+    kind: "schedule_item",
+    schedule_id: scheduleId,
+    ...(instance.occurrence_date ? { occurrence_date: instance.occurrence_date } : {}),
+  };
+}
+
 export function ComingUpCard() {
   const today = useSettledToday();
   const end = today ? addDays(today, COMING_UP_DAYS) : null;
@@ -95,16 +116,7 @@ export function ComingUpCard() {
   const accounts = useAccounts();
   const checking = (accounts.data ?? []).filter((a) => a.type === "checking").slice(0, CHECKING_SHOWN);
   const forecasts = useQueries({
-    queries: checking.map((a) => ({
-      queryKey: ["forecast", a.id, COMING_UP_DAYS],
-      queryFn: async () => {
-        const { data, error } = await api.GET("/forecast", {
-          params: { query: { account: a.id, days: COMING_UP_DAYS } },
-        });
-        if (error) throw new Error(errorDetail(error));
-        return data!;
-      },
-    })),
+    queries: checking.map((a) => forecastQuery(a.id, COMING_UP_DAYS)),
   });
 
   return (
@@ -137,10 +149,36 @@ export function ComingUpCard() {
             const view = acrossAccountsRow(t, names);
             const amount = view.amount;
             const text = view.transfer ?? (t.payee || t.description || "—");
-            const isEstimate = !!t.schedule_id && estimated.has(t.schedule_id);
+            const scheduleId = t.schedule_id;
+            const isEstimate = !!scheduleId && estimated.has(scheduleId);
+            const fields = {
+              date: shortDay(t.date),
+              text,
+              amount: isEstimate ? formatEstimate(amount) : formatMoney(amount, { signDisplay: moneySign(amount) > 0 ? "always" : "auto" }),
+              account: t.account_path ? names(t.account_path) : null,
+            };
             return (
-              <li key={t.id} className="flex items-center gap-3 border-t border-border py-2 text-sm">
-                <span className="w-12 shrink-0 text-muted-foreground">{shortDay(t.date)}</span>
+              <LiveUpcomingRow
+                key={t.id}
+                transactionId={t.id}
+                item={{
+                  identity: scheduleId ? `occurrence:${t.id}` : undefined,
+                  resolve: scheduleId ? () => scheduleOccurrence(scheduleId, t.id) : undefined,
+                  anchor: scheduleId
+                    ? { kind: "schedule_item", schedule_id: scheduleId }
+                    : { kind: "transaction", transaction_id: t.id },
+                  label: scheduleId
+                    ? `Scheduled item · ${text} · ${formatDate(t.date)}`
+                    : transactionLabel(text, amount, t.date),
+                }}
+                fields={fields}
+                className="flex items-center gap-3 border-t border-border py-2 text-sm"
+              >
+              {(tag, previous) => <>
+                <span className="w-12 shrink-0 text-muted-foreground">
+                  {fields.date}
+                  <PreviousValue previous={previous?.("date")} current={fields.date} />
+                </span>
                 <span className="min-w-0 flex-1 truncate">
                   {accountId ? (
                     <Link
@@ -155,8 +193,10 @@ export function ComingUpCard() {
                     text
                   )}
                   {t.account_path && (
-                    <span className="ml-2 text-xs text-muted-foreground">{names(t.account_path)}</span>
+                    <span className="ml-2 text-xs text-muted-foreground">{fields.account}</span>
                   )}
+                  <PreviousValue previous={previous?.("text")} current={fields.text} />
+                  <PreviousValue previous={previous?.("account")} current={fields.account} />
                 </span>
                 <span
                   className={cn(
@@ -167,10 +207,13 @@ export function ComingUpCard() {
                   {isEstimate ? (
                     <EstimatedAmount value={amount} />
                   ) : (
-                    formatMoney(amount, { signDisplay: moneySign(amount) > 0 ? "always" : "auto" })
+                    fields.amount
                   )}
+                  <PreviousValue previous={previous?.("amount")} current={fields.amount} />
                 </span>
-              </li>
+                {tag}
+              </>}
+              </LiveUpcomingRow>
             );
           })}
         </ul>
@@ -186,6 +229,21 @@ export function ComingUpCard() {
       )}
     </Card>
   );
+}
+
+type UpcomingFields = { date: string; text: string; amount: string; account: string | null };
+
+function LiveUpcomingRow({ transactionId, item, fields, children, ...props }: Omit<ComponentProps<"li">, "children"> & {
+  transactionId: string;
+  item: PickedItem;
+  fields: UpcomingFields;
+  children: (tag: ReactNode, previous?: (field: keyof UpcomingFields) => string | null | undefined) => ReactNode;
+}) {
+  const pickable = usePickable<HTMLLIElement>(item.anchor, item.label, { identity: item.identity, resolve: item.resolve });
+  const highlight = useLiveHighlight("transaction", transactionId, fields, pickable.element);
+  return <li {...props} {...pickable.props} {...highlight?.props}>
+    {children(highlight?.agent ? <AgentLiveTag /> : null, highlight?.previous)}
+  </li>;
 }
 
 function ForecastLine({

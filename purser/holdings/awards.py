@@ -1152,10 +1152,21 @@ def award_views(
 
 def unvested(session: Session, account: Account, *, today: date | None = None) -> list[Unvested]:
     today = today or clock.ledger_today()
-    views = award_views(session, account, today=today)
+    return summarize_awards(session, award_views(session, account, today=today), today=today)
+
+
+def summarize_awards(
+    session: Session,
+    views: Sequence[AwardView],
+    *,
+    today: date,
+    include_zero: bool = False,
+) -> list[Unvested]:
+    """One summary per symbol. The holdings UI also needs to know about grants
+    with zero remaining units and those with no evidenced schedule yet."""
     by_symbol: dict[str, list[AwardView]] = {}
     for v in views:
-        if v.unvested > 0:
+        if include_zero or v.unvested > 0:
             by_symbol.setdefault(v.award.symbol, []).append(v)
     books = projection.latest_books(session, set(by_symbol), today=today)
     out = []
@@ -1164,8 +1175,7 @@ def unvested(session: Session, account: Account, *, today: date | None = None) -
         book = books.get(symbol)
         close = book.on(today) if book is not None else None
         point, value = core.valued(units, close)
-        nexts = [v.next_vest for v in vs if v.next_vest is not None]
-        first = min((n.vest_date for n in nexts), default=None)
+        first = min((v.next_vest.vest_date for v in vs if v.next_vest is not None), default=None)
         out.append(
             Unvested(
                 symbol=symbol,
@@ -1174,7 +1184,15 @@ def unvested(session: Session, account: Account, *, today: date | None = None) -
                 price=point,
                 next_vest_date=first,
                 next_vest_units=(
-                    sum((Decimal(n.quantity) for n in nexts if n.vest_date == first), Decimal(0))
+                    sum(
+                        (
+                            Decimal(vest.quantity)
+                            for view in vs
+                            for vest in view.vests
+                            if vest.status == "scheduled" and vest.vest_date == first
+                        ),
+                        Decimal(0),
+                    )
                     if first
                     else None
                 ),

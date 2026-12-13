@@ -24,6 +24,7 @@ def create(
     amount: str = "-100",
     date_mode: str = "estimated",
     name: str = "Example landscaping",
+    policy: str = "wait_for_match",
 ) -> tuple[str, list[dict]]:
     resp = client.post(
         "/schedules",
@@ -35,6 +36,7 @@ def create(
             "amount": amount,
             "amount_type": "estimated",
             "estimate_basis": "last",
+            "autopost_policy": policy,
             "date_type": date_mode,
             "category": "expenses.housing",
         },
@@ -121,7 +123,7 @@ def test_date_confirmation_does_not_freeze_amount_refresh(seeded: None, client: 
 def test_ambiguous_reimbursement_review_match_unmatch_and_replay(
     seeded: None, client: TestClient, migrated_engine: Engine
 ) -> None:
-    sid, rows = create(client, amount="100", name="Example reimbursement")
+    sid, rows = create(client, amount="100", name="Example reimbursement", policy="auto_post")
     tx = rows[0]["transaction_id"]
     originals = get(client, tx)["original"]
     posted = [
@@ -140,12 +142,14 @@ def test_ambiguous_reimbursement_review_match_unmatch_and_replay(
     assert stats["proposed"] == 1
     assert get(client, tx)["status"] == "pending_review"
     before = client.get("/forecast", params={"account": "assets.checking", "days": 2}).json()
-    assert before["coverage"]["matches_pending"] == 1
+    assert before["coverage"]["matches_pending"] == 0
+    assert Decimal(before["start_balance"]) == Decimal("300")
     assert not any(e["transaction_id"] == tx for d in before["days"] for e in d["events"])
     proposal = client.get("/matching/proposed").json()[0]
     assert client.post(f"/matching/{proposal['id']}/reject").status_code == 200
     rejected = client.get("/forecast", params={"account": "assets.checking", "days": 2}).json()
-    assert any(e["transaction_id"] == tx for d in rejected["days"] for e in d["events"])
+    assert Decimal(rejected["start_balance"]) == Decimal("300")
+    assert not any(e["transaction_id"] == tx for d in rejected["days"] for e in d["events"])
     matched = client.post("/matching/match", json={"expected_id": tx, "posted_id": posted[0]})
     assert matched.status_code == 200, matched.text
     result = get(client, tx)
@@ -248,6 +252,7 @@ def test_card_statement_and_actual_keep_original_on_both_perspectives(
             "amount": "-100",
             "amount_type": "estimated",
             "estimate_basis": "last",
+            "autopost_policy": "wait_for_match",
             "date_type": "estimated",
         },
     )

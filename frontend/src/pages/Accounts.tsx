@@ -1,3 +1,4 @@
+import { useAgentPageFilters } from "../agent-ui/AgentProvider";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button, Card } from "../components/ui";
@@ -15,6 +16,7 @@ import { SyncNowButton, SyncResult, connectionsQuery, isLive, useSyncNow } from 
 export default function Accounts() {
   const [showHidden, setShowHidden] = useState(false);
   const [showClosed, setShowClosed] = useState(false);
+  useAgentPageFilters({ ...(showHidden ? { show_hidden: true } : {}), ...(showClosed ? { show_closed: true } : {}) });
   const accounts = useAccounts({ showHidden, showClosed });
   const [adding, setAdding] = useState(false);
   const live = (useQuery(connectionsQuery).data ?? []).filter(isLive);

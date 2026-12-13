@@ -7,19 +7,120 @@ the system account ``equity.revaluation``; its value on a date is set through
 
 import uuid
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Response, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from purser import assets, ledger, networth
-from purser.admin.auth import WriteToken
-from purser.db import DbSession
+from purser import assets, clock, equity, ledger, networth, transaction_identity
+from purser.admin.auth import ReadToken, WriteToken
+from purser.api.disclosure import NOTHING, disclose
+from purser.db import DbSession, consistent_read
 from purser.decimals import PlainDecimal
+from purser.models import Account
 
 router = APIRouter(tags=["assets"])
+
+
+class EquityPartOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    first_common_on: date
+    down_payment: PlainDecimal
+    principal_paid_down: PlainDecimal
+    change_in_value: PlainDecimal
+    improvements: PlainDecimal
+
+
+class EquityPointOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    date: date
+    value: PlainDecimal
+    owed: PlainDecimal
+
+
+class EquityLoanOut(BaseModel):
+    account_id: uuid.UUID
+    currency: str
+    owed: PlainDecimal
+
+
+class EquitySummary(BaseModel):
+    account_id: uuid.UUID
+    currency: str
+    as_of: date
+    value: PlainDecimal
+    owed: PlainDecimal | None
+    equity: PlainDecimal | None
+    owned_percent: PlainDecimal | None
+    loan_to_value_percent: PlainDecimal | None
+    breakdown: EquityPartOut | None
+    principal_paid_this_year: PlainDecimal | None
+
+
+class EquityOut(EquitySummary):
+    has_linked_loans: bool
+    loans: list[EquityLoanOut]
+    series: list[EquityPointOut]
+    follows_schedule: bool
+    holds_owed: bool
+
+
+def equity_summary(account: Account, report: equity.EquityLedger) -> EquitySummary:
+    owed = percent = loan_to_value = None
+    if report.equity is not None:
+        owed = report.value - report.equity
+        if report.value != 0:
+            percent = (report.equity * 100 / report.value).quantize(
+                Decimal(1), rounding=ROUND_HALF_UP
+            )
+            loan_to_value = 100 - percent
+    return EquitySummary(
+        account_id=account.id,
+        currency=account.currency.strip(),
+        as_of=report.as_of,
+        value=report.value,
+        owed=owed,
+        equity=report.equity,
+        owned_percent=percent,
+        loan_to_value_percent=loan_to_value,
+        breakdown=EquityPartOut.model_validate(report.breakdown) if report.breakdown else None,
+        principal_paid_this_year=report.principal_paid_this_year,
+    )
+
+
+@router.get("/accounts/{account_id}/equity", dependencies=[disclose(NOTHING)])
+def account_equity(account_id: uuid.UUID, token: ReadToken, session: DbSession) -> EquityOut:
+    """Read current property equity, its ledger breakdown and monthly history.
+
+    The future uses Your schedule for loans with terms, booked property entries
+    on their dates and the last recorded value after them.
+    """
+    consistent_read(session)
+    try:
+        account = ledger.get_account(session, account_id)
+        report = equity.read_ledger(session, account, as_of=clock.ledger_today())
+        future = equity.forecast(session, report)
+        return EquityOut(
+            **equity_summary(account, report).model_dump(),
+            has_linked_loans=report.has_linked_loans,
+            loans=[
+                EquityLoanOut(
+                    account_id=loan.id,
+                    currency=loan.currency.strip(),
+                    owed=report.live_owed[loan.id],
+                )
+                for loan in report.loans
+            ],
+            series=[EquityPointOut.model_validate(p) for p in [*report.history, *future.points]],
+            follows_schedule=future.follows_schedule,
+            holds_owed=future.holds_owed,
+        )
+    except ledger.LedgerError as exc:
+        raise _handle(exc) from exc
 
 
 class ValueChangeCreate(BaseModel):
@@ -205,7 +306,11 @@ def reverse_value_change(
     `transaction_id` is the zero replacement that records the undo; `amount`
     is the change it took back."""
     try:
-        change = assets.reverse_value_change(session, transaction_id=transaction_id, token=token)
+        change = assets.reverse_value_change(
+            session,
+            transaction_id=transaction_identity.resolve(session, transaction_id),
+            token=token,
+        )
     except ledger.LedgerError as exc:
         raise _handle(exc) from exc
     session.commit()

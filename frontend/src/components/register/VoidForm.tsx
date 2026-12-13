@@ -36,8 +36,9 @@ export function voidReasonLabel(reason: string | null | undefined): string {
 export function canVoid(t: TransactionOut): boolean {
   return (
     (t.status === "posted" || t.status === "pending") &&
+    (!t.waiting_for_bank || !!t.schedule_id || (t.is_transfer && t.transfer_editable)) &&
     !t.void &&
-    !t.is_transfer &&
+    (!t.is_transfer || t.transfer_editable) &&
     t.split_lines === 0 &&
     !t.merge &&
     !t.securities_trade &&

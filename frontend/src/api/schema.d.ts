@@ -38,10 +38,10 @@ export interface paths {
         head?: never;
         /**
          * Update Account
-         * @description Rename / re-describe / hide / move a real account, or set its floor.
+         * @description Rename / re-describe / hide / move a real account, or change its thresholds.
          *
          *     ``min_balance`` sets (or, with null, clears) the floor the nightly
-         *     forecast scan checks; the next scan uses it. A new ``path`` moves the
+         *     forecast scan checks. ``credit_limit`` sets or clears a card's limit. A new ``path`` moves the
          *     account and every account beneath it, keeping their relative paths; the
          *     move is audited (`account.move`) and emits `account.moved`. Balances and
          *     history are unaffected: transactions point at accounts by id.
@@ -109,7 +109,7 @@ export interface paths {
          *     running balances (decision 37), never recomputed. 0 before first
          *     activity; closed accounts answer for their whole history. ``bank_snapshot``
          *     is the latest archived bank report, not a historical snapshot at ``as_of``;
-         *     its comparison uses live postings over all recorded dates.
+         *     its comparison uses live postings dated today or earlier.
          */
         get: operations["balance_as_of_accounts__account_id__balance_get"];
         put?: never;
@@ -251,6 +251,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/accounts/{account_id}/equity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Account Equity
+         * @description Read current property equity, its ledger breakdown and monthly history.
+         *
+         *     The future uses Your schedule for loans with terms, booked property entries
+         *     on their dates and the last recorded value after them.
+         */
+        get: operations["account_equity_accounts__account_id__equity_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/accounts/{account_id}/holdings/summary": {
         parameters: {
             query?: never;
@@ -270,6 +293,58 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/accounts/{account_id}/loan-terms": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Loan Terms
+         * @description Read the loan's terms and each recorded rate period.
+         */
+        get: operations["get_loan_terms_accounts__account_id__loan_terms_get"];
+        /**
+         * Put Loan Terms
+         * @description Set loan terms and the original rate. Later rate changes stay recorded.
+         */
+        put: operations["put_loan_terms_accounts__account_id__loan_terms_put"];
+        post?: never;
+        /**
+         * Delete Loan Terms
+         * @description Remove the loan's terms and rate history.
+         */
+        delete: operations["delete_loan_terms_accounts__account_id__loan_terms_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/accounts/{account_id}/loan-terms/rates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Loan Rate
+         * @description Record or update a rate change, optionally including the lender's payment.
+         */
+        post: operations["post_loan_rate_accounts__account_id__loan_terms_rates_post"];
+        /**
+         * Delete Loan Rate
+         * @description Remove a rate change by its effective date.
+         */
+        delete: operations["delete_loan_rate_accounts__account_id__loan_terms_rates_delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -303,6 +378,26 @@ export interface paths {
          *     (`possible_duplicate`; decision 167).
          */
         post: operations["capture_lots_accounts__account_id__lot_captures_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/accounts/{account_id}/payoff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Loan Payoff
+         * @description Compare loan payments from the balance dated today, with an unsaved what-if.
+         */
+        get: operations["get_loan_payoff_accounts__account_id__payoff_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -513,6 +608,228 @@ export interface paths {
          *     /value-changes/{transaction_id}/reverse`.
          */
         post: operations["record_value_change_accounts__account_id__value_changes_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Requests */
+        get: operations["list_requests_agent_requests_get"];
+        put?: never;
+        /** Create */
+        post: operations["create_agent_requests_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-requests/clear": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Clear */
+        post: operations["clear_agent_requests_clear_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-requests/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Summary */
+        get: operations["summary_agent_requests_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-requests/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get */
+        get: operations["get_agent_requests__id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-requests/{id}/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Activity */
+        post: operations["activity_agent_requests__id__activity_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-requests/{id}/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Answer */
+        post: operations["answer_agent_requests__id__answer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-requests/{id}/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Changes */
+        get: operations["get_changes_agent_requests__id__changes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-requests/{id}/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Claim */
+        post: operations["claim_agent_requests__id__claim_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-requests/{id}/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Release */
+        post: operations["release_agent_requests__id__release_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-requests/{id}/reply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reply */
+        post: operations["reply_agent_requests__id__reply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-requests/{id}/resend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resend */
+        post: operations["resend_agent_requests__id__resend_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-requests/{id}/seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Seen */
+        post: operations["seen_agent_requests__id__seen_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-ui/icon.svg": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Icon */
+        get: operations["icon_agent_ui_icon_svg_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1249,10 +1566,10 @@ export interface paths {
          * @description Ask the AI provider to categorize the transactions you choose, with or
          *     without a category (#776). The model is asked directly, one request per
          *     transaction: rules and payee memory are not consulted. An answer is
-         *     applied under the same bars as the automatic pass (`ai_min_confidence`;
-         *     at least 0.85 for an `[account]` answer) and the same way (a pending
-         *     transaction is edited in place, a posted one gets a reversal and a
-         *     replacement), with `requested` in its audit provenance. Asked with an
+         *     applied under the same confidence floor as the automatic pass. A pending
+         *     transaction is edited in place and a posted one gets a reversal and a
+         *     replacement, with `requested` in its audit provenance. The model may answer
+         *     `transfer`, which is logged and leaves the transaction unchanged. Asked with an
          *     API token, each transaction sent counts toward `ai_daily_limit` with the
          *     automatic pass's, dry runs included (#876): 422 when the limit is 0,
          *     429 with `Retry-After` when today's is already reached, and past the
@@ -1282,7 +1599,9 @@ export interface paths {
         /**
          * Run
          * @description Categorize uncategorized transactions: rules and deterministic
-         *     payee-memory first, the configured model only for misses. Pending rows
+         *     payee-memory first, the configured model only for misses. Bank rows held
+         *     for a scheduled transfer are skipped. The model can answer transfer,
+         *     leaving the row uncategorized for Purser's transfer matching. Pending rows
          *     are edited in place; posted rows become reversal+replacement corrections.
          *     Provenance lands in the audit log. The model is sent at most
          *     `ai_daily_limit` transactions per ledger day across every run, newest
@@ -1357,6 +1676,23 @@ export interface paths {
         get: operations["get_config_config_get"];
         /** Update Config */
         put: operations["update_config_config_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/config/agent-ui": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Presentation */
+        get: operations["presentation_config_agent_ui_get"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -1890,6 +2226,26 @@ export interface paths {
         get: operations["list_candidates_expected__transaction_id__candidates_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/expected/{transaction_id}/enter": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Enter Expected
+         * @description Enter a scheduled transaction as pending. A live match proposal keeps it planned.
+         */
+        post: operations["enter_expected_expected__transaction_id__enter_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2545,7 +2901,7 @@ export interface paths {
         put?: never;
         /**
          * Run Matching
-         * @description Score open expected transactions against imported reality.
+         * @description Match open expected transactions against bank rows, then book due entries.
          */
         post: operations["run_matching_matching_run_post"];
         delete?: never;
@@ -2619,7 +2975,7 @@ export interface paths {
          * Transfer Partners
          * @description The rows a person may link `transaction_id` with by hand as a transfer
          *     to `account`, whatever their dates: that account's live one-sided rows
-         *     of exactly the opposite amount (bank rows, and rows entered by hand,
+         *     of exactly the opposite amount (bank rows and manual transactions,
          *     decision 242), nearest date first, at most 5. A pure read; POST
          *     /matching/confirm-transfer links the one picked. The register asks this
          *     when "Transfer to" finds no row within the window.
@@ -3201,7 +3557,9 @@ export interface paths {
          * @description A position's lots in FIFO order (acquisition date, then ordinal), a
          *     page at a time, with the position's lot summary: shares in lots,
          *     unallocated shares, known basis and shares of unknown basis, and when
-         *     the broker's lots were last captured.
+         *     the broker's lots were last captured. With `show_closed`, page over
+         *     open and closed lots, including closed lots from earlier positions of
+         *     the same account and symbol.
          */
         get: operations["list_lots_positions__position_id__lots_get"];
         put?: never;
@@ -4073,11 +4431,10 @@ export interface paths {
          *     and a replacement, one audit row each) and answers `changed`,
          *     `unchanged` or `refused` with the reason; a refused row never stops the
          *     others. A `[account]` transfer target, a split, a transfer, a row on a
-         *     closed account and a row that is not the current one are refused.
+         *     closed account are refused.
          *     Every row it names stays locked until the call ends, changed or not:
          *     a bank sync that meets one can deadlock with it, and the 409 that
-         *     ends it is safe to retry. A retry after a lost answer refuses the posted rows the first
-         *     call changed ("a later row replaced this one"). `batch_id` ties the
+         *     ends it is safe to retry. A retry after a lost answer finds the current row. `batch_id` ties the
          *     call's audit rows together (GET /audit?request_id=, admin). `dry_run`
          *     checks every row the same way and writes nothing.
          */
@@ -4277,8 +4634,8 @@ export interface paths {
          *     direction; a posted or bank-linked transfer is refused with how to
          *     correct it. securities_trade=true marks a feed-holdings brokerage row a
          *     securities trade and proposes a rule for rows like it in the inbox
-         *     (`suggestion_id`). The answer lists the row's transfer candidates
-         *     (`transfer_candidates`, decision 242).
+         *     (`suggestion_id`). With read scope the answer lists the row's transfer
+         *     candidates (`transfer_candidates`, decision 242).
          */
         patch: operations["update_transaction_transactions__tx_id__patch"];
         trace?: never;
@@ -4341,7 +4698,7 @@ export interface paths {
         put?: never;
         /**
          * Preview Historical Edit
-         * @description Review posted source entries, bank matches that must be removed, and exact account deltas.
+         * @description Review posted source entries, required match removals and account deltas (read and write).
          */
         post: operations["preview_historical_edit_transactions__tx_id__edit_preview_post"];
         delete?: never;
@@ -4518,7 +4875,8 @@ export interface paths {
          *       (void the row that stands now), a row a
          *       match settles (reject or unmatch it first) and a closed account's row.
          *     - **pending**: voided; a match it held is settled as before. The reason
-         *       is optional.
+         *       is optional. A manual transaction or occurrence waiting for its bank
+         *       row uses the expected-entry path with no body.
          *     - **expected**: skipped; the slot stays filled. No body.
          *
          *     Undo with `POST /transactions/{id}/restore`.
@@ -4832,6 +5190,23 @@ export interface components {
              */
             reconciliation_id: string;
         };
+        /** AccountAnchor */
+        AccountAnchor: {
+            /**
+             * Account Id
+             * Format: uuid
+             */
+            account_id: string;
+            /** Field */
+            field?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "account";
+            /** Label */
+            label?: string | null;
+        };
         /** AccountCreate */
         AccountCreate: {
             /**
@@ -4860,7 +5235,7 @@ export interface components {
             external_id?: string | null;
             /**
              * Min Balance
-             * @description The account's floor, in ledger sign: the nightly forecast scan emits `forecast.shortfall` when the 30-day projection drops below it (e.g. `500.00` to be warned before checking goes under $500; a credit card, negative when owed, takes a negative floor such as `-4500.00`). Checking, savings, cash and credit-card accounts only (422 otherwise); at most 4 decimal places.
+             * @description The account's floor, in ledger sign: the nightly forecast scan emits `forecast.shortfall` when the 30-day projection drops below it (e.g. `500.00` to be warned before checking goes under $500). Checking, savings and cash accounts only (422 otherwise), with at most 4 decimal places.
              */
             min_balance?: number | string | null;
             /** Name */
@@ -4902,6 +5277,8 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Credit Limit */
+            credit_limit: string | null;
             /** Currency */
             currency: string;
             /** Description */
@@ -4970,6 +5347,8 @@ export interface components {
             secured_loan_ids: string[];
             /** Statement Close Day */
             statement_close_day?: number | null;
+            /** Today Balance */
+            today_balance?: string | null;
             /** Type */
             type: string;
         };
@@ -5014,6 +5393,8 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Credit Limit */
+            credit_limit: string | null;
             /** Currency */
             currency: string;
             /** Description */
@@ -5110,7 +5491,7 @@ export interface components {
          *     ``feed_start``'s explicit-null-clears rule. ``holdings_source`` (§8,
          *     decision 88) and ``feed_balance_is_cash`` (§7.3, decision 103) are
          *     admin-only too; absent/None leaves them unchanged. ``min_balance`` (§3.4,
-         *     #466) is write scope, with the explicit-null-clears rule.
+         *     #466) and ``credit_limit`` are write scope, with the explicit-null-clears rule.
          */
         AccountUpdate: {
             /**
@@ -5133,6 +5514,11 @@ export interface components {
              * @description A brokerage account whose holdings come from the feed only (422 otherwise): after each sync, Purser compares the balance the broker reported with the account's cash plus the holdings from the same fetch and, when they differ by a cent or more, posts one labelled 'Balance adjustment' against Securities trade (equity.securities) for the difference, so a buy row the broker never sent cannot leave the account overstated. On by default; false stops future adjustments (past ones stay). Absent leaves it unchanged. Write scope.
              */
             balance_true_up?: boolean | null;
+            /**
+             * Credit Limit
+             * @description Optional positive credit limit in the account currency. Credit cards only (422 otherwise). An explicit null clears it. Write scope.
+             */
+            credit_limit?: number | string | null;
             /** Description */
             description?: string | null;
             /**
@@ -5158,7 +5544,7 @@ export interface components {
             holdings_source?: ("feed" | "manual") | null;
             /**
              * Min Balance
-             * @description The account's floor, in ledger sign: the nightly forecast scan emits `forecast.shortfall` when the 30-day projection drops below it (e.g. `500.00` to be warned before checking goes under $500; a credit card, negative when owed, takes a negative floor such as `-4500.00`). Checking, savings, cash and credit-card accounts only (422 otherwise); at most 4 decimal places. An explicit null clears the floor, and the account leaves the shortfall scan; absent leaves it unchanged. Write scope.
+             * @description The account's floor, in ledger sign: the nightly forecast scan emits `forecast.shortfall` when the 30-day projection drops below it (e.g. `500.00` to be warned before checking goes under $500). Checking, savings and cash accounts only (422 otherwise), with at most 4 decimal places. An explicit null clears the floor, and the account leaves the shortfall scan; absent leaves it unchanged. Write scope.
              */
             min_balance?: number | string | null;
             /** Name */
@@ -5213,6 +5599,15 @@ export interface components {
              * Format: uuid
              */
             transaction_id: string;
+        };
+        /** ActivityIn */
+        ActivityIn: {
+            /**
+             * Claim Id
+             * Format: uuid
+             */
+            claim_id: string;
+            text: components["schemas"]["ActivityText"];
         };
         /** ActivityOut */
         ActivityOut: {
@@ -5270,6 +5665,7 @@ export interface components {
              */
             until: string;
         };
+        ActivityText: string;
         /** ActualOut */
         ActualOut: {
             /** Amount */
@@ -5285,6 +5681,91 @@ export interface components {
             /** Transaction Id */
             transaction_id: string;
             variance?: components["schemas"]["VarianceOut"] | null;
+        };
+        /** AdjustableInput */
+        "AdjustableInput-Input": {
+            caps?: components["schemas"]["Caps-Input"];
+            /** Every Months */
+            every_months: number;
+            /**
+             * First Change On
+             * Format: date
+             */
+            first_change_on: string;
+            /** Floor */
+            floor?: (number | string) | null;
+            /** Index */
+            index?: string | null;
+            /** Margin */
+            margin?: (number | string) | null;
+        };
+        /** AdjustableInput */
+        "AdjustableInput-Output": {
+            caps?: components["schemas"]["Caps-Output"];
+            /** Every Months */
+            every_months: number;
+            /**
+             * First Change On
+             * Format: date
+             */
+            first_change_on: string;
+            /** Floor */
+            floor?: string | null;
+            /** Index */
+            index?: string | null;
+            /** Margin */
+            margin?: string | null;
+        };
+        /** Agent */
+        Agent: {
+            /** Icon Url */
+            icon_url: string | null;
+            /** Last Heard At */
+            last_heard_at: string | null;
+            /** Name */
+            name: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "never" | "connected" | "disconnected";
+            /** Token Name */
+            token_name: string | null;
+        };
+        /** AgentActivityOut */
+        AgentActivityOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Lease Until
+             * Format: date-time
+             */
+            lease_until: string;
+            status: components["schemas"]["RequestStatus"];
+        };
+        /** AgentUiConfigOut */
+        AgentUiConfigOut: {
+            /**
+             * Agent Ui Enabled
+             * @default true
+             */
+            agent_ui_enabled: boolean;
+            /**
+             * Agent Ui Expire Days
+             * @default 7
+             */
+            agent_ui_expire_days: number;
+            agent_ui_icon?: components["schemas"]["MaterialIcon"] | null;
+            /**
+             * Agent Ui Name
+             * @default
+             */
+            agent_ui_name: string;
+            /** Public Url */
+            public_url: string;
         };
         /**
          * AiCheckIn
@@ -5445,6 +5926,37 @@ export interface components {
              */
             suggested_percent: string | null;
         };
+        Anchor: components["schemas"]["TransactionAnchor"] | components["schemas"]["AccountAnchor"] | components["schemas"]["BudgetAnchor"] | components["schemas"]["ScheduleAnchor"] | components["schemas"]["ChartAnchor"] | components["schemas"]["PageAnchor"];
+        /** @enum {string} */
+        AnchorKind: "transaction" | "account" | "budget_line" | "schedule_item" | "chart" | "page";
+        /** AnswerIn */
+        AnswerIn: {
+            /** Changes */
+            changes?: components["schemas"]["Change"][] | null;
+            /**
+             * Claim Id
+             * Format: uuid
+             */
+            claim_id: string;
+            /** @default answered */
+            outcome: components["schemas"]["Outcome"];
+            /** Refs */
+            refs?: components["schemas"]["Ref"][] | null;
+            suggested_change?: components["schemas"]["SuggestionText"] | null;
+            text: components["schemas"]["AnswerText"];
+        };
+        /** AnswerOut */
+        AnswerOut: {
+            /** Dropped Refs */
+            dropped_refs: components["schemas"]["Ref"][];
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            status: components["schemas"]["RequestStatus"];
+        };
+        AnswerText: string;
         /** ApplyHistory */
         ApplyHistory: {
             /**
@@ -5475,7 +5987,7 @@ export interface components {
             dry_run: boolean;
             /**
              * Transaction Ids
-             * @description The transactions to ask the model about, with or without a category.
+             * @description The transactions to ask the model about, with or without a category. Rows held for a scheduled transfer are skipped.
              */
             transaction_ids: string[];
         };
@@ -5549,12 +6061,12 @@ export interface components {
             confidence?: number | null;
             /**
              * Current Id
-             * @description changed: the transaction that carries the category now. A posted transaction is never edited, so this is its replacement; a pending one keeps its id.
+             * @description changed: the stable ID of the transaction with the updated category.
              */
             current_id?: string | null;
             /**
              * New Category
-             * @description changed: the category it has now; `[account.path]` is a transfer.
+             * @description changed: the category it has now.
              */
             new_category?: string | null;
             /**
@@ -5564,10 +6076,10 @@ export interface components {
             old_category?: string | null;
             /**
              * Outcome
-             * @description changed: the category was changed (would be, on a dry run) · unchanged: the model chose the category the transaction has · below_confidence: the answer was under the bar, nothing written · no_answer: the reply was unusable · refused: the transaction cannot take the answer (`reason`) · skipped: never sent (`reason`) · not_asked: never sent, because the provider failed first or today's limit was reached (`reason`).
+             * @description changed: the category was changed (would be, on a dry run) · unchanged: the model chose the category the transaction has · transfer: the model identified a transfer and the category stayed as it was · below_confidence: the answer was under the bar, nothing written · no_answer: the reply was unusable · refused: the transaction cannot take the answer (`reason`) · skipped: never sent (`reason`) · not_asked: never sent, because the provider failed first or today's limit was reached (`reason`).
              * @enum {string}
              */
-            outcome: "changed" | "unchanged" | "below_confidence" | "no_answer" | "refused" | "skipped" | "not_asked";
+            outcome: "changed" | "unchanged" | "transfer" | "below_confidence" | "no_answer" | "refused" | "skipped" | "not_asked";
             /**
              * Reason
              * @description refused, skipped, not_asked: why.
@@ -5575,7 +6087,7 @@ export interface components {
             reason?: string | null;
             /**
              * Suggested Category
-             * @description below_confidence, refused: what the model answered.
+             * @description below_confidence, refused, transfer: what the model answered.
              */
             suggested_category?: string | null;
             /**
@@ -6280,6 +6792,8 @@ export interface components {
             /** Interval Days */
             interval_days: number;
             low: components["schemas"]["HistoryPoint"] | null;
+            /** @description Earlier low when the last balance is the low of a sampled series. */
+            low_before_end?: components["schemas"]["HistoryPoint"] | null;
             /** Method */
             method: string;
             /** Path */
@@ -6402,9 +6916,19 @@ export interface components {
             /** Withheld */
             withheld?: string[] | null;
         };
+        /** Balloon */
+        Balloon: {
+            /** Amount */
+            amount: string;
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+        };
         /**
          * BankComparison
-         * @description Live ledger comparison, not a reconstruction at the bank timestamp.
+         * @description Today in the ledger compared with the latest online balance.
          */
         BankComparison: {
             /**
@@ -6419,22 +6943,58 @@ export interface components {
             basis_learned: "posted_only" | "pending_inclusive";
             /** Basis Pinned */
             basis_pinned: boolean;
-            /** Difference */
+            /**
+             * Cleared Balance
+             * @description The Purser balance less pending and uncleared movements.
+             */
+            cleared_balance: string;
+            /**
+             * Difference
+             * @description Purser balance minus online balance.
+             */
             difference: string;
             /** Ledger Balance */
             ledger_balance: string;
             /**
              * Ledger Cutoff
-             * @default all_recorded_dates
+             * @default today
              * @constant
              */
-            ledger_cutoff: "all_recorded_dates";
+            ledger_cutoff: "today";
             /** Matches Either Basis */
             matches_either_basis: boolean;
+            /**
+             * Not Cleared Count
+             * @description Rows in the account's unfiltered Not cleared view.
+             */
+            not_cleared_count: number;
+            /**
+             * Not Cleared Total
+             * @description Movements in the Not cleared view that count in the Purser balance.
+             */
+            not_cleared_total: string;
+            /** Pending At Bank Count */
+            pending_at_bank_count: number;
+            /** Pending At Bank Total */
+            pending_at_bank_total: string;
             /** Pending Inclusive Balance */
             pending_inclusive_balance: string;
             /** Posted Balance */
             posted_balance: string;
+            /**
+             * Purser Balance
+             * @description The Purser balance through the ledger day.
+             */
+            purser_balance: string;
+            /** Uncleared Count */
+            uncleared_count: number;
+            /** Uncleared Total */
+            uncleared_total: string;
+            /**
+             * Unexplained Difference
+             * @description The part of the difference no transaction explains.
+             */
+            unexplained_difference: string;
         };
         /**
          * BankSnapshot
@@ -6479,6 +7039,7 @@ export interface components {
              * @constant
              */
             kind: "latest";
+            register_balance?: components["schemas"]["RegisterBalance"] | null;
             /** Source */
             source?: ("simplefin" | "plaid") | null;
             /**
@@ -6520,6 +7081,25 @@ export interface components {
              * @description budget less actual.
              */
             variance: string;
+        };
+        /** BudgetAnchor */
+        BudgetAnchor: {
+            /**
+             * Budget Id
+             * Format: uuid
+             */
+            budget_id: string;
+            /** Category */
+            category: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "budget_line";
+            /** Label */
+            label?: string | null;
+            /** Period */
+            period: string;
         };
         /** BudgetCountsOut */
         BudgetCountsOut: {
@@ -7500,6 +8080,24 @@ export interface components {
              */
             wider_days: number | null;
         };
+        /** Caps */
+        "Caps-Input": {
+            /** Each */
+            each?: (number | string) | null;
+            /** First */
+            first?: (number | string) | null;
+            /** Lifetime */
+            lifetime?: (number | string) | null;
+        };
+        /** Caps */
+        "Caps-Output": {
+            /** Each */
+            each?: string | null;
+            /** First */
+            first?: string | null;
+            /** Lifetime */
+            lifetime?: string | null;
+        };
         /** CaptureAwardIn */
         CaptureAwardIn: {
             /** Cancelled Quantity */
@@ -7781,7 +8379,7 @@ export interface components {
             remaining_today: number;
             /**
              * Unplaced
-             * @description Uncategorized transactions the current provider and model were asked about and did not place (no usable answer, or one below the confidence floor). They are not sent again until the provider or the model changes; categorize them yourself.
+             * @description Uncategorized transactions the current provider and model were asked about and left uncategorized, including rows the model identified as transfers. They are not sent again until the provider or the model changes; categorize them yourself.
              */
             unplaced: number;
             /**
@@ -8019,6 +8617,69 @@ export interface components {
             clear?: ("amount" | "date")[];
             date?: components["schemas"]["DateEvidence"] | null;
         };
+        /** Change */
+        Change: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            kind: components["schemas"]["EntityKind"];
+            /** Note */
+            note: string;
+        };
+        /** ChangesOut */
+        ChangesOut: {
+            /** Overlap */
+            overlap: boolean;
+            /** Record */
+            record: components["schemas"]["Record"][];
+            /** Reported */
+            reported: components["schemas"]["ReportedChange"][];
+            /** Unreported */
+            unreported: components["schemas"]["EntityKey"][];
+        };
+        /** ChartAnchor */
+        ChartAnchor: {
+            /** Account Id */
+            account_id?: string | null;
+            /** Budget Id */
+            budget_id?: string | null;
+            /** Category */
+            category?: string | null;
+            chart: components["schemas"]["ChartKind"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "chart";
+            /** Label */
+            label?: string | null;
+            /** Range */
+            range: string | components["schemas"]["ChartDates"];
+            /** Series */
+            series?: string[] | null;
+        };
+        /** ChartDates */
+        ChartDates: {
+            /**
+             * End
+             * Format: date
+             */
+            end: string;
+            /**
+             * Start
+             * Format: date
+             */
+            start: string;
+        };
+        /** @enum {string} */
+        ChartKind: "balance_history" | "forecast" | "net_worth" | "spending" | "budget";
+        /** ClearOut */
+        ClearOut: {
+            /** Cleared */
+            cleared: number;
+        };
         /** ClockOut */
         ClockOut: {
             /**
@@ -8117,6 +8778,52 @@ export interface components {
              */
             total: string;
         };
+        /** CompactItem */
+        CompactItem: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Follow Up */
+            follow_up: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Kinds */
+            kinds: components["schemas"]["AnchorKind"][];
+            mode: components["schemas"]["Mode"];
+            /**
+             * Queued At
+             * Format: date-time
+             */
+            queued_at: string;
+            status: components["schemas"]["RequestStatus"];
+            /** Text Preview */
+            text_preview: string | null;
+        };
+        /** ComparisonRow */
+        ComparisonRow: {
+            /** Balance Grows */
+            balance_grows: boolean;
+            /** Interest Less */
+            interest_less?: string | null;
+            /** Interest Still To Pay */
+            interest_still_to_pay: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "required" | "scheduled" | "what_if";
+            /** Months Sooner */
+            months_sooner?: number | null;
+            /** Paid Per Period */
+            paid_per_period: string | null;
+            /** Projected Payoff On */
+            projected_payoff_on: string | null;
+        };
         /** ConfigOut */
         ConfigOut: {
             /** Ai Api Key Set */
@@ -8147,6 +8854,13 @@ export interface components {
          *     for NULLABLE_KEYS (reset a key to its env default with DELETE).
          */
         ConfigUpdate: {
+            /** Agent Ui Enabled */
+            agent_ui_enabled?: boolean | null;
+            /** Agent Ui Expire Days */
+            agent_ui_expire_days?: number | null;
+            agent_ui_icon?: components["schemas"]["MaterialIcon"] | null;
+            /** Agent Ui Name */
+            agent_ui_name?: string | null;
             /**
              * Ai Api Key
              * @description Write-only. null stores 'no key' (DELETE returns to the env key).
@@ -8190,12 +8904,12 @@ export interface components {
             audit_retention_days?: number | null;
             /**
              * Auto Match
-             * @description When a bank row arrives for something Purser already recorded (the other side of a transfer, a scheduled bill, a hand entry, a split entry): recommend = every match waits for approval; when_certain = a certain match settles on its own, listed with Undo. DELETE /config/auto_match returns to when_certain.
+             * @description When a bank row arrives for something Purser already recorded (the other side of a transfer, a scheduled bill, a manual transaction, a split entry): recommend = every match waits for approval; when_certain = a certain match settles on its own, listed with Undo. DELETE /config/auto_match returns to when_certain.
              */
             auto_match?: ("recommend" | "when_certain") | null;
             /**
              * Entry Match Days
-             * @description How many days a bank row's date may be from a one-off entry's (an expected row no schedule made: a hand entry, an uncleared imported row) and still settle it. Such an entry matches a bank row on its account of exactly its amount inside this window, whatever the payee: on its own when it is the only fit both ways, otherwise a review. A hand entry entered after the fact is late once its date is more than this many days plus 2 back. 0 to 14; DELETE /config/entry_match_days returns to 5.
+             * @description How many days apart a bank row and a manual transaction or uncleared imported row can be and still match automatically. The bank row must have exactly the same amount on the same account inside this window, whatever the payee: on its own when it is the only fit both ways, otherwise a review. A manual transaction recorded after the fact is late once its date is more than this many days plus 2 back. 0 to 14; DELETE /config/entry_match_days returns to 5.
              */
             entry_match_days?: number | null;
             /**
@@ -8259,6 +8973,13 @@ export interface components {
         };
         /** ConfigValues */
         ConfigValues: {
+            /** Agent Ui Enabled */
+            agent_ui_enabled: boolean;
+            /** Agent Ui Expire Days */
+            agent_ui_expire_days: number;
+            agent_ui_icon: components["schemas"]["MaterialIcon"] | null;
+            /** Agent Ui Name */
+            agent_ui_name: string;
             /** Ai Base Url */
             ai_base_url: string;
             /** Ai Daily Limit */
@@ -8573,6 +9294,14 @@ export interface components {
             /** Type */
             type?: string | null;
         };
+        /** CreateIn */
+        CreateIn: {
+            /** Anchors */
+            anchors: components["schemas"]["Anchor"][];
+            mode: components["schemas"]["Mode"];
+            text: components["schemas"]["PersonText"];
+            view?: components["schemas"]["View"] | null;
+        };
         /** CreateTarget */
         CreateTarget: {
             create: components["schemas"]["CreateAccount"];
@@ -8665,6 +9394,25 @@ export interface components {
             date_format: string;
             /** @description Rows the file marks uncleared and dates before a threshold (decision 204, every format): `post` lands them posted, as the source's register balance counts them; `leave_out` does not import them. Without a rule every uncleared row lands `expected`, however old. An account's own `account_options[...].uncleared` wins over it. An account that marks no row cleared carries no clearing information: all its rows count as cleared. */
             uncleared_older_than?: components["schemas"]["UnclearedOlderThan"] | null;
+        };
+        /** Curve */
+        Curve: {
+            /** Balance Grows */
+            balance_grows: boolean;
+            balloon: components["schemas"]["Balloon"] | null;
+            /** Interest Still To Pay */
+            interest_still_to_pay: string | null;
+            /** Points */
+            points: components["schemas"]["Point"][];
+            /** Projected Payoff On */
+            projected_payoff_on: string | null;
+        };
+        /** Curves */
+        Curves: {
+            original: components["schemas"]["Curve"];
+            required: components["schemas"]["Curve"];
+            scheduled: components["schemas"]["Curve"];
+            what_if: components["schemas"]["Curve"] | null;
         };
         /** CutoffBlock */
         CutoffBlock: {
@@ -9030,6 +9778,8 @@ export interface components {
              * Format: uuid
              */
             event_id: string;
+            /** Event Kind */
+            event_kind?: string | null;
             /**
              * Id
              * Format: uuid
@@ -9041,6 +9791,8 @@ export interface components {
             lot_id: string | null;
             /** Method */
             method: string;
+            /** Price */
+            price?: string | null;
             /** Proceeds */
             proceeds: string | null;
             /** Quantity */
@@ -9049,6 +9801,8 @@ export interface components {
             realized_gain: string | null;
             /** Term */
             term: ("short" | "long") | null;
+            /** Transaction Id */
+            transaction_id?: string | null;
         };
         /** EditEntryOut */
         EditEntryOut: {
@@ -9079,6 +9833,8 @@ export interface components {
             category: string;
             /** Memo */
             memo?: string | null;
+            /** Takes Difference */
+            takes_difference?: boolean | null;
         };
         /** EditPostingOut */
         EditPostingOut: {
@@ -9134,6 +9890,44 @@ export interface components {
             /** Key Fingerprint */
             key_fingerprint: string;
         };
+        /** EntityKey */
+        EntityKey: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Kind */
+            kind: string;
+        };
+        /** @enum {string} */
+        EntityKind: "transaction" | "account" | "budget" | "schedule" | "rule" | "category" | "holding";
+        /** Entry */
+        Entry: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Author Name */
+            author_name: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            kind: components["schemas"]["EntryKind"];
+            mode: components["schemas"]["Mode"] | null;
+            outcome: components["schemas"]["Outcome"] | null;
+            /** Refs */
+            refs: components["schemas"]["ResolvedRef"][];
+            /** Seq */
+            seq: number;
+            /** Suggested Change */
+            suggested_change: string | null;
+            /** Text */
+            text: string | null;
+        };
         /**
          * EntryIn
          * @description A split entry: the split (any row of its correction chain) and, when
@@ -9149,6 +9943,86 @@ export interface components {
              */
             transaction_id: string;
         };
+        /** @enum {string} */
+        EntryKind: "question" | "reply" | "activity" | "answer" | "system";
+        /** EquityLoanOut */
+        EquityLoanOut: {
+            /**
+             * Account Id
+             * Format: uuid
+             */
+            account_id: string;
+            /** Currency */
+            currency: string;
+            /** Owed */
+            owed: string;
+        };
+        /** EquityOut */
+        EquityOut: {
+            /**
+             * Account Id
+             * Format: uuid
+             */
+            account_id: string;
+            /**
+             * As Of
+             * Format: date
+             */
+            as_of: string;
+            breakdown: components["schemas"]["EquityPartOut"] | null;
+            /** Currency */
+            currency: string;
+            /** Equity */
+            equity: string | null;
+            /** Follows Schedule */
+            follows_schedule: boolean;
+            /** Has Linked Loans */
+            has_linked_loans: boolean;
+            /** Holds Owed */
+            holds_owed: boolean;
+            /** Loan To Value Percent */
+            loan_to_value_percent: string | null;
+            /** Loans */
+            loans: components["schemas"]["EquityLoanOut"][];
+            /** Owed */
+            owed: string | null;
+            /** Owned Percent */
+            owned_percent: string | null;
+            /** Principal Paid This Year */
+            principal_paid_this_year: string | null;
+            /** Series */
+            series: components["schemas"]["EquityPointOut"][];
+            /** Value */
+            value: string;
+        };
+        /** EquityPartOut */
+        EquityPartOut: {
+            /** Change In Value */
+            change_in_value: string;
+            /** Down Payment */
+            down_payment: string;
+            /**
+             * First Common On
+             * Format: date
+             */
+            first_common_on: string;
+            /** Improvements */
+            improvements: string;
+            /** Principal Paid Down */
+            principal_paid_down: string;
+        };
+        /** EquityPointOut */
+        EquityPointOut: {
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+            /** Owed */
+            owed: string;
+            /** Value */
+            value: string;
+        };
         /** EventOut */
         EventOut: {
             /**
@@ -9156,6 +10030,10 @@ export interface components {
              * Format: date-time
              */
             at: string;
+            /** Correction */
+            correction?: {
+                [key: string]: string | null;
+            } | null;
             /** Entity Id */
             entity_id: string | null;
             /** Entity Type */
@@ -9314,6 +10192,11 @@ export interface components {
              */
             attention: ("late_bill" | "unmatched_entry") | null;
             /**
+             * Can Match
+             * @description eligible for Find payment and matching
+             */
+            can_match: boolean;
+            /**
              * Connected
              * @description one of the row's accounts has a bank feed: a bank row can come for it (find it with GET /expected/{transaction_id}/candidates). false: nothing will arrive, so POST /expected/{transaction_id}/settle records what was paid
              */
@@ -9360,7 +10243,7 @@ export interface components {
             one_time: boolean;
             /**
              * Open
-             * @description still expected: every action applies only while true
+             * @description still open for planned transaction actions
              */
             open: boolean;
             /** Payee */
@@ -9857,6 +10740,16 @@ export interface components {
              * @description the request that made it, for the Audit log; null for scheduled work
              */
             request_id: string | null;
+            /**
+             * Reversal Revision Id
+             * @description the reversal half of a posted correction
+             */
+            reversal_revision_id: string | null;
+            /**
+             * Revision Id
+             * @description exact ledger revision after this change
+             */
+            revision_id: string | null;
         };
         /** HistoryCreated */
         HistoryCreated: {
@@ -10042,6 +10935,8 @@ export interface components {
             name: string | null;
             /** No Price */
             no_price: boolean;
+            /** Open Lots */
+            open_lots?: number | null;
             /** Position Id */
             position_id: string | null;
             /** Price */
@@ -10101,6 +10996,8 @@ export interface components {
             total: string;
             /** Unrealized Gain */
             unrealized_gain: string | null;
+            /** Unvested */
+            unvested?: components["schemas"]["UnvestedOut"][];
         };
         /** IgnoreOut */
         IgnoreOut: {
@@ -10507,10 +11404,7 @@ export interface components {
             /** Uncleared */
             uncleared: number;
         };
-        /**
-         * InstanceOut
-         * @description A live (unmatched) expected instance of a schedule.
-         */
+        /** InstanceOut */
         InstanceOut: {
             /** Amount */
             amount: string | null;
@@ -10558,6 +11452,8 @@ export interface components {
              * @description who recorded the statement
              */
             statement_source?: ("human" | "agent") | null;
+            /** Status */
+            status: string;
             /**
              * Transaction Id
              * Format: uuid
@@ -11522,6 +12418,7 @@ export interface components {
             /** Msg */
             msg: string;
         };
+        JsonValue: unknown;
         /** KeepIn */
         KeepIn: {
             /**
@@ -11798,6 +12695,8 @@ export interface components {
             capture_id: string | null;
             /** Cost Basis */
             cost_basis: string | null;
+            /** Current Basis Per Share */
+            current_basis_per_share: string | null;
             /** Disposition Rows */
             disposition_rows: components["schemas"]["DispositionOut"][];
             /** Dispositions */
@@ -11811,14 +12710,23 @@ export interface components {
             external_ref: string | null;
             /** External Ref Withheld */
             external_ref_withheld: boolean;
+            /** Gain Pct */
+            gain_pct: string | null;
             /**
              * Id
              * Format: uuid
              */
             id: string;
             linked_by?: components["schemas"]["LotLinkOut"] | null;
+            /** Long On */
+            long_on: string | null;
+            /** Market Value */
+            market_value: string | null;
             /** Opened By Event Id */
             opened_by_event_id: string | null;
+            /** Opened Quantity */
+            opened_quantity: string | null;
+            opening: components["schemas"]["LotOpeningOut"] | null;
             /** Ordinal */
             ordinal: number;
             /**
@@ -11844,6 +12752,14 @@ export interface components {
              * @enum {string}
              */
             status: "open" | "closed" | "voided" | "reversed";
+            /**
+             * Term
+             * @enum {string}
+             */
+            term: "short" | "long";
+            /** Unrealized Gain */
+            unrealized_gain: string | null;
+            vest: components["schemas"]["LotVestOut"] | null;
             /** Voided At */
             voided_at: string | null;
         };
@@ -11887,6 +12803,22 @@ export interface components {
             external_ref?: string | null;
             /** Plan */
             plan?: string | null;
+        };
+        /** LotOpeningOut */
+        LotOpeningOut: {
+            /** Fees */
+            fees: string | null;
+            /** Kind */
+            kind: string;
+            /**
+             * Occurred On
+             * Format: date
+             */
+            occurred_on: string;
+            /** Price */
+            price: string | null;
+            /** Quantity */
+            quantity: string;
         };
         /** LotOut */
         LotOut: {
@@ -11957,12 +12889,101 @@ export interface components {
         /** LotPageOut */
         LotPageOut: {
             /** Lots */
-            lots: components["schemas"]["LotOut"][];
+            lots: components["schemas"]["LotReadOut"][];
             /** Next Cursor */
             next_cursor: string | null;
+            position: components["schemas"]["PositionOut"];
             summary: components["schemas"]["LotSummaryOut"];
             /** Total */
             total: number;
+            /** Unallocated Value */
+            unallocated_value: string | null;
+        };
+        /**
+         * LotReadOut
+         * @description A lot displayed as it stands on the ledger day.
+         */
+        LotReadOut: {
+            /**
+             * Acquired On
+             * Format: date
+             */
+            acquired_on: string;
+            /** Acquisition */
+            acquisition: string;
+            /** Award Vest Id */
+            award_vest_id: string | null;
+            /** Basis Per Share */
+            basis_per_share: string | null;
+            /** Basis Source */
+            basis_source: string | null;
+            /** Capture Id */
+            capture_id: string | null;
+            /** Cost Basis */
+            cost_basis: string | null;
+            /** Current Basis Per Share */
+            current_basis_per_share: string | null;
+            /** Dispositions */
+            dispositions: number;
+            /**
+             * Effective On
+             * Format: date
+             */
+            effective_on: string;
+            /** External Ref */
+            external_ref: string | null;
+            /** External Ref Withheld */
+            external_ref_withheld: boolean;
+            /** Gain Pct */
+            gain_pct: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            linked_by?: components["schemas"]["LotLinkOut"] | null;
+            /** Long On */
+            long_on: string | null;
+            /** Market Value */
+            market_value: string | null;
+            /** Opened By Event Id */
+            opened_by_event_id: string | null;
+            /** Opened Quantity */
+            opened_quantity: string | null;
+            /** Ordinal */
+            ordinal: number;
+            /**
+             * Origin
+             * @enum {string}
+             */
+            origin: "event" | "capture";
+            /** Plan */
+            plan: string | null;
+            /**
+             * Position Id
+             * Format: uuid
+             */
+            position_id: string;
+            /** Quantity */
+            quantity: string;
+            /** Remaining */
+            remaining: string;
+            /** Remaining Basis */
+            remaining_basis: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "closed" | "voided" | "reversed";
+            /**
+             * Term
+             * @enum {string}
+             */
+            term: "short" | "long";
+            /** Unrealized Gain */
+            unrealized_gain: string | null;
+            /** Voided At */
+            voided_at: string | null;
         };
         /** LotSummaryOut */
         LotSummaryOut: {
@@ -11990,6 +13011,22 @@ export interface components {
             tracks_lots: boolean;
             /** Unallocated Quantity */
             unallocated_quantity: string;
+        };
+        /** LotVestOut */
+        LotVestOut: {
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+            /** Delivered */
+            delivered: string | null;
+            /** Gross */
+            gross: string | null;
+            /** Price */
+            price: string | null;
+            /** Withheld */
+            withheld: string | null;
         };
         /** LotVoid */
         LotVoid: {
@@ -12151,6 +13188,7 @@ export interface components {
             /** Variance Ratio */
             variance_ratio: string | null;
         };
+        MaterialIcon: string;
         /**
          * MergeCoverOut
          * @description One split entry a merge's record covers (#1042).
@@ -12321,6 +13359,8 @@ export interface components {
              */
             transaction_id: string;
         };
+        /** @enum {string} */
+        Mode: "question" | "change";
         /**
          * NetWorthHistoryOut
          * @description Net worth for a chart (#1208): sampled points, the change worked out
@@ -12494,6 +13534,8 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** @enum {string} */
+        Outcome: "answered" | "could_not";
         /** OverlapMonth */
         OverlapMonth: {
             /** Difference */
@@ -12590,6 +13632,24 @@ export interface components {
             /** Lines */
             lines: number;
         };
+        /** PageAnchor */
+        PageAnchor: {
+            /** Filters */
+            filters?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "page";
+            /** Label */
+            label?: string | null;
+            /** Route */
+            route: string;
+            /** Title */
+            title: string;
+        };
         /**
          * PairedTransfer
          * @description A row the ledger held that the import paired with a one-leg row of a
@@ -12634,6 +13694,55 @@ export interface components {
              * @default false
              */
             rows_withheld: boolean;
+        };
+        /** PanelChangesOut */
+        PanelChangesOut: {
+            /** Active Record Count */
+            active_record_count: number;
+            /** Answer Record Counts */
+            answer_record_counts: {
+                [key: string]: number;
+            };
+            /** Overlap */
+            overlap: boolean;
+            /** Record */
+            record: components["schemas"]["Record"][];
+            /** Reported */
+            reported: components["schemas"]["ReportedChange"][];
+            /** Unreported */
+            unreported: components["schemas"]["EntityKey"][];
+        };
+        /** PanelItem */
+        PanelItem: {
+            /** Answered At */
+            answered_at: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Follow Up */
+            follow_up: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Kinds */
+            kinds: components["schemas"]["AnchorKind"][];
+            mode: components["schemas"]["Mode"];
+            /**
+             * Queued At
+             * Format: date-time
+             */
+            queued_at: string;
+            /** Seen At */
+            seen_at: string | null;
+            status: components["schemas"]["RequestStatus"];
+            /** Text Preview */
+            text_preview: string | null;
+            /** Transaction Ids */
+            transaction_ids: string[];
         };
         /** PasswordChange */
         PasswordChange: {
@@ -12730,6 +13839,93 @@ export interface components {
              */
             payee: string | null;
         };
+        /** PayoffOut */
+        PayoffOut: {
+            /**
+             * Account Id
+             * Format: uuid
+             */
+            account_id: string;
+            /**
+             * As Of
+             * Format: date
+             */
+            as_of: string;
+            /** Assumes No Draws */
+            assumes_no_draws: boolean;
+            /** Balance Owed */
+            balance_owed: string;
+            /** Balloon On */
+            balloon_on: string | null;
+            /** Caps Payoff On */
+            caps_payoff_on: string | null;
+            /** Comparison */
+            comparison: components["schemas"]["ComparisonRow"][];
+            /** Currency */
+            currency: string;
+            /** Current Annual Rate */
+            current_annual_rate: string;
+            curves: components["schemas"]["Curves"];
+            /** Has Payment Schedule */
+            has_payment_schedule: boolean;
+            /** History */
+            history: components["schemas"]["Point"][];
+            /** Interest Only Until */
+            interest_only_until: string | null;
+            /** Interest Paid To Date */
+            interest_paid_to_date: string;
+            /** Interest Paid Ytd */
+            interest_paid_ytd: string;
+            /** Interest Still To Pay */
+            interest_still_to_pay: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "mortgage" | "heloc" | "home_equity" | "auto" | "student" | "personal" | "other";
+            /** Lifetime Interest Saved */
+            lifetime_interest_saved: string | null;
+            /** Next Due Amount */
+            next_due_amount: string | null;
+            /** Next Due On */
+            next_due_on: string | null;
+            /** Next Rate Change On */
+            next_rate_change_on: string | null;
+            /** Original Payoff On */
+            original_payoff_on: string | null;
+            /**
+             * Payment Frequency
+             * @enum {string}
+             */
+            payment_frequency: "monthly" | "semimonthly" | "biweekly" | "weekly";
+            /** Projected Payoff On */
+            projected_payoff_on: string | null;
+            /**
+             * Rate Type
+             * @enum {string}
+             */
+            rate_type: "fixed" | "adjustable";
+            /** Required Payment */
+            required_payment: string | null;
+            /** Scheduled Cadence */
+            scheduled_cadence: string | null;
+            /** Scheduled On */
+            scheduled_on: string | null;
+            /** Scheduled Payment */
+            scheduled_payment: string | null;
+            secured_by: components["schemas"]["SecuredBy"] | null;
+            /**
+             * Started On
+             * Format: date
+             */
+            started_on: string;
+            /** Term Months */
+            term_months: number;
+            what_if: components["schemas"]["WhatIfOut"] | null;
+            /** Year */
+            year: number;
+        };
+        PersonText: string;
         /** PlaidConfirmIn */
         PlaidConfirmIn: {
             /**
@@ -12911,6 +14107,21 @@ export interface components {
             /** Row */
             row?: number | null;
         };
+        /** Point */
+        Point: {
+            /** Balance Owed */
+            balance_owed: string;
+            /**
+             * Cumulative Interest
+             * @description Cumulative interest since the loan began. Null for Original schedule.
+             */
+            cumulative_interest: string | null;
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+        };
         /** PortfolioAccountOut */
         PortfolioAccountOut: {
             /**
@@ -12942,6 +14153,8 @@ export interface components {
             total: string;
             /** Unrealized Gain */
             unrealized_gain: string | null;
+            /** Unvested */
+            unvested?: components["schemas"]["UnvestedOut"][];
         };
         /** PortfolioLineOut */
         PortfolioLineOut: {
@@ -12968,6 +14181,8 @@ export interface components {
             name: string | null;
             /** No Price */
             no_price: boolean;
+            /** Open Lots */
+            open_lots?: number | null;
             /** Position Id */
             position_id: string | null;
             /** Price */
@@ -13293,6 +14508,8 @@ export interface components {
             cost_basis: string | null;
             /** Events */
             events: number;
+            /** Gain Pct */
+            gain_pct?: string | null;
             /**
              * Id
              * Format: uuid
@@ -14109,6 +15326,34 @@ export interface components {
             /** Warnings */
             warnings: components["schemas"]["FileWarning"][];
         };
+        /** RateInput */
+        "RateInput-Input": {
+            /** Annual Rate */
+            annual_rate: number | string;
+            /**
+             * Effective On
+             * Format: date
+             */
+            effective_on: string;
+            /** Note */
+            note?: string | null;
+            /** Payment */
+            payment?: (number | string) | null;
+        };
+        /** RateInput */
+        "RateInput-Output": {
+            /** Annual Rate */
+            annual_rate: string;
+            /**
+             * Effective On
+             * Format: date
+             */
+            effective_on: string;
+            /** Note */
+            note?: string | null;
+            /** Payment */
+            payment?: string | null;
+        };
         /** RealizedGainsOut */
         RealizedGainsOut: {
             /**
@@ -14116,13 +15361,19 @@ export interface components {
              * Format: uuid
              */
             account_id: string;
+            /** Last Sale On */
+            last_sale_on: string | null;
             long: components["schemas"]["TermOut"];
+            long_sales: components["schemas"]["SaleGainOut"];
             /**
              * Note
              * @default Informational: Purser computes no tax.
              */
             note: string;
+            /** Sales */
+            sales: number;
             short: components["schemas"]["TermOut"];
+            short_sales: components["schemas"]["SaleGainOut"];
             /** Symbol */
             symbol: string | null;
             /** Unallocated Quantity */
@@ -14264,6 +15515,45 @@ export interface components {
             /** Unexplained */
             unexplained: string | null;
         };
+        /** Record */
+        Record: {
+            /** Action */
+            action: string;
+            /** After */
+            after: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * Audit Id
+             * Format: uuid
+             */
+            audit_id: string;
+            /** Before */
+            before: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
+            /** Entity Id */
+            entity_id: string | null;
+            /** Entity Type */
+            entity_type: string;
+            /** Seq */
+            seq: number | null;
+            undo: components["schemas"]["Undo"] | null;
+        };
+        /** Ref */
+        Ref: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            kind: components["schemas"]["EntityKind"];
+        };
         /** RefetchOut */
         RefetchOut: {
             /** Accounts */
@@ -14340,6 +15630,46 @@ export interface components {
              */
             start: string;
         };
+        /**
+         * RegisterBalance
+         * @description Today's balance and the activity awaiting the bank.
+         */
+        RegisterBalance: {
+            /**
+             * Cleared Balance
+             * @description The Purser balance less pending and uncleared movements.
+             */
+            cleared_balance: string;
+            /**
+             * Ledger Cutoff
+             * @default today
+             * @constant
+             */
+            ledger_cutoff: "today";
+            /**
+             * Not Cleared Count
+             * @description Rows in the account's unfiltered Not cleared view.
+             */
+            not_cleared_count: number;
+            /**
+             * Not Cleared Total
+             * @description Movements in the Not cleared view that count in the Purser balance.
+             */
+            not_cleared_total: string;
+            /** Pending At Bank Count */
+            pending_at_bank_count: number;
+            /** Pending At Bank Total */
+            pending_at_bank_total: string;
+            /**
+             * Purser Balance
+             * @description The Purser balance through the ledger day.
+             */
+            purser_balance: string;
+            /** Uncleared Count */
+            uncleared_count: number;
+            /** Uncleared Total */
+            uncleared_total: string;
+        };
         /** RejectTransferCandidateOut */
         RejectTransferCandidateOut: {
             /**
@@ -14377,6 +15707,15 @@ export interface components {
              */
             outgoing_id: string;
         };
+        /** ReleaseIn */
+        ReleaseIn: {
+            /**
+             * Claim Id
+             * Format: uuid
+             */
+            claim_id: string;
+            reason?: components["schemas"]["SuggestionText"] | null;
+        };
         /** RemoveConnectionIn */
         RemoveConnectionIn: {
             /**
@@ -14395,6 +15734,83 @@ export interface components {
             /** Unmapped Accounts */
             unmapped_accounts: string[];
         };
+        /** ReplyIn */
+        ReplyIn: {
+            mode?: components["schemas"]["Mode"] | null;
+            text: components["schemas"]["PersonText"];
+        };
+        /** ReportedChange */
+        ReportedChange: {
+            /**
+             * Answer Id
+             * Format: uuid
+             */
+            answer_id: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            kind: components["schemas"]["EntityKind"];
+            /** Label */
+            label: string | null;
+            /** Not Found */
+            not_found: boolean;
+            /** Note */
+            note: string;
+        };
+        /** RequestOut */
+        RequestOut: {
+            /** Anchors */
+            anchors: components["schemas"]["Anchor"][];
+            /** Answered At */
+            answered_at: string | null;
+            /** Asker Name */
+            asker_name: string | null;
+            /** Claim Id */
+            claim_id: string | null;
+            /** Claimed At */
+            claimed_at: string | null;
+            /** Claimed By */
+            claimed_by: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Entries */
+            entries: components["schemas"]["Entry"][];
+            /** Follow Up */
+            follow_up: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Kinds */
+            kinds: components["schemas"]["AnchorKind"][];
+            /** Lease Until */
+            lease_until: string | null;
+            mode: components["schemas"]["Mode"];
+            outcome: components["schemas"]["Outcome"] | null;
+            /** Prompt */
+            prompt: string | null;
+            /** Prompt Version */
+            prompt_version: string;
+            /**
+             * Queued At
+             * Format: date-time
+             */
+            queued_at: string;
+            /** Seen At */
+            seen_at: string | null;
+            status: components["schemas"]["RequestStatus"];
+            /** Text Preview */
+            text_preview: string | null;
+            view: components["schemas"]["View"] | null;
+        };
+        /** @enum {string} */
+        RequestStatus: "queued" | "claimed" | "answered" | "expired" | "cleared";
         /** RescheduleIn */
         RescheduleIn: {
             /**
@@ -14439,6 +15855,17 @@ export interface components {
              */
             transaction_id?: string | null;
         };
+        /** ResolvedRef */
+        ResolvedRef: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            kind: components["schemas"]["EntityKind"];
+            /** Label */
+            label: string;
+        };
         /**
          * RestoreResult
          * @description The row that counts again after a restore.
@@ -14463,6 +15890,16 @@ export interface components {
             category_path: string | null;
             /** Category Source */
             category_source?: string | null;
+            /**
+             * Clearing Date
+             * @description The date explained by the clearing mark.
+             */
+            clearing_date?: string | null;
+            /**
+             * Clearing Status
+             * @description Bank clearing mark for this account, or null when no mark applies.
+             */
+            clearing_status?: ("cleared" | "pending" | "not_cleared") | null;
             /** Content Hash */
             content_hash: string | null;
             /**
@@ -14527,8 +15964,6 @@ export interface components {
              * @description the row that counts again
              */
             restored_id: string;
-            /** Reverses Id */
-            reverses_id: string | null;
             /**
              * Review Reason
              * @description why the row needs review, null when it does not: uncategorized (a bank-sync row with no category, or a split line with none; clears when it is categorized) or reconciliation_adjustment (the difference a reconcile posted; clears when it is recategorized or split away from expenses.reconciliation_adjustments, or accepted with POST /transactions/{id}/accept-adjustment)
@@ -14600,8 +16035,6 @@ export interface components {
              * @description PATCH with securities_trade=true: the trade_rule suggestion the mark proposed (or refreshed) in the inbox — a rule that marks rows like this one. Null when it proposed none (no payee or description, or a rule or rejection covers it).
              */
             suggestion_id?: string | null;
-            /** Superseded By */
-            superseded_by: string | null;
             /** Transfer Account Path */
             transfer_account_path: string | null;
             /**
@@ -14628,6 +16061,11 @@ export interface components {
              * @description the void record, now marked restored
              */
             void_id: string;
+            /**
+             * Waiting For Bank
+             * @description This pending entry uses expected-entry actions until its bank row matches.
+             */
+            waiting_for_bank?: boolean | null;
         };
         /** ReturnedToReviewOut */
         ReturnedToReviewOut: {
@@ -15103,6 +16541,13 @@ export interface components {
              */
             window_days?: number | null;
         };
+        /** SaleGainOut */
+        SaleGainOut: {
+            /** Gain */
+            gain: string | null;
+            /** Incomplete */
+            incomplete: boolean;
+        };
         /**
          * SavedTransactionDetail
          * @description A create's or an edit's answer: the row, and its transfer candidates.
@@ -15127,6 +16572,16 @@ export interface components {
             category_path: string | null;
             /** Category Source */
             category_source?: string | null;
+            /**
+             * Clearing Date
+             * @description The date explained by the clearing mark.
+             */
+            clearing_date?: string | null;
+            /**
+             * Clearing Status
+             * @description Bank clearing mark for this account, or null when no mark applies.
+             */
+            clearing_status?: ("cleared" | "pending" | "not_cleared") | null;
             /** Content Hash */
             content_hash: string | null;
             /**
@@ -15180,8 +16635,6 @@ export interface components {
             postings: components["schemas"]["PostingOut"][];
             /** Remainder Amount */
             remainder_amount?: string | null;
-            /** Reverses Id */
-            reverses_id: string | null;
             /**
              * Review Reason
              * @description why the row needs review, null when it does not: uncategorized (a bank-sync row with no category, or a split line with none; clears when it is categorized) or reconciliation_adjustment (the difference a reconcile posted; clears when it is recategorized or split away from expenses.reconciliation_adjustments, or accepted with POST /transactions/{id}/accept-adjustment)
@@ -15253,8 +16706,6 @@ export interface components {
              * @description PATCH with securities_trade=true: the trade_rule suggestion the mark proposed (or refreshed) in the inbox — a rule that marks rows like this one. Null when it proposed none (no payee or description, or a rule or rejection covers it).
              */
             suggestion_id?: string | null;
-            /** Superseded By */
-            superseded_by: string | null;
             /** Transfer Account Path */
             transfer_account_path: string | null;
             /**
@@ -15280,6 +16731,11 @@ export interface components {
             value_change: boolean;
             /** @description Set on a voided row (decision 174): the zero row a posted void left (the register's VOID row, hidden unless include_voided=true) and the row the void took out of the books. Restore with POST /transactions/{id}/restore. */
             void?: components["schemas"]["VoidOut"] | null;
+            /**
+             * Waiting For Bank
+             * @description This pending entry uses expected-entry actions until its bank row matches.
+             */
+            waiting_for_bank?: boolean | null;
         };
         /**
          * SavedTransferCandidateOut
@@ -15320,6 +16776,23 @@ export interface components {
              */
             transaction_id: string;
         };
+        /** ScheduleAnchor */
+        ScheduleAnchor: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "schedule_item";
+            /** Label */
+            label?: string | null;
+            /** Occurrence Date */
+            occurrence_date?: string | null;
+            /**
+             * Schedule Id
+             * Format: uuid
+             */
+            schedule_id: string;
+        };
         /** ScheduleCreate */
         ScheduleCreate: {
             /**
@@ -15342,11 +16815,11 @@ export interface components {
             amount_type: "fixed" | "estimated";
             /**
              * Autopost Policy
-             * @description stored, not enacted; amount_match and the household's auto_match decide what happens
-             * @default wait_for_match
+             * @description auto_post enters an occurrence on its due date; wait_for_match leaves it planned until you enter it or its bank transaction matches it
+             * @default auto_post
              * @enum {string}
              */
-            autopost_policy: "auto_post" | "wait_for_match" | "reminder_only";
+            autopost_policy: "auto_post" | "wait_for_match";
             /**
              * Category
              * @description category path for instances
@@ -15492,7 +16965,7 @@ export interface components {
             amount_type: string;
             /**
              * Autopost Policy
-             * @description stored, not enacted; amount_match and the household's auto_match decide what happens
+             * @description auto_post enters an occurrence on its due date; wait_for_match leaves it planned until you enter it or its bank transaction matches it
              */
             autopost_policy: string;
             /**
@@ -15644,8 +17117,15 @@ export interface components {
              * @description category path or id, or '[account path or id]' for an account line
              */
             category: string;
+            /**
+             * From Loan Terms
+             * @description mark the loan account and its interest category to compute at entry
+             */
+            from_loan_terms?: boolean | null;
             /** Memo */
             memo?: string | null;
+            /** Takes Difference */
+            takes_difference?: boolean | null;
         };
         /** ScheduleLineOut */
         ScheduleLineOut: {
@@ -15656,8 +17136,18 @@ export interface components {
              * @description its target, as a split line writes it; null once that account was deleted
              */
             category: string | null;
+            /**
+             * From Loan Terms
+             * @default false
+             */
+            from_loan_terms: boolean;
             /** Memo */
             memo?: string | null;
+            /**
+             * Takes Difference
+             * @default false
+             */
+            takes_difference: boolean;
         };
         /** ScheduleOut */
         ScheduleOut: {
@@ -15678,7 +17168,7 @@ export interface components {
             amount_type: string;
             /**
              * Autopost Policy
-             * @description stored, not enacted; amount_match and the household's auto_match decide what happens
+             * @description auto_post enters an occurrence on its due date; wait_for_match leaves it planned until you enter it or its bank transaction matches it
              */
             autopost_policy: string;
             /**
@@ -15827,9 +17317,9 @@ export interface components {
             amount_type?: ("fixed" | "estimated") | null;
             /**
              * Autopost Policy
-             * @description stored, not enacted; amount_match and the household's auto_match decide what happens
+             * @description auto_post enters an occurrence on its due date; wait_for_match leaves it planned until you enter it or its bank transaction matches it
              */
-            autopost_policy?: ("auto_post" | "wait_for_match" | "reminder_only") | null;
+            autopost_policy?: ("auto_post" | "wait_for_match") | null;
             /** Category */
             category?: string | null;
             /** Counterparty Account */
@@ -15946,6 +17436,24 @@ export interface components {
             offset: number;
             /** Total */
             total: number;
+        };
+        /** SecuredBy */
+        SecuredBy: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+        };
+        /** SeenIn */
+        SeenIn: {
+            /**
+             * Answer Id
+             * Format: uuid
+             */
+            answer_id: string;
         };
         /** SeriesPoint */
         SeriesPoint: {
@@ -16282,6 +17790,11 @@ export interface components {
             category: string;
             /** Memo */
             memo?: string | null;
+            /**
+             * Takes Difference
+             * @description category line that takes any difference when the bank row replaces this split
+             */
+            takes_difference?: boolean | null;
         };
         /**
          * SplitLineOut
@@ -16321,6 +17834,11 @@ export interface components {
              * @description an open split_backing suggestion waiting for this line: a row that may be its other side
              */
             suggestion_id?: string | null;
+            /**
+             * Takes Difference
+             * @default false
+             */
+            takes_difference: boolean;
             /**
              * Target
              * @description category path, or [account path] for an account line
@@ -16377,7 +17895,7 @@ export interface components {
             /**
              * Transaction Id
              * Format: uuid
-             * @description the split row now (a posted row's replacement; the same row when only backing changed)
+             * @description the split transaction's stable ID
              */
             transaction_id: string;
         };
@@ -16546,6 +18064,8 @@ export interface components {
              * @description who recorded the statement
              */
             statement_source?: ("human" | "agent") | null;
+            /** Status */
+            status: string;
             /**
              * Transaction Id
              * Format: uuid
@@ -16595,6 +18115,15 @@ export interface components {
              * @description the balance owed at the close, posted rows only
              */
             owed: string;
+        };
+        /** StatusOut */
+        StatusOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            status: components["schemas"]["RequestStatus"];
         };
         /** SubscriptionCreate */
         SubscriptionCreate: {
@@ -16839,6 +18368,17 @@ export interface components {
              * Format: uuid
              */
             suggestion_id: string;
+        };
+        SuggestionText: string;
+        /** Summary */
+        Summary: {
+            agent: components["schemas"]["Agent"];
+            /** Answered Unseen */
+            answered_unseen: number;
+            /** Claimed */
+            claimed: number;
+            /** Queued */
+            queued: number;
         };
         /** SymbolPlanOut */
         SymbolPlanOut: {
@@ -17122,6 +18662,99 @@ export interface components {
             /** Unknown Proceeds Quantity */
             unknown_proceeds_quantity: string;
         };
+        /** TermsInput */
+        TermsInput: {
+            adjustable?: components["schemas"]["AdjustableInput-Input"] | null;
+            /** Annual Rate */
+            annual_rate: number | string;
+            /** Balloon On */
+            balloon_on?: string | null;
+            /** First Payment On */
+            first_payment_on?: string | null;
+            /** Interest Category Id */
+            interest_category_id?: string | null;
+            /** Interest Method */
+            interest_method?: ("monthly" | "daily_simple" | "semiannual_compound") | null;
+            /** Interest Only Until */
+            interest_only_until?: string | null;
+            /**
+             * Kind
+             * @default other
+             * @enum {string}
+             */
+            kind: "mortgage" | "heloc" | "home_equity" | "auto" | "student" | "personal" | "other";
+            /** Original Amount */
+            original_amount: number | string;
+            /**
+             * Payment Frequency
+             * @default monthly
+             * @enum {string}
+             */
+            payment_frequency: "monthly" | "semimonthly" | "biweekly" | "weekly";
+            /** Required Payment */
+            required_payment?: (number | string) | null;
+            /**
+             * Started On
+             * Format: date
+             */
+            started_on: string;
+            /** Term Months */
+            term_months: number;
+        };
+        /** TermsOut */
+        TermsOut: {
+            /**
+             * Account Id
+             * Format: uuid
+             */
+            account_id: string;
+            adjustable?: components["schemas"]["AdjustableInput-Output"] | null;
+            /** Annual Rate */
+            annual_rate: string;
+            /** Balloon On */
+            balloon_on?: string | null;
+            /**
+             * First Payment On
+             * Format: date
+             */
+            first_payment_on: string;
+            /** Initial Required Payment */
+            initial_required_payment: string;
+            /** Interest Category Id */
+            interest_category_id?: string | null;
+            /**
+             * Interest Method
+             * @enum {string}
+             */
+            interest_method: "monthly" | "daily_simple" | "semiannual_compound";
+            /** Interest Only Until */
+            interest_only_until?: string | null;
+            /**
+             * Kind
+             * @default other
+             * @enum {string}
+             */
+            kind: "mortgage" | "heloc" | "home_equity" | "auto" | "student" | "personal" | "other";
+            /** Original Amount */
+            original_amount: string;
+            /**
+             * Payment Frequency
+             * @default monthly
+             * @enum {string}
+             */
+            payment_frequency: "monthly" | "semimonthly" | "biweekly" | "weekly";
+            /** Rates */
+            rates: components["schemas"]["RateInput-Output"][];
+            /** Required Payment */
+            required_payment?: string | null;
+            /**
+             * Started On
+             * Format: date
+             */
+            started_on: string;
+            /** Term Months */
+            term_months: number;
+        };
         /** TokenCreate */
         TokenCreate: {
             /** Expires At */
@@ -17204,6 +18837,27 @@ export interface components {
             /** Scopes */
             scopes: string[];
         };
+        /** TransactionAnchor */
+        TransactionAnchor: {
+            /** Account Id */
+            account_id?: string | null;
+            /** Filters */
+            filters?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "transaction";
+            /** Label */
+            label?: string | null;
+            /**
+             * Transaction Id
+             * Format: uuid
+             */
+            transaction_id: string;
+        };
         /**
          * TransactionCreate
          * @description The flat form agents and humans submit (DESIGN §3.3).
@@ -17232,6 +18886,7 @@ export interface components {
             payee?: string | null;
             /**
              * Status
+             * @description A manual transaction is pending through today and expected if dated ahead.
              * @default pending
              * @enum {string}
              */
@@ -17262,6 +18917,16 @@ export interface components {
             category_path: string | null;
             /** Category Source */
             category_source?: string | null;
+            /**
+             * Clearing Date
+             * @description The date explained by the clearing mark.
+             */
+            clearing_date?: string | null;
+            /**
+             * Clearing Status
+             * @description Bank clearing mark for this account, or null when no mark applies.
+             */
+            clearing_status?: ("cleared" | "pending" | "not_cleared") | null;
             /** Content Hash */
             content_hash: string | null;
             /**
@@ -17315,8 +18980,6 @@ export interface components {
             postings: components["schemas"]["PostingOut"][];
             /** Remainder Amount */
             remainder_amount?: string | null;
-            /** Reverses Id */
-            reverses_id: string | null;
             /**
              * Review Reason
              * @description why the row needs review, null when it does not: uncategorized (a bank-sync row with no category, or a split line with none; clears when it is categorized) or reconciliation_adjustment (the difference a reconcile posted; clears when it is recategorized or split away from expenses.reconciliation_adjustments, or accepted with POST /transactions/{id}/accept-adjustment)
@@ -17388,8 +19051,6 @@ export interface components {
              * @description PATCH with securities_trade=true: the trade_rule suggestion the mark proposed (or refreshed) in the inbox — a rule that marks rows like this one. Null when it proposed none (no payee or description, or a rule or rejection covers it).
              */
             suggestion_id?: string | null;
-            /** Superseded By */
-            superseded_by: string | null;
             /** Transfer Account Path */
             transfer_account_path: string | null;
             /**
@@ -17410,6 +19071,11 @@ export interface components {
             value_change: boolean;
             /** @description Set on a voided row (decision 174): the zero row a posted void left (the register's VOID row, hidden unless include_voided=true) and the row the void took out of the books. Restore with POST /transactions/{id}/restore. */
             void?: components["schemas"]["VoidOut"] | null;
+            /**
+             * Waiting For Bank
+             * @description This pending entry uses expected-entry actions until its bank row matches.
+             */
+            waiting_for_bank?: boolean | null;
         };
         /**
          * TransactionHistory
@@ -17433,6 +19099,11 @@ export interface components {
             may_be_incomplete: boolean;
             /** Next Cursor */
             next_cursor: string | null;
+            /**
+             * Original Revision Id
+             * @description exact first revision when known
+             */
+            original_revision_id: string | null;
             /** Retention Days */
             retention_days: number;
             /**
@@ -17482,6 +19153,16 @@ export interface components {
             category_path: string | null;
             /** Category Source */
             category_source?: string | null;
+            /**
+             * Clearing Date
+             * @description The date explained by the clearing mark.
+             */
+            clearing_date?: string | null;
+            /**
+             * Clearing Status
+             * @description Bank clearing mark for this account, or null when no mark applies.
+             */
+            clearing_status?: ("cleared" | "pending" | "not_cleared") | null;
             /**
              * Created At
              * Format: date-time
@@ -17612,6 +19293,11 @@ export interface components {
             value_change: boolean;
             /** @description Set on a voided row (decision 174): the zero row a posted void left (the register's VOID row, hidden unless include_voided=true) and the row the void took out of the books. Restore with POST /transactions/{id}/restore. */
             void?: components["schemas"]["VoidOut"] | null;
+            /**
+             * Waiting For Bank
+             * @description This pending entry uses expected-entry actions until its bank row matches.
+             */
+            waiting_for_bank?: boolean | null;
         };
         /** TransactionUpdate */
         TransactionUpdate: {
@@ -17853,6 +19539,15 @@ export interface components {
             /** Days */
             days?: number | null;
         };
+        /** Undo */
+        Undo: {
+            /** Arguments */
+            arguments: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /** Tool */
+            tool: string;
+        };
         /** UndoneOut */
         UndoneOut: {
             /** At */
@@ -17917,7 +19612,7 @@ export interface components {
             flow?: ("payment" | "income" | "transfer") | null;
             /**
              * Hand Entry
-             * @description an expected row a person or an agent entered, with no schedule: dated today or earlier it is listed in the register's Unmatched view (status=unmatched), every other expected row in Upcoming (status=upcoming)
+             * @description an expected row a person or an agent entered, with no schedule: dated today or earlier it is listed in the register's Not cleared view (status=unmatched), every other expected row in Upcoming (status=upcoming)
              * @default false
              */
             hand_entry: boolean;
@@ -17925,7 +19620,7 @@ export interface components {
             has_proposed_match: boolean;
             /**
              * Late
-             * @description a late bill: past its date (aging_days > 0), except that a hand entry (an expected row a person or an agent entered, with no schedule) dated on or before the day it was entered waits the household's entry match window (entry_match_days, 5 by default) plus 2 days for its bank row first; always false for posted
+             * @description a late bill: past its date (aging_days > 0), except that a manual transaction (an entry a person or an agent entered, with no schedule) dated on or before the day it was entered waits the household's entry match window (entry_match_days, 5 by default) plus 2 days for its bank row first; always false for posted
              * @default false
              */
             late: boolean;
@@ -17936,6 +19631,11 @@ export interface components {
             one_time?: boolean | null;
             /** Payee */
             payee: string | null;
+            /**
+             * Pending
+             * @default false
+             */
+            pending: boolean;
             /**
              * Proposal Id
              * @description the open match proposal's id (POST /matching/{match_id}/confirm or /reject); it also waits in the suggestions inbox as a kind=match card (decision 86)
@@ -18072,6 +19772,8 @@ export interface components {
             next_vest_date: string | null;
             /** Next Vest Units */
             next_vest_units: string | null;
+            /** Next Vest Value */
+            next_vest_value: string | null;
             /** Price */
             price: string | null;
             /** Price As Of */
@@ -18327,6 +20029,15 @@ export interface components {
              */
             status: "scheduled" | "forfeited";
         };
+        /** View */
+        View: {
+            /** Filters */
+            filters?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
+            /** Route */
+            route: string;
+        };
         /**
          * VoidIn
          * @description Why a row should not count (decision 174). Required on a posted row;
@@ -18428,6 +20139,16 @@ export interface components {
             category_path: string | null;
             /** Category Source */
             category_source?: string | null;
+            /**
+             * Clearing Date
+             * @description The date explained by the clearing mark.
+             */
+            clearing_date?: string | null;
+            /**
+             * Clearing Status
+             * @description Bank clearing mark for this account, or null when no mark applies.
+             */
+            clearing_status?: ("cleared" | "pending" | "not_cleared") | null;
             /** Content Hash */
             content_hash: string | null;
             /**
@@ -18486,8 +20207,6 @@ export interface components {
             postings: components["schemas"]["PostingOut"][];
             /** Remainder Amount */
             remainder_amount?: string | null;
-            /** Reverses Id */
-            reverses_id: string | null;
             /**
              * Review Reason
              * @description why the row needs review, null when it does not: uncategorized (a bank-sync row with no category, or a split line with none; clears when it is categorized) or reconciliation_adjustment (the difference a reconcile posted; clears when it is recategorized or split away from expenses.reconciliation_adjustments, or accepted with POST /transactions/{id}/accept-adjustment)
@@ -18559,8 +20278,6 @@ export interface components {
              * @description PATCH with securities_trade=true: the trade_rule suggestion the mark proposed (or refreshed) in the inbox — a rule that marks rows like this one. Null when it proposed none (no payee or description, or a rule or rejection covers it).
              */
             suggestion_id?: string | null;
-            /** Superseded By */
-            superseded_by: string | null;
             /** Transfer Account Path */
             transfer_account_path: string | null;
             /**
@@ -18591,6 +20308,11 @@ export interface components {
              * @description the row that now stands for the voided one (the zero row of a posted void, the void row of a pending); null on a dry run
              */
             voided_id: string | null;
+            /**
+             * Waiting For Bank
+             * @description This pending entry uses expected-entry actions until its bank row matches.
+             */
+            waiting_for_bank?: boolean | null;
         };
         /** WaitingEntryOut */
         WaitingEntryOut: {
@@ -18777,6 +20499,29 @@ export interface components {
              */
             response_status: number | null;
         };
+        /** WhatIfOut */
+        WhatIfOut: {
+            /**
+             * Extra
+             * @default 0
+             */
+            extra: string;
+            /** Interest Less */
+            interest_less: string | null;
+            /** Months Sooner */
+            months_sooner: number | null;
+            /** Once Amount */
+            once_amount?: string | null;
+            /** Once On */
+            once_on?: string | null;
+            /** Rate */
+            rate?: string | null;
+            /**
+             * Recast
+             * @default false
+             */
+            recast: boolean;
+        };
         /** WillCreate */
         WillCreate: {
             /** Name */
@@ -18803,6 +20548,8 @@ export interface operations {
                 include_hidden?: boolean;
                 include_closed?: boolean;
                 include_proposed_feed_start?: boolean;
+                /** @description Fields to leave out of this response: any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals and balances stay exact). Repeat the parameter or comma-separate. Nothing is withheld otherwise; the response names what it withheld in `withheld`. */
+                withhold?: string[] | null;
             };
             header?: never;
             path?: never;
@@ -18865,7 +20612,10 @@ export interface operations {
     };
     get_account_accounts__account_id__get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Fields to leave out of this response: any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals and balances stay exact). Repeat the parameter or comma-separate. Nothing is withheld otherwise; the response names what it withheld in `withheld`. */
+                withhold?: string[] | null;
+            };
             header?: never;
             path: {
                 account_id: string;
@@ -18896,7 +20646,10 @@ export interface operations {
     };
     update_account_accounts__account_id__patch: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Fields to leave out of this response: any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals and balances stay exact). Repeat the parameter or comma-separate. Nothing is withheld otherwise; the response names what it withheld in `withheld`. */
+                withhold?: string[] | null;
+            };
             header?: never;
             path: {
                 account_id: string;
@@ -18983,6 +20736,7 @@ export interface operations {
             query?: {
                 symbol?: string | null;
                 include_vests?: boolean;
+                include_zero?: boolean;
                 /** @description Fields to leave out of this response: any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals and balances stay exact). Repeat the parameter or comma-separate. Nothing is withheld otherwise; the response names what it withheld in `withheld`. */
                 withhold?: string[] | null;
             };
@@ -19228,6 +20982,37 @@ export interface operations {
             };
         };
     };
+    account_equity_accounts__account_id__equity_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EquityOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     holdings_summary_accounts__account_id__holdings_summary_get: {
         parameters: {
             query?: never;
@@ -19247,6 +21032,183 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HoldingsSummaryOut"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_loan_terms_accounts__account_id__loan_terms_get: {
+        parameters: {
+            query?: {
+                /** @description Fields to leave out of this response: any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals and balances stay exact). Repeat the parameter or comma-separate. Nothing is withheld otherwise; the response names what it withheld in `withheld`. */
+                withhold?: string[] | null;
+            };
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TermsOut"] | null;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_loan_terms_accounts__account_id__loan_terms_put: {
+        parameters: {
+            query?: {
+                /** @description Fields to leave out of this response: any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals and balances stay exact). Repeat the parameter or comma-separate. Nothing is withheld otherwise; the response names what it withheld in `withheld`. */
+                withhold?: string[] | null;
+            };
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TermsInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TermsOut"];
+                };
+            };
+            /** @description Terms set by a write-only token. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_loan_terms_accounts__account_id__loan_terms_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_loan_rate_accounts__account_id__loan_terms_rates_post: {
+        parameters: {
+            query?: {
+                /** @description Fields to leave out of this response: any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals and balances stay exact). Repeat the parameter or comma-separate. Nothing is withheld otherwise; the response names what it withheld in `withheld`. */
+                withhold?: string[] | null;
+            };
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RateInput-Input"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RateInput-Output"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_loan_rate_accounts__account_id__loan_terms_rates_delete: {
+        parameters: {
+            query: {
+                effective_on: string;
+            };
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -19301,10 +21263,53 @@ export interface operations {
             };
         };
     };
+    get_loan_payoff_accounts__account_id__payoff_get: {
+        parameters: {
+            query?: {
+                /** @description Extra amount each payment as a decimal string */
+                extra?: string;
+                /** @description One-time amount as a decimal string */
+                once_amount?: string | null;
+                once_on?: string | null;
+                recast?: boolean;
+                /** @description Adjustable annual percentage rate as a decimal string */
+                rate?: string | null;
+                /** @description Fields to leave out of this response: any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals and balances stay exact). Repeat the parameter or comma-separate. Nothing is withheld otherwise; the response names what it withheld in `withheld`. */
+                withhold?: string[] | null;
+            };
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayoffOut"] | null;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_positions_accounts__account_id__positions_get: {
         parameters: {
             query?: {
                 include_closed?: boolean;
+                symbol?: string | null;
             };
             header?: never;
             path: {
@@ -19440,7 +21445,10 @@ export interface operations {
     };
     reopen_account_accounts__account_id__reopen_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Fields to leave out of this response: any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals and balances stay exact). Repeat the parameter or comma-separate. Nothing is withheld otherwise; the response names what it withheld in `withheld`. */
+                withhold?: string[] | null;
+            };
             header?: never;
             path: {
                 account_id: string;
@@ -19607,6 +21615,448 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_requests_agent_requests_get: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["RequestStatus"] | null;
+                limit?: number;
+                before?: string | null;
+                /** @description For sign-ins, transaction threads eligible for a row pin, newest first. */
+                for_pins?: boolean;
+                /** @description For sign-ins, break a pagination tie on creation time. */
+                before_id?: string | null;
+                /** @description For the sign-in thread list, whether the cursor was queued or claimed. */
+                before_open?: boolean | null;
+                /** @description Fields to leave out of this response: any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals and balances stay exact). Repeat the parameter or comma-separate. Nothing is withheld otherwise; the response names what it withheld in `withheld`. */
+                withhold?: string[] | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": (components["schemas"]["PanelItem"] | components["schemas"]["CompactItem"])[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_agent_requests_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    clear_agent_requests_clear_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClearOut"];
+                };
+            };
+        };
+    };
+    summary_agent_requests_summary_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Summary"];
+                };
+            };
+        };
+    };
+    get_agent_requests__id__get: {
+        parameters: {
+            query?: {
+                /** @description Fields to leave out of this response: any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals and balances stay exact). Repeat the parameter or comma-separate. Nothing is withheld otherwise; the response names what it withheld in `withheld`. */
+                withhold?: string[] | null;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    activity_agent_requests__id__activity_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActivityIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentActivityOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    answer_agent_requests__id__answer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnswerIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnswerOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_changes_agent_requests__id__changes_get: {
+        parameters: {
+            query?: {
+                /** @description Fields to leave out of this response: any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals and balances stay exact). Repeat the parameter or comma-separate. Nothing is withheld otherwise; the response names what it withheld in `withheld`. */
+                withhold?: string[] | null;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PanelChangesOut"] | components["schemas"]["ChangesOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    claim_agent_requests__id__claim_post: {
+        parameters: {
+            query?: {
+                /** @description Fields to leave out of this response: any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals and balances stay exact). Repeat the parameter or comma-separate. Nothing is withheld otherwise; the response names what it withheld in `withheld`. */
+                withhold?: string[] | null;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    release_agent_requests__id__release_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReleaseIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reply_agent_requests__id__reply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplyIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resend_agent_requests__id__resend_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    seen_agent_requests__id__seen_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeenIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    icon_agent_ui_icon_svg_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/svg+xml": string;
                 };
             };
         };
@@ -21022,6 +23472,26 @@ export interface operations {
             };
         };
     };
+    presentation_config_agent_ui_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentUiConfigOut"];
+                };
+            };
+        };
+    };
     ai_models_config_ai_models_post: {
         parameters: {
             query?: never;
@@ -21778,6 +24248,37 @@ export interface operations {
             };
         };
     };
+    enter_expected_expected__transaction_id__enter_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transaction_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     link_expected_expected__transaction_id__link_post: {
         parameters: {
             query?: never;
@@ -22022,6 +24523,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description The forecast is updating after a bank sync. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -22746,7 +25254,7 @@ export interface operations {
     transfer_partners_matching_transfer_partners_get: {
         parameters: {
             query: {
-                /** @description the row to link: a bank row or one entered by hand */
+                /** @description the row to link: a bank row or a manual transaction */
                 transaction_id: string;
                 /** @description the other account, id or path */
                 account: string;
@@ -22994,6 +25502,13 @@ export interface operations {
                     "application/json": components["schemas"]["MergeOut"];
                 };
             };
+            /** @description Merge change recorded by a write-only token. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -23026,6 +25541,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["MergeOut"];
                 };
+            };
+            /** @description Merge change recorded by a write-only token. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -23093,6 +25615,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["MergeOut"];
                 };
+            };
+            /** @description Merge change recorded by a write-only token. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -23692,6 +26221,7 @@ export interface operations {
                 status?: "open" | "closed" | "voided" | "reversed" | "all";
                 limit?: number;
                 cursor?: string | null;
+                show_closed?: boolean;
                 /** @description Fields to leave out of this response: any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals and balances stay exact). Repeat the parameter or comma-separate. Nothing is withheld otherwise; the response names what it withheld in `withheld`. */
                 withhold?: string[] | null;
             };
@@ -24971,6 +27501,13 @@ export interface operations {
                     "application/json": components["schemas"]["DecisionOut"];
                 };
             };
+            /** @description Decision recorded by a write-only token. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -25001,6 +27538,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SuggestionOut"];
                 };
+            };
+            /** @description Decision undone by a write-only token. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -25121,9 +27665,8 @@ export interface operations {
                 q?: string | null;
                 start?: string | null;
                 end?: string | null;
-                /** @description statuses to return (default pending and posted): pending, posted, expected, void, and three values that are views, not stored statuses. hand_entered: the open expected rows no schedule made that a person or an agent entered (origin human or agent), waiting for the bank's row to match them (a manual import's uncleared rows are not among them). unmatched: actual entries still waiting for the bank's row (each row's `unmatched` says which): hand entries dated today or earlier, pending transfers a person or an agent made whose side on a bank-fed account no bank row backs yet, and splits with an [Account] line still waiting for that account's row; with `account` naming a real account, the waiting side or line is on that account. upcoming: plans, every open expected row that is not an actual hand entry (schedule occurrences, a file import's uncleared rows, hand entries dated after today). status=pending&status=posted&status=unmatched is the register's All activity, status=unmatched its Unmatched view and status=upcoming its Upcoming view. expected already includes every expected row. */
+                /** @description statuses to return (default pending and posted): pending, posted, expected, void, and three values that are views, not stored statuses. hand_entered: the open expected rows no schedule made that a person or an agent entered (origin human or agent), waiting for the bank's row to match them (a manual import's uncleared rows are not among them). unmatched: the Not cleared view through today, including entries waiting for the bank and rows pending at the bank on an account whose online balance excludes them. With account naming a real account, only its side is considered. upcoming: plans and transactions dated after today. status=pending&status=posted&status=unmatched is All activity through today, status=unmatched is Not cleared and status=upcoming is Upcoming view. expected already includes every expected row. */
                 status?: string[] | null;
-                include_collapsed?: boolean;
                 /** @description also list the zero rows voids left (the register's VOID rows, decision 174); hidden by default because they move nothing */
                 include_voided?: boolean;
                 /** @description fill category_source from the audit trail (register badges) */
@@ -25462,6 +28005,8 @@ export interface operations {
     get_transaction_transactions__tx_id__get: {
         parameters: {
             query?: {
+                /** @description show the signed leg on this account */
+                account?: string | null;
                 /** @description Fields to leave out of this response: any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals and balances stay exact). Repeat the parameter or comma-separate. Nothing is withheld otherwise; the response names what it withheld in `withheld`. */
                 withhold?: string[] | null;
             };
@@ -25516,6 +28061,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SavedTransactionDetail"];
                 };
+            };
+            /** @description Transaction updated by a write-only token. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

@@ -58,6 +58,11 @@ _RAW_CIPHERTEXT: tuple[tuple[str, str], ...] = (
     ("event_subscriptions", "secret_enc"),
     ("event_subscriptions", "previous_secret_enc"),
     ("app_settings", "value_enc"),
+    ("agent_requests", "anchor_context_enc"),
+    ("agent_requests", "prompt_enc"),
+    ("agent_request_entries", "body_enc"),
+    ("agent_request_entries", "changes_enc"),
+    ("agent_request_entries", "suggested_change_enc"),
     ("encryption_keys", "key_enc"),
 )
 
@@ -121,12 +126,17 @@ def _rotate_column(session: Session, table: str, column: str, pk: str) -> int:
         if not rows:
             break
         for row in rows:
-            session.execute(
-                text(f"UPDATE {table} SET {column} = :ct WHERE {pk} = :pk"),
-                {"ct": crypto.rotate_ciphertext(row.ct), "pk": row.pk},
-            )
+            # A concurrent app writer already uses the new primary key.
+            # Comparing the old bytes avoids restoring its previous value.
+            changed = session.execute(
+                text(
+                    f"UPDATE {table} SET {column} = :ct "
+                    f"WHERE {pk} = :pk AND {column} = :old RETURNING 1"
+                ),
+                {"ct": crypto.rotate_ciphertext(row.ct), "pk": row.pk, "old": row.ct},
+            ).scalar_one_or_none()
+            total += changed or 0
         last = rows[-1].pk
-        total += len(rows)
     return total
 
 

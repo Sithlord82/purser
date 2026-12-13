@@ -1,17 +1,19 @@
-import { useMemo, useState } from "react";
+import { usePickable } from "../agent-ui/Pickable";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ArrowDownRight, ArrowUpRight } from "lucide-react";
 import type { components } from "../api/schema";
 import { api, errorDetail } from "../lib/api";
 import {
   FORECAST_OPTIONS,
-  FORECAST_PHRASES,
+  FLOOR_TYPES,
   HISTORY_PHRASES,
   eventCount,
+  forecastQuery,
   isHistory,
   joinSeries,
-  lowestAhead,
+  includeHistoryLow,
+  lowIndex,
   offeredOptions,
   type BalancePoint,
   type ChartRanges,
@@ -22,12 +24,12 @@ import { ATTENTION_PAGE } from "../lib/attention";
 import { dayNumber, isLiabilityType, shownValue } from "../lib/balanceChart";
 import { formatDate } from "../lib/dates";
 import { amountBasisLabel } from "../lib/labels";
-import { compareMoney, formatEstimate, formatMoney, moneySign, negateMoney, typographicMinus } from "../lib/money";
+import { compareMoney, formatEstimate, formatMoney, formatNonzeroMoney, formatThresholdMoney, moneySign, negateMoney, sumMoney, typographicMinus } from "../lib/money";
 import { cn } from "../lib/utils";
 import { EstimatedAmount } from "./EstimatedAmount";
 import { OccurrenceCertainty, OccurrenceEvidence } from "./OccurrenceCertainty";
 import { Segmented } from "./Segmented";
-import { TrendChart, type TrendBand, type TrendMark, type TrendReference } from "./TrendChart";
+import { TrendChart, type TrendBand, type TrendReference } from "./TrendChart";
 import { DetailCard } from "./Tooltip";
 import { Card } from "./ui";
 
@@ -47,16 +49,25 @@ export function trimZeros(value: string): string {
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-/** "Dec 19, 2026", or "Dec 19" on a phone, where the summary row is short. */
-function PhoneDate({ iso }: { iso: string }) {
-  const [monthDay, year] = formatDate(iso).split(", ");
-  return year ? (
-    <>
-      {monthDay}
-      <span className="max-sm:hidden">, {year}</span>
-    </>
-  ) : (
-    monthDay
+function SummaryTile({
+  label,
+  value,
+  detail,
+  warning = false,
+  valueClassName,
+}: {
+  label: string;
+  value: ReactNode;
+  detail: ReactNode;
+  warning?: boolean;
+  valueClassName?: string;
+}) {
+  return (
+    <div className={cn("flex min-w-0 flex-col gap-0.5 rounded-lg px-3.5 py-2.5", warning ? "bg-destructive-soft text-destructive" : "bg-muted")}>
+      <span className={cn("text-xs", !warning && "text-muted-foreground")}>{label}</span>
+      <span className={cn("text-xl font-semibold leading-tight tracking-tight tabular-nums", valueClassName)}>{value}</span>
+      <span className={cn("text-xs", !warning && "text-muted-foreground")}>{detail}</span>
+    </div>
   );
 }
 
@@ -69,9 +80,8 @@ const DAY_CARD_EVENTS = 5;
  * back, how far ahead); the page keeps them in its address. A liability
  * charts what is owed, on both sides of Today.
  *
- * The summary row names the change over the history window and the lowest
- * balance ahead (or the day the forecast drops below the account's minimum);
- * hovering a day puts that day there instead. Selecting a day hands its date
+ * Summary tiles show the history change, the lowest point on the whole
+ * plot and the forecast end when the balance moves. Selecting a day hands its date
  * and whether it is ahead of today to `onPickDate`. */
 export function BalanceCard({
   account,
@@ -86,6 +96,9 @@ export function BalanceCard({
 }) {
   const owed = isLiabilityType(account.type);
   const currency = account.currency;
+  const floor = FLOOR_TYPES.has(account.type) ? account.min_balance : null;
+  const limit = account.type === "credit_card" ? account.credit_limit : null;
+  const lowLabel = owed ? "Most owed" : "Lowest";
   const closed = !!account.closed_at;
   const money = (v: string | null | undefined) => formatMoney(v, { currency });
   // A day card's event amount, signed as a change with a real minus sign
@@ -109,17 +122,28 @@ export function BalanceCard({
     placeholderData: (previous) => previous,
   });
   const forecast = useQuery({
-    queryKey: ["forecast", account.id, days],
-    enabled: days != null,
-    queryFn: async () => {
-      const { data, error } = await api.GET("/forecast", {
-        params: { query: { account: account.id, days: days! } },
-      });
-      if (error) throw new Error(errorDetail(error));
-      return data as ForecastOut;
-    },
+    ...forecastQuery(account.id, days),
     placeholderData: (previous) => previous,
   });
+  // History can finish during matching while the forecast keeps retrying.
+  // Refresh it once matching finishes before replacing the displayed pair.
+  const [refreshHistory, setRefreshHistory] = useState(false);
+  const refetchHistory = history.refetch;
+  const readingForecast = days != null && forecast.fetchStatus !== "idle";
+  if (readingForecast && forecast.failureCount > 0 && !refreshHistory) setRefreshHistory(true);
+  useEffect(() => {
+    if (!refreshHistory || readingForecast) return;
+    if (days == null || forecast.isError) {
+      setRefreshHistory(false);
+      return;
+    }
+    let current = true;
+    void refetchHistory().finally(() => {
+      if (current) setRefreshHistory(false);
+    });
+    return () => { current = false; };
+  }, [refreshHistory, readingForecast, days, range, forecast.isError, refetchHistory]);
+
   // Draw once (#1152): the chart waits for both answers for the chosen
   // ranges (a failed forecast leaves the history to draw alone, with its
   // error), and until then keeps what it last drew, dimmed, rather than
@@ -129,6 +153,10 @@ export function BalanceCard({
   const ready =
     history.data != null &&
     !history.isPlaceholderData &&
+    !history.isError &&
+    history.fetchStatus === "idle" &&
+    !readingForecast &&
+    !refreshHistory &&
     (days == null || forecast.isError || (forecast.data != null && !forecast.isPlaceholderData));
   const [shown, setShown] = useState<{
     hist: BalanceHistoryOut;
@@ -157,35 +185,23 @@ export function BalanceCard({
 
   const view = useMemo(() => {
     if (!hist || hist.first_activity == null) return null;
-    const { points, joinIndex } = joinSeries(hist, fc, owed);
+    const joined = joinSeries(hist, fc, owed);
+    const { points } = joined;
     if (points.length < 2) return null;
+    const joinIndex = includeHistoryLow(points, hist, joined.joinIndex, owed);
     const ahead = joinIndex >= 0;
-    // The minimum balance: on a liability's chart at its negated value.
-    const floor = account.min_balance ? shownValue(account.min_balance, owed) : null;
-    // What is owed below the line is good news: no shortfall shade there.
-    const references: TrendReference[] = floor
-      ? [{ id: "floor", value: floor, label: "Minimum", ...(owed ? { shade: false } : {}) }]
-      : [];
-    const at = (date: string | undefined, fromIndex = 0) =>
-      date ? points.findIndex((p, i) => i >= fromIndex && p.date === date) : -1;
-    let marks: TrendMark[];
-    if (ahead && fc) {
-      const low = lowestAhead(fc);
-      marks = [{ index: at(low?.date, joinIndex + 1), label: owed ? "Most owed" : "Low", direct: true }];
-    } else {
-      // Owed flips the sign, so the ledger's low is the most owed.
-      marks = [
-        { index: at((owed ? hist.high : hist.low)?.date), label: owed ? "Most owed" : "Low" },
-        { index: at((owed ? hist.low : hist.high)?.date), label: owed ? "Least owed" : "High" },
-      ];
-    }
-    // One dot per forecast day with events; the estimate band on the
-    // forecast's days only.
-    const dots = points.flatMap((p, index) => (p.ahead && (p.day?.events.length ?? 0) > 0 ? [index] : []));
+    const index = lowIndex(points, owed);
+    const low = points[index];
+    const forecastPoints = ahead ? points.slice(joinIndex + 1) : [];
+    const changed = ahead && forecastPoints.some((p) => compareMoney(p.balance, points[joinIndex].balance) !== 0);
+    const end = changed ? forecastPoints.at(-1) : undefined;
+    const underFloor = floor != null && compareMoney(low.balance, floor) < 0;
+    const overLimit = limit != null && forecastPoints.some((p) => compareMoney(p.balance, limit) > 0);
+    const dots = points.flatMap((p, i) => i !== index && p.ahead && eventCount(p.day) > 0 ? [i] : []);
     const band: (TrendBand | null)[] | null = points.some((p) => p.band) ? points.map((p) => p.band ?? null) : null;
     const spanDays = dayNumber(points[points.length - 1].date) - dayNumber(points[0].date);
-    return { points, joinIndex, ahead, references, marks, dots, band, spanDays };
-  }, [hist, fc, owed, account.min_balance]);
+    return { points, joinIndex, ahead, index, low, end, underFloor, overLimit, dots, band, spanDays };
+  }, [hist, fc, owed, floor, limit]);
 
   const change = hist ? (owed ? negateMoney(hist.change) : hist.change) : null;
   // A window that opens near zero makes any percent absurd (+31,864%), so
@@ -197,11 +213,25 @@ export function BalanceCard({
   const changeGood = change != null && (owed ? moneySign(change) < 0 : moneySign(change) > 0);
   const changeFlat = change == null || moneySign(change) === 0;
 
-  const low = fc ? lowestAhead(fc) : null;
-  const end = fc?.days[fc.days.length - 1];
   const today = fc?.days[0]?.date ?? null;
-  const lowestWord = owed ? "most owed" : "lowest";
-  const fcPhrase = fc && shown && shown.forecast !== "off" ? FORECAST_PHRASES[shown.forecast] : null;
+  const forecastDays = shown?.forecast;
+  const threshold = limit ?? floor;
+  const references: TrendReference[] = threshold != null ? [{
+    id: limit != null ? "limit" : "floor",
+    value: threshold,
+    valueLabel: formatThresholdMoney(threshold, currency),
+    label: limit != null ? "Limit" : "Minimum",
+    shade: limit == null,
+  }] : [];
+  const warning = view?.underFloor || view?.overLimit;
+  const lowDetail = view && (view.underFloor || view.overLimit) && threshold != null
+    ? `${formatDate(view.low.date)} · ${formatNonzeroMoney(
+        view.underFloor
+          ? sumMoney([threshold, negateMoney(view.low.balance)])
+          : sumMoney([view.low.balance, negateMoney(threshold)]),
+        currency,
+      )} ${view.underFloor ? "below" : "over"} your ${formatThresholdMoney(threshold, currency)} ${view.underFloor ? "minimum" : "limit"}`
+    : view && `${formatDate(view.low.date)}${view.low.ahead ? " · forecast" : ""}`;
 
   // The figures behind the change chip, all the server's (#1153): the
   // window's first point, today's balance and the change, as owed on a
@@ -242,22 +272,66 @@ export function BalanceCard({
 
   const label = view
     ? `${owed ? "Amount owed" : "Balance"} ${period.toLowerCase()}: ${money(view.points[0].balance)} on ${formatDate(view.points[0].date)}` +
-      (view.ahead && fc && low && end
-        ? `, ${money(shownValue(fc.start_balance, owed))} today` +
-          `, forecast ${owed ? "most owed" : "lowest"} ${money(shownValue(low.balance, owed))} on ${formatDate(low.date)}` +
-          `, ${money(shownValue(end.balance, owed))} by ${formatDate(end.date)}` +
-          (fc.first_shortfall ? `, below the ${money(fc.min_balance)} minimum from ${formatDate(fc.first_shortfall)}` : "")
-        : ` to ${money(view.points[view.points.length - 1].balance)} on ${formatDate(view.points[view.points.length - 1].date)}`) +
-      ". Use the arrow keys to read each day."
+      (view.ahead
+        ? `, ${money(view.points[view.joinIndex].balance)} today.`
+        : ` to ${money(view.points[view.points.length - 1].balance)} on ${formatDate(view.points[view.points.length - 1].date)}.`) +
+      ` ${lowLabel} ${money(view.low.balance)} on ${lowDetail}.` +
+      (view.end ? ` In ${forecastDays} days, ${money(view.end.balance)} on ${formatDate(view.end.date)}.` : "") +
+      " Use the arrow keys to read each day."
     : "";
+  const percentText = changePct == null ? "" : `${moneySign(changePct) > 0 ? "+" : ""}${trimZeros(changePct)}% · `;
+  const tiles = view && change != null && (
+    <div
+      className={cn("mt-3 grid gap-3", view.end ? "sm:grid-cols-3" : "sm:grid-cols-2")}
+      data-testid="balance-summary-tiles"
+    >
+      <SummaryTile
+        label={`Change, ${period.toLowerCase()}`}
+        value={
+          <DetailCard focusable card={changeCard}>
+            <span data-testid="balance-change">
+              <span aria-hidden="true">{formatMoney(change, { currency, signDisplay: "always" })}{owed && " owed"}</span>
+              <span className="sr-only">{changeWords}</span>
+            </span>
+          </DetailCard>
+        }
+        valueClassName={changeFlat ? "text-muted-foreground" : changeGood ? "text-success" : "text-destructive"}
+        detail={`${percentText}the forecast is not counted`}
+      />
+      <SummaryTile label={lowLabel} value={money(view.low.balance)} detail={lowDetail} warning={warning} />
+      {view.end && (
+        <SummaryTile
+          label={`In ${forecastDays} days`}
+          value={`${money(view.end.balance)}${owed ? " owed" : ""}`}
+          detail={`${formatDate(view.end.date)} · forecast`}
+        />
+      )}
+    </div>
+  );
 
   const scheduled = fc?.coverage.schedules_active ?? 0;
   const flat = !!fc && scheduled === 0 && fc.days.every((d) => d.events.length === 0);
   const banded = !!fc && fc.days.some((d) => d.low != null && d.high != null);
 
+  const chartName = fc ? "Balance and forecast" : "Balance history";
+  const chart = usePickable<HTMLDivElement>(
+    {
+      kind: "chart",
+      chart: fc ? "forecast" : "balance_history",
+      account_id: account.id,
+      range: view ? { start: view.points[0].date, end: view.points[view.points.length - 1].date } : shownRange,
+      series: [
+        owed ? "amount owed" : "balance",
+        ...(fc ? ["forecast"] : []),
+        ...(banded ? ["estimated range"] : []),
+        ...references.map(({ label }) => label),
+      ],
+    },
+    `Chart · ${chartName} · ${account.name} · ${period}${fc && forecastDays ? ` + ${forecastDays} days` : ""}`,
+  );
   return (
     // Clipped sideways only: the day card hangs below the plot (#1143).
-    <Card className="overflow-x-clip p-4 sm:px-6 sm:py-4" role="region" aria-label="Balance">
+    <Card {...chart.props} className="overflow-x-clip p-4 sm:px-6 sm:py-4" role="region" aria-label="Balance">
       <TrendChart
         title={
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -311,8 +385,8 @@ export function BalanceCard({
               : null
         }
         empty={hist && !view ? "No balance history yet." : null}
-        marks={view?.marks}
-        references={view?.references}
+        marks={view ? [{ index: view.index, label: lowLabel, direct: true, above: owed, warning }] : undefined}
+        references={references}
         dots={view?.dots}
         band={view?.band}
         dashFrom={view?.ahead ? view.joinIndex : undefined}
@@ -321,93 +395,19 @@ export function BalanceCard({
         height={210}
         spanDays={view?.spanDays}
         onPick={onPickDate ? (date) => onPickDate(date, today != null && date > today) : undefined}
+        summary={tiles || undefined}
         header={(hovered) => {
-          // The chart hands back one of `view.points`, the joined series.
           const point = hovered as BalancePoint | null;
-          return point ? (
-                <>
-                  <span className="text-lg font-semibold">{money(point.balance)}</span>
-                  <span className="text-sm text-muted-foreground">
-                    {formatDate(point.date)}
-                    {point.ahead &&
-                      `, forecast${eventCount(point.day) > 0 ? `, ${eventCount(point.day)} scheduled` : ""}`}
-                  </span>
-                </>
-              ) : hist && change != null ? (
-                <>
-                  {/* Each half leads with its period (#1153). The row never
-                      wraps (decision 216) and is a size container: under
-                      54rem (a phone, a narrow window) it has room for one
-                      half, so with the forecast on, what lies ahead. */}
-                  <span className={cn("text-sm", fc && "@max-[54rem]:hidden")}>{HISTORY_PHRASES[shownRange]}</span>
-                  <DetailCard focusable card={changeCard}>
-                    <span
-                      data-testid="change-chip"
-                      className={cn(
-                        "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-sm font-semibold",
-                        fc && "@max-[54rem]:hidden",
-                        changeFlat
-                          ? "bg-muted text-muted-foreground"
-                          : changeGood
-                            ? "bg-success-soft text-success"
-                            : "bg-destructive-soft text-destructive",
-                      )}
-                    >
-                      <span aria-hidden="true" className="inline-flex items-center gap-1">
-                        {!changeFlat &&
-                          (moneySign(change) > 0 ? (
-                            <ArrowUpRight className="h-3.5 w-3.5" />
-                          ) : (
-                            <ArrowDownRight className="h-3.5 w-3.5" />
-                          ))}
-                        {changeText}
-                      </span>
-                      <span className="sr-only">{changeWords}</span>
-                    </span>
-                  </DetailCard>
-                  {fc && low && end && fcPhrase && (
-                    <>
-                      <span className="text-sm">
-                        <span aria-hidden="true" className="text-muted-foreground @max-[54rem]:hidden">
-                          ·{" "}
-                        </span>
-                        {fcPhrase}:
-                      </span>
-                      {/* Narrower still: under 60rem the chip drops "your" and
-                          the low goes (the chart labels it), under 36rem the
-                          line its "then ... by"; on a phone the dates drop
-                          their year and the chip its icon and "minimum". */}
-                      {fc.first_shortfall ? (
-                        <>
-                          <span className="inline-flex items-center gap-1 rounded-full bg-destructive-soft px-2 py-0.5 text-sm font-semibold text-destructive">
-                            <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 max-sm:hidden" />
-                            <span>
-                              Below <span className="@max-[60rem]:hidden">your </span>
-                              {money(fc.min_balance)} <span className="max-sm:hidden">minimum </span>from{" "}
-                              <PhoneDate iso={fc.first_shortfall} />
-                            </span>
-                          </span>
-                          <span className="text-sm text-muted-foreground @max-[60rem]:hidden">{lowestWord}</span>
-                          <span className="text-sm font-semibold @max-[60rem]:hidden">
-                            {money(shownValue(low.balance, owed))}
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <span className="text-sm text-muted-foreground">{lowestWord}</span>
-                          <span className="text-sm font-semibold">{money(shownValue(low.balance, owed))}</span>
-                          <span className="text-sm text-muted-foreground">
-                            on <PhoneDate iso={low.date} />
-                            <span className="@max-[36rem]:hidden">
-                              , then {money(shownValue(end.balance, owed))} by {formatDate(end.date)}
-                            </span>
-                          </span>
-                        </>
-                      )}
-                    </>
-                  )}
-                </>
-              ) : null;
+          return point && (
+            <>
+              <span className="text-lg font-semibold">{money(point.balance)}</span>
+              <span className="text-sm text-muted-foreground">
+                {formatDate(point.date)}
+                {point.ahead &&
+                  `, forecast${eventCount(point.day) > 0 ? `, ${eventCount(point.day)} scheduled` : ""}`}
+              </span>
+            </>
+          );
         }}
         dayCard={(point) => {
           const p = point as BalancePoint;

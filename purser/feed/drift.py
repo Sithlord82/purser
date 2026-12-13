@@ -76,6 +76,8 @@ class DriftComparison:
     # picks either way (== ``basis`` when unpinned).
     pinned: bool = False
     learned_basis: str = PENDING_INCLUSIVE
+    bank_posted: Decimal | None = None
+    bank_pending: Decimal | None = None
 
 
 def parse_balance_date(raw: object) -> date | None:
@@ -112,7 +114,7 @@ def _eligible(account: Account) -> bool:
 
 
 def _ledger_sums(
-    session: Session, account_ids: list[uuid.UUID]
+    session: Session, account_ids: list[uuid.UUID], *, through: date | None = None
 ) -> dict[uuid.UUID, tuple[Decimal, Decimal, date | None]]:
     """(posted_only, pending_inclusive, last_activity) per account in one pass.
 
@@ -123,7 +125,7 @@ def _ledger_sums(
     if not account_ids:
         return {}
     posted_sum = func.coalesce(func.sum(Posting.amount).filter(Transaction.status == "posted"), 0)
-    rows = session.execute(
+    stmt = (
         select(
             Posting.account_id,
             posted_sum,
@@ -137,7 +139,9 @@ def _ledger_sums(
         )
         .group_by(Posting.account_id)
     )
-    return {row[0]: (Decimal(row[1]), Decimal(row[2]), row[3]) for row in rows}
+    if through is not None:
+        stmt = stmt.where(Transaction.date <= through)
+    return {row[0]: (Decimal(row[1]), Decimal(row[2]), row[3]) for row in session.execute(stmt)}
 
 
 def basis_deltas(
@@ -218,9 +222,9 @@ def _stored_deltas(obs: object) -> tuple[Decimal, Decimal] | None:
     if not isinstance(obs, dict):
         return None
     try:
-        reported, posted, pending = (
-            Decimal(str(obs[key])) for key in ("reported", "posted", "pending")
-        )
+        reported = Decimal(str(obs["reported"]))
+        posted = Decimal(str(obs.get("bank_posted", obs["posted"])))
+        pending = Decimal(str(obs.get("bank_pending", obs["pending"])))
     except (KeyError, InvalidOperation):
         return None
     if not all(value.is_finite() for value in (reported, posted, pending)):
@@ -228,26 +232,13 @@ def _stored_deltas(obs: object) -> tuple[Decimal, Decimal] | None:
     return basis_deltas(reported=reported, posted=posted, pending=pending)
 
 
-def compare_with_history(
+def learned_basis(
     blocks: Sequence[dict[str, Any]],
-    *,
     account_id: uuid.UUID,
-    reported: Decimal,
-    posted: Decimal,
-    pending: Decimal,
-    balance_date: date | None,
-    pinned_basis: str | None = None,
-) -> DriftComparison:
-    """``compare`` on the basis the account's history selects, or on
-    ``pinned_basis`` when the account has a pin (issue #307, decision 83).
-    ``blocks`` are the connection's recent observation blocks, newest first
-    (``recent_blocks``); the current comparison is the last history step.
-
-    The history rule runs either way, so a pin never interrupts it: the
-    tie-break reads the previous observation's ``learned`` basis when that
-    observation was pinned (its ``basis`` was the pin, not evidence), and its
-    ``basis`` otherwise. Clearing a pin therefore resumes exactly where the
-    history would be, with nothing inherited from the pin."""
+    *,
+    current: tuple[Decimal, Decimal] | None = None,
+) -> str:
+    """Use completed observations alone when there is no usable live report."""
     key = str(account_id)
     history: list[tuple[Decimal, Decimal]] = []
     previous: str | None = None
@@ -262,18 +253,83 @@ def compare_with_history(
             if recorded in BASES:
                 previous = str(recorded)
     history.reverse()  # oldest first
-    history.append(basis_deltas(reported=reported, posted=posted, pending=pending))
-    learned = choose_basis(history, previous=previous)
+    if current is not None:
+        history.append(current)
+    return choose_basis(history, previous=previous) if history else PENDING_INCLUSIVE
+
+
+def compare_with_history(
+    blocks: Sequence[dict[str, Any]],
+    *,
+    account_id: uuid.UUID,
+    reported: Decimal,
+    posted: Decimal,
+    pending: Decimal,
+    balance_date: date | None,
+    pinned_basis: str | None = None,
+    bank_posted: Decimal | None = None,
+    bank_pending: Decimal | None = None,
+) -> DriftComparison:
+    """``compare`` on the basis the account's history selects, or on
+    ``pinned_basis`` when the account has a pin (issue #307, decision 83).
+    ``blocks`` are the connection's recent observation blocks, newest first
+    (``recent_blocks``); the current comparison is the last history step.
+
+    The history rule runs either way, so a pin never interrupts it: the
+    tie-break reads the previous observation's ``learned`` basis when that
+    observation was pinned (its ``basis`` was the pin, not evidence), and its
+    ``basis`` otherwise. Clearing a pin therefore resumes exactly where the
+    history would be, with nothing inherited from the pin."""
+    learned = learned_basis(
+        blocks,
+        account_id,
+        current=basis_deltas(
+            reported=reported,
+            posted=posted if bank_posted is None else bank_posted,
+            pending=pending if bank_pending is None else bank_pending,
+        ),
+    )
     pinned = pinned_basis in BASES
+    basis = str(pinned_basis) if pinned else learned
+    selected = bank_posted if basis == POSTED_ONLY else bank_pending
+    if selected is not None:
+        return DriftComparison(
+            reported=reported,
+            posted=posted,
+            pending=pending,
+            delta=reported - selected,
+            basis=basis,
+            balance_date=balance_date,
+            pinned=pinned,
+            learned_basis=learned,
+            bank_posted=bank_posted,
+            bank_pending=bank_pending,
+        )
     return compare(
         reported=reported,
         posted=posted,
         pending=pending,
         balance_date=balance_date,
-        basis=str(pinned_basis) if pinned else learned,
+        basis=basis,
         pinned=pinned,
         learned_basis=learned,
     )
+
+
+def _explained(
+    session: Session, accounts: list[Account], today: date
+) -> dict[uuid.UUID, tuple[Decimal, Decimal]]:
+    from purser import clearing
+
+    amounts: dict[uuid.UUID, tuple[Decimal, Decimal]] = {}
+    for (_, account_id), side in clearing.balance_sides(session, accounts, today).items():
+        local, pending = amounts.get(account_id, (Decimal(0), Decimal(0)))
+        if side.mark.status == "not_cleared":
+            local += side.amount
+        elif side.mark.status == "pending":
+            pending += side.amount
+        amounts[account_id] = local, pending
+    return amounts
 
 
 def live_compare(
@@ -282,6 +338,7 @@ def live_compare(
     account: Account,
     sf_account: dict[str, Any],
     blocks: Sequence[dict[str, Any]] | None = None,
+    through: date | None = None,
 ) -> DriftComparison | None:
     """Ungated reported-vs-ledger comparison for the discovery surface. The
     Config tab shows the current raw drift immediately; only the event stream
@@ -294,8 +351,12 @@ def live_compare(
     reported = _parse_reported(sf_account)
     if reported is None:
         return None
-    posted, pending, _ = _ledger_sums(session, [account.id]).get(
+    today = through or clock.ledger_today()
+    posted, pending, _ = _ledger_sums(session, [account.id], through=today).get(
         account.id, (Decimal(0), Decimal(0), None)
+    )
+    local, bank_pending = _explained(session, [account], today).get(
+        account.id, (Decimal(0), Decimal(0))
     )
     if blocks is None:
         blocks = (
@@ -311,6 +372,8 @@ def live_compare(
         pending=pending,
         balance_date=parse_balance_date(sf_account.get("balance-date")),
         pinned_basis=pinned_basis(account),
+        bank_posted=pending - local - bank_pending,
+        bank_pending=pending - local,
     )
 
 
@@ -365,11 +428,15 @@ def _check(
             continue
         eligible.append((sf_account, account, reported))
 
-    sums = _ledger_sums(session, [account.id for _, account, _ in eligible])
+    today = clock.ledger_today()
+    accounts = [account for _, account, _ in eligible]
+    sums = _ledger_sums(session, [account.id for account in accounts], through=today)
+    explained = _explained(session, accounts, today)
     block: dict[str, Any] = {}
     for sf_account, account, reported in eligible:
         try:
             posted, pending, last_activity = sums.get(account.id, (Decimal(0), Decimal(0), None))
+            local, bank_pending = explained.get(account.id, (Decimal(0), Decimal(0)))
             comp = compare_with_history(
                 blocks,
                 account_id=account.id,
@@ -378,6 +445,8 @@ def _check(
                 pending=pending,
                 balance_date=parse_balance_date(sf_account.get("balance-date")),
                 pinned_basis=pinned_basis(account),
+                bank_posted=pending - local - bank_pending,
+                bank_pending=pending - local,
             )
             block[str(account.id)] = _observe(
                 session,
@@ -472,24 +541,17 @@ def _observe(
         # the pin (issue #307, decision 83).
         obs["pinned"] = True
         obs["learned"] = comp.learned_basis
+    if (
+        comp.bank_posted is not None
+        and comp.bank_pending is not None
+        and (comp.bank_posted, comp.bank_pending) != (comp.posted, comp.pending)
+    ):
+        obs["bank_posted"] = canonical(comp.bank_posted)
+        obs["bank_pending"] = canonical(comp.bank_pending)
     if comp.delta == 0:
         return obs
     delta_str = canonical(comp.delta)
     obs["delta"] = delta_str
-    # Split entries waiting for this account's own feed rows (#1042 A3)
-    # count in the ledger before the bank shows them: the observation names
-    # them, and a delta they explain exactly is the lag, never drift.
-    from purser import merges  # function-local: the feed layer stays decoupled
-
-    held, waiting = merges.held_for_waiting(
-        session, account, comp.balance_date or clock.ledger_today()
-    )
-    if waiting:
-        obs["split_entries_waiting"] = {"amount": canonical(held), "count": waiting}
-        if comp.delta + held == 0:
-            obs["explained_by"] = "split_entries_waiting"
-            return obs
-
     prev_delta = prev_obs.get("delta") if prev_obs else None
     prev_emitted = bool(prev_obs.get("emitted")) if prev_obs else False
 

@@ -18,7 +18,8 @@ describe("HoldingsCard (#595)", () => {
     renderWithProviders(<HoldingsCard accountId="a-1" currency="USD" />);
 
     const card = await screen.findByRole("region", { name: "Holdings" });
-    expect(await within(card).findByText(/As of Nov 20, 2026 · from SimpleFIN/)).toBeInTheDocument();
+    expect(await within(card).findByText("As of Nov 20, 2026")).toBeInTheDocument();
+    expect(within(card).queryByText(/SimpleFIN/)).not.toBeInTheDocument();
     expect(within(card).getByText("$1,900.00")).toBeInTheDocument(); // securities
     expect(within(card).getAllByText("+$400.00").length).toBeGreaterThan(0); // gain
     expect(symbols()).toEqual(["AAAA", "BBBB"]);

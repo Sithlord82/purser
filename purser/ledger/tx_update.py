@@ -10,7 +10,16 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from purser import audit, balances, events, hand_entries, voids
+from purser import (
+    audit,
+    balances,
+    clock,
+    due_entries,
+    events,
+    hand_entries,
+    transaction_identity,
+    voids,
+)
 from purser.admin import security
 from purser.core import ledger as core
 from purser.ledger.accounts import (
@@ -56,6 +65,8 @@ def update_transaction(
     description: str | None = None,
     account_ref: str | None = None,
     securities_trade: bool | None = None,
+    enter_due: bool = True,
+    addressed_as: uuid.UUID | None = None,
 ) -> Transaction:
     """Edit semantics by status (DESIGN §4):
 
@@ -114,6 +125,8 @@ def update_transaction(
             description=description,
             account_ref=account_ref,
             securities_trade=securities_trade,
+            addressed_as=addressed_as,
+            enter_due=enter_due,
         )
 
 
@@ -129,15 +142,29 @@ def _edit_transaction(
     description: str | None,
     account_ref: str | None,
     securities_trade: bool | None,
+    addressed_as: uuid.UUID | None,
+    enter_due: bool,
 ) -> Transaction:
     from purser import historical_edits, matching, transfers
 
     tx_id = tx.id
+    target_ref = core.parse_transfer_target(category_ref) if category_ref else None
+    if target_ref:
+        target = resolve_account(session, target_ref)
+        transfers.lock_transfer_accounts(session, [tx], also=[target.id])
+    elif tx.entry_terms is not None and transfers.is_transfer_shaped(tx):
+        transfers.lock_transfer_accounts(session, [tx])
+    due_schedule = None
     if tx.schedule_id is not None and tx.status == "expected":
+        if date is not None:
+            due_entries.lock_entry_accounts(session, tx)
+        due_schedule = due_entries.lock_schedule(session, tx.schedule_id)
         tx = lock_transaction(session, tx_id)
     # Locked before its checks: a concurrent merge or correction of this row
     # waits for this edit, or this edit for it (#386 review).
     lock_rows(session, [tx])
+    if addressed_as is not None:
+        transaction_identity.confirm_target(session, addressed_as, tx_id)
     if tx.status == core.Status.VOID:
         raise LedgerError("void transactions are immutable lineage")
     # Only a scoped historical correction can post on a closed account.
@@ -181,7 +208,7 @@ def _edit_transaction(
             if impact.remove:
                 raise LedgerError(
                     "this edit would unlink a transfer, unmerge a split or release a settlement; "
-                    f"preview it with POST /transactions/{tx.id}/edit-preview, then confirm "
+                    f"preview it with POST /transactions/{tx.stable_id}/edit-preview, then confirm "
                     "with edit-apply"
                 )
         if (
@@ -258,10 +285,11 @@ def _edit_transaction(
     from purser import occurrences
 
     certainty_row = None
-    if tx.schedule_id is not None and (amount is not None or date is not None):
+    if due_entries.is_plan(tx) and (amount is not None or date is not None):
         certainty_row = occurrences.remember(session, tx, reason="edit", actor=token.id)
     before = _tx_audit_shape(tx, _specs_of(tx))
     old_date = tx.date
+    was_pending = tx.status == core.Status.PENDING
     # Postings first: they validate before anything on the row changes.
     if amount is not None or category_ref is not None:
         if transfers.is_transfer(tx):
@@ -288,13 +316,12 @@ def _edit_transaction(
             category.account = new_category
     if date is not None:
         tx.date = date
+        tx.status = due_entries.dated_status_of(session, tx, core.Status(tx.status), date).value
     if description is not None:
         tx.description = description
     if payee_name is not None:
         tx.payee = resolve_payee(session, payee_name)
     if certainty_row is not None:
-        from purser import clock
-
         evidence = occurrences.Evidence(
             state="estimated",
             source="user" if token.kind == "session" else "agent",
@@ -312,7 +339,7 @@ def _edit_transaction(
     session.flush()
     # In-place edits move date/amount on countable rows; expected rows are
     # outside the balance set. min() covers a date moved in either direction.
-    if tx.status == core.Status.PENDING.value:
+    if was_pending or tx.status == core.Status.PENDING.value:
         balances.mark_dirty(session, min(old_date, tx.date))
     from purser import schedules as schedules_service
 
@@ -324,6 +351,8 @@ def _edit_transaction(
         session, tx, pin=not (date is None and amount is None and category_ref is None)
     )
     after = _tx_audit_shape(tx, _specs_of(tx))
+    if payee_name is not None:
+        after["payee_selected"] = True
     # A person can confirm what a rule or payee memory already picked:
     # identical postings alone cannot distinguish that from a label edit.
     if tx.status == core.Status.PENDING and category_ref and not securities_trade:
@@ -340,6 +369,8 @@ def _edit_transaction(
         before=before,
         after=after,
     )
+    if enter_due and date is not None and due_schedule is not None:
+        due_entries.enter_edited_occurrence(session, tx, due_schedule, token)
     return tx
 
 
@@ -350,6 +381,7 @@ def _specs_of(tx: Transaction) -> list[core.PostingSpec]:
             amount=Decimal(p.amount),
             currency=p.currency.strip(),
             memo=p.memo,
+            takes_difference=p.takes_difference,
         )
         for p in tx.postings
     ]
@@ -541,6 +573,7 @@ def reverse_and_replace_with_specs(
     action: str = "transaction.correct",
     audit_extra: dict[str, Any] | None = None,
     split_account_id: uuid.UUID | None = None,
+    split_line_date: date_type | None = None,
     restoring: bool = False,
     restore_labels: Transaction | None = None,
 ) -> Transaction:
@@ -569,11 +602,13 @@ def reverse_and_replace_with_specs(
         specs=core.reversal_postings(original_specs),
         date=tx.date,
         payee_name=None,
-        description=f"Reversal of {tx.id}",
+        description=f"Reversal of {tx.stable_id}",
         requested_status=core.Status.POSTED,
         origin=core.Origin.SYSTEM,
         token=token,
         reverses_id=tx.id,
+        stable_id=tx.stable_id,
+        correction={"part": "reversal", "corrects": str(tx.id)},
         split_account_id=tx.split_account_id,
     )
     payee = tx.payee.name if tx.payee else None
@@ -595,7 +630,13 @@ def reverse_and_replace_with_specs(
         origin=origin if origin is not None else _actor_origin(token),
         token=token,
         reverses_id=reversal.id,
+        stable_id=tx.stable_id,
+        correction={"part": "replacement", "corrects": str(tx.id)},
+        entry_terms=tx.entry_terms,
         split_account_id=split_account_id,
+        split_line_date=(split_line_date or tx.split_line_date)
+        if split_account_id is not None
+        else None,
     )
     # The funnel marked the pair's (possibly NEW) date; a date moved FORWARD
     # still demotes the original at its OLD date, so cover that too.
@@ -612,6 +653,11 @@ def reverse_and_replace_with_specs(
             "replacement_id": str(replacement.id),
             **_tx_audit_shape(replacement, replacement_specs),
             **(audit_extra or {}),
+            **(
+                {"payee_selected": True}
+                if action == "transaction.correct" and token is not None and payee_name is not None
+                else {}
+            ),
         },
     )
     return replacement
@@ -655,7 +701,12 @@ def recategorize_posted(
 
 
 def transition_status(
-    session: Session, *, tx_id: uuid.UUID, new_status: core.Status, token: ApiToken | None
+    session: Session,
+    *,
+    tx_id: uuid.UUID,
+    new_status: core.Status,
+    token: ApiToken | None,
+    addressed_as: uuid.UUID | None = None,
 ) -> Transaction:
     """The status funnel (DESIGN §4). ``token=None`` is the system actor —
     the guarded retired-rows purge voids through here (#284) — and may never
@@ -671,9 +722,25 @@ def transition_status(
     from purser import matching  # function-local: matching imports this module
 
     tx = get_transaction(session, tx_id)
+    schedule = None
+    # Posting a planned occurrence whose schedule has lines enters it first,
+    # so it is posted as the split entry writes (decision 308): its entry
+    # accounts are taken before the schedule and the row.
+    enters = (
+        new_status == core.Status.POSTED
+        and due_entries.is_plan(tx)
+        and tx.schedule_id is not None
+        and due_entries.has_lines(session, tx.schedule_id)
+    )
+    if enters:
+        due_entries.lock_entry_accounts(session, tx)
+    if due_entries.is_plan(tx) and tx.schedule_id is not None:
+        schedule = due_entries.lock_schedule(session, tx.schedule_id)
     if tx.status == core.Status.PENDING:
         matching.lock_bank_line(session, tx.id)
     tx = lock_transaction(session, tx_id)
+    if addressed_as is not None:
+        transaction_identity.confirm_target(session, addressed_as, tx.id)
     _assert_accounts_open(session, {p.account_id for p in tx.postings})
     old = core.Status(tx.status)
     if old == core.Status.POSTED and new_status == core.Status.VOID:
@@ -686,11 +753,22 @@ def transition_status(
     if not core.can_transition(old, new_status):
         raise LedgerError(f"cannot transition {old.value} -> {new_status.value}")
     if new_status == core.Status.VOID:
-        from purser import splits  # function-local: splits imports this package
+        from purser import splits, transfers  # function-local: splits imports this package
 
         splits.refuse_void_with_backing(session, tx)
-    if new_status == core.Status.POSTED and (token is None or not security.can_write(token.scopes)):
-        raise LedgerError("posting a transaction requires write scope")
+        if transfers.is_transfer_shaped(tx) and transfers.has_linked_originals(session, tx.id):
+            raise LedgerError("unlink the transfer before voiding it")
+    if new_status == core.Status.POSTED:
+        if token is None or not security.can_write(token.scopes):
+            raise LedgerError("posting a transaction requires write scope")
+        if tx.id in due_entries.waiting_for_bank(session, [tx]):
+            raise LedgerError("this entry is waiting for its bank row; find and match that row")
+        if (
+            enters
+            and schedule is not None
+            and due_entries.enter_marked_paid(session, tx, schedule, token)
+        ):
+            old = core.Status(tx.status)
     # A posted chain head is what a schedule estimate learns from (decision
     # 69): posting a matched pending by hand moves it as the feed posting it
     # would, so bracket the change with the same probe (#330).
@@ -707,6 +785,7 @@ def transition_status(
         if old == core.Status.PENDING and new_status == core.Status.VOID
         else None
     )
+    pending_transfer = matching._pending_transfer(tx)
     tx.status = new_status.value
     session.flush()
     if tx.schedule_id is not None:
@@ -733,6 +812,21 @@ def transition_status(
             actor_token_id=token.id if token else None,
             reason="pending_voided",
         )
+    if new_status == core.Status.VOID and (
+        old == core.Status.EXPECTED
+        or (old == core.Status.PENDING and hand_entries.has_one_real_account(tx))
+    ):
+        matching.rescind_expected_proposals(
+            session, tx.id, actor_token_id=token.id if token else None
+        )
+    elif pending_transfer and new_status in (core.Status.VOID, core.Status.POSTED):
+        matching.rescind_expected_proposals(
+            session,
+            tx.id,
+            actor_token_id=token.id if token else None,
+            reason=f"expected_{new_status.value}",
+            pending_transfer=True,
+        )
     # Only membership changes move balances: pending<->posted are both
     # countable, expected/void are not (decision 38). Marked after the
     # settlement (#824 round 6): the watermark is the lock order's last
@@ -748,10 +842,6 @@ def transition_status(
             entity_type="transaction",
             entity_id=tx.id,
             payload={"date": tx.date.isoformat(), "description": tx.description},
-        )
-    if old == core.Status.EXPECTED and new_status == core.Status.VOID:
-        matching.rescind_expected_proposals(
-            session, tx.id, actor_token_id=token.id if token else None
         )
     matching.emit_estimate_changes(session, probes)
     return tx

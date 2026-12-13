@@ -28,6 +28,7 @@ from sqlalchemy import Engine, text
 from purser import db
 from purser.models import Transaction
 from tests.conftest import today
+from tests.revision_rows import exact_revision, live_revision_id
 from tests.test_matching import _imported
 
 CHECKING = "assets.checking"
@@ -152,20 +153,23 @@ def _assert_returned_card(
     """``bill`` holds an open ``returned`` card on ``bank_id``, made by the
     system's carry, and nothing is settled."""
     (live,) = _live(engine)
+    bank_revision = live_revision_id(bank_id)
     assert (live["expected_id"], live["posted_id"], live["state"], live["review_reason"]) == (
         bill,
-        bank_id,
+        bank_revision,
         "proposed",
         "returned",
     )
     (card,) = _open_cards(client)
     assert card["draft"]["posted_id"] == bank_id
     assert card["snooze_until"] is None
-    assert client.get(f"/transactions/{bill}").json()["status"] == "expected"
+    assert client.get(f"/transactions/{bill}").json()["status"] == (
+        "expected" if via == "transfer.merge" else "pending"
+    )
     proposed = [
         a
         for a in _audit(client, "match.propose")
-        if a["before_after"]["after"]["posted_id"] == bank_id
+        if a["before_after"]["after"]["posted_id"] == bank_revision
     ]
     (carry,) = proposed
     assert carry["actor_token_id"] is None  # no person acted
@@ -239,7 +243,7 @@ def test_a_posted_row_another_match_holds_takes_no_proposal(
     assert [(m["expected_id"], m["state"]) for m in _live(migrated_engine)] == [
         (other, "confirmed")
     ]
-    assert client.get(f"/transactions/{bill}").json()["status"] == "expected"
+    assert client.get(f"/transactions/{bill}").json()["status"] == "pending"
     assert _run(client)["unmatched"] == 1
 
 
@@ -260,7 +264,7 @@ def test_a_matcher_proposal_on_a_pending_row_is_decided_as_today(
 
     (live,) = _live(migrated_engine)
     assert (live["posted_id"], live["state"]) == (posted, "confirmed")
-    assert client.get(f"/transactions/{bill}").json()["status"] == "void"
+    assert exact_revision(bill)["status"] == "void"
     assert _audit(client, "match.propose")[0]["before_after"]["after"].get("via") is None
 
 
@@ -285,7 +289,7 @@ def test_the_carried_card_is_decided_like_any_returned_card(
             posted,
             "confirmed",
         )
-        assert client.get(f"/transactions/{bill}").json()["status"] == "void"
+        assert exact_revision(bill)["status"] == "void"
         return
     assert _live(migrated_engine) == []
     with db.get_sessionmaker()() as session:
@@ -326,8 +330,8 @@ def test_a_busy_bill_is_skipped_without_waiting(
         holder.rollback()
 
     assert _live(migrated_engine) == []
-    assert client.get(f"/transactions/{pending}").json()["status"] == "void"
-    assert client.get(f"/transactions/{bill}").json()["status"] == "expected"
+    assert exact_revision(pending)["status"] == "void"
+    assert client.get(f"/transactions/{bill}").json()["status"] == "pending"
 
 
 # --------------------------------------------------------------------------

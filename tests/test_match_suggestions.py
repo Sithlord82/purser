@@ -28,6 +28,7 @@ from sqlalchemy import Engine, text
 
 import purser.db
 from tests.conftest import today
+from tests.revision_rows import exact_revision, live_revision_id
 from tests.test_matching import _bill, _expected, _imported
 from tests.test_mcp import LiveServer, _mcp_call
 
@@ -180,7 +181,7 @@ class TestDecidingTheCard:
         assert (match.state, out["match"]["id"]) == ("confirmed", match.id)
         assert out["suggestion"]["result_entity_id"] == match.id
         assert match.decided_by is not None
-        assert client.get(f"/transactions/{pair['expected_id']}").json()["status"] == "void"
+        assert exact_revision(pair["expected_id"])["status"] == "void"
         # One decision, one audit row: the hook skipped the card being decided.
         assert len(_audit(client, "suggestion.decide")) == 1
 
@@ -420,7 +421,7 @@ class TestTheCardFollowsTheProposal:
                     "INSERT INTO matches (expected_id, posted_id, score, variance, state)"
                     " VALUES (:e, :p, 0.6, 25, 'proposed')"
                 ),
-                {"e": expected_id, "p": merged},
+                {"e": expected_id, "p": live_revision_id(merged)},
             )
         with db.get_sessionmaker()() as session:
             suggestions.sync_match_suggestions(session)
@@ -500,7 +501,7 @@ class TestRejectionMemory:
         )
         assert paid.status_code == 200, paid.text
         clone = client.post(f"/matching/{paid.json()['id']}/unmatch").json()
-        assert clone["recreated_expected_id"] != instance["transaction_id"]
+        assert clone["recreated_expected_id"] == instance["transaction_id"]
 
         assert client.post("/matching/run").json()["proposed"] == 0
         with migrated_engine.connect() as conn:
@@ -721,7 +722,7 @@ class TestMirrorProperty:
             live = set()
             for match in session.execute(select(Match).where(Match.state == "proposed")).scalars():
                 loaded = suggestions._match_rows(session, match)
-                if loaded is not None and suggestions._card_worthy(match, *loaded):
+                if loaded is not None and suggestions._card_worthy(session, match, *loaded):
                     live.add(suggestions.match_fingerprint(loaded[0], match.posted_id))
             open_cards_now = set(
                 session.execute(

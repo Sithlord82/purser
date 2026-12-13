@@ -56,6 +56,8 @@ export function askResultText(
       return `AI chose ${label(result.new_category)}${sure ? ` (${sure} sure)` : ""}. It was ${label(result.old_category)}.`;
     case "unchanged":
       return `AI agrees with ${label(result.category)}${sure ? ` (${sure} sure)` : ""}. Nothing changed.`;
+    case "transfer":
+      return "AI identified a possible transfer. Category unchanged.";
     case "below_confidence": {
       const needed = percent(result.threshold);
       return `AI suggested ${label(result.suggested_category)} but was ${sure ?? "not"} sure${needed ? ` and needs ${needed}` : ""}. Nothing changed.`;
@@ -74,6 +76,7 @@ export function askResultText(
 const OUTCOME_PHRASES = {
   changed: "changed",
   unchanged: "already right",
+  transfer: "possible transfers",
   below_confidence: "not sure enough",
   no_answer: "no usable answer",
   refused: "could not take the answer",

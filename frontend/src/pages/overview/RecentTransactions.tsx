@@ -1,8 +1,12 @@
+import { transactionLabel } from "../../agent-ui/labels";
+import { Pickable } from "../../agent-ui/Pickable";
+import { TransactionPin, useTransactionPins } from "../../agent-ui/TransactionPins";
 import { useMemo } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import type { components } from "../../api/schema";
 import { api, errorDetail } from "../../lib/api";
+import { useLedgerToday } from "../../lib/clock";
 import { formatMoney, moneySign } from "../../lib/money";
 import { accountNamesQuery, usePathNames } from "../../lib/names";
 import { splitCard, splitSummary, type SplitCardData } from "../../lib/splits";
@@ -24,6 +28,7 @@ const SHOWN = 8;
  * "Transfer to <account>", its payee or description under it (#1186). */
 export function RecentTransactions() {
   const names = usePathNames();
+  const today = useLedgerToday();
   const accounts = useQuery(accountNamesQuery);
   const accountIds = useMemo(
     () => new Map((accounts.data ?? []).map((a) => [a.path, a.id])),
@@ -39,6 +44,7 @@ export function RecentTransactions() {
       return data?.items ?? [];
     },
   });
+  const pins = useTransactionPins(!!recent.data?.length);
 
   // A split reads as its main line and the count of the others, every line
   // for screen readers (#1080), and on hover or focus the split card (#1114).
@@ -96,12 +102,18 @@ export function RecentTransactions() {
                   : null;
                 const cat = category(t, view.transfer, !!transferName);
                 return (
-                  <tr key={t.id} className="border-b border-border last:border-0">
+                  <Pickable
+                    key={t.id}
+                    anchor={{ kind: "transaction", transaction_id: t.id }}
+                    label={transactionLabel(payee, amount, t.date)}
+                  >
+                  <tr className="border-b border-border last:border-0">
                     <Td className="whitespace-nowrap pl-0 text-muted-foreground">{shortDay(t.date)}</Td>
                     <Td>
+                      <TransactionPin threadId={pins?.get(t.id)?.id} payee={payee} />
                       {accountId ? (
                         <Link
-                          to={`/accounts/${accountId}?transaction=${t.id}`}
+                          to={`/accounts/${accountId}?${t.date > today ? "status=upcoming&" : ""}transaction=${t.id}`}
                           className="font-medium hover:underline"
                         >
                           {payee}
@@ -141,6 +153,7 @@ export function RecentTransactions() {
                       {t.status === "pending" && <Badge className="ml-2">Pending</Badge>}
                     </Td>
                   </tr>
+                  </Pickable>
                 );
               })}
             </tbody>

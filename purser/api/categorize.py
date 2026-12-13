@@ -38,7 +38,7 @@ class CategorizeStatus(BaseModel):
     )
     unplaced: int = Field(
         description="Uncategorized transactions the current provider and model were asked "
-        "about and did not place (no usable answer, or one below the confidence floor). They "
+        "about and left uncategorized, including rows the model identified as transfers. They "
         "are not sent again until the provider or the model changes; categorize them yourself."
     )
 
@@ -55,7 +55,9 @@ def status(token: ReadToken, session: DbSession) -> CategorizeStatus:
 @router.post("/run")
 def run(token: WriteToken, session: DbSession) -> dict[str, int]:
     """Categorize uncategorized transactions: rules and deterministic
-    payee-memory first, the configured model only for misses. Pending rows
+    payee-memory first, the configured model only for misses. Bank rows held
+    for a scheduled transfer are skipped. The model can answer transfer,
+    leaving the row uncategorized for Purser's transfer matching. Pending rows
     are edited in place; posted rows become reversal+replacement corrections.
     Provenance lands in the audit log. The model is sent at most
     `ai_daily_limit` transactions per ledger day across every run, newest
@@ -71,7 +73,14 @@ def run(token: WriteToken, session: DbSession) -> dict[str, int]:
 
 
 AskOutcome = Literal[
-    "changed", "unchanged", "below_confidence", "no_answer", "refused", "skipped", "not_asked"
+    "changed",
+    "unchanged",
+    "transfer",
+    "below_confidence",
+    "no_answer",
+    "refused",
+    "skipped",
+    "not_asked",
 ]
 
 
@@ -81,7 +90,8 @@ class AskIn(BaseModel):
     transaction_ids: list[uuid.UUID] = Field(
         min_length=1,
         max_length=service.MAX_ASK_TRANSACTIONS,
-        description="The transactions to ask the model about, with or without a category.",
+        description="The transactions to ask the model about, with or without a category. Rows "
+        "held for a scheduled transfer are skipped.",
     )
     dry_run: bool = Field(
         False,
@@ -95,7 +105,8 @@ class AskResult(BaseModel):
     transaction_id: str
     outcome: AskOutcome = Field(
         description="changed: the category was changed (would be, on a dry run) · unchanged: "
-        "the model chose the category the transaction has · below_confidence: the answer was "
+        "the model chose the category the transaction has · transfer: the model identified a "
+        "transfer and the category stayed as it was · below_confidence: the answer was "
         "under the bar, nothing written · no_answer: the reply was unusable · refused: the "
         "transaction cannot take the answer (`reason`) · skipped: never sent (`reason`) · "
         "not_asked: never sent, because the provider failed first or today's limit was "
@@ -103,11 +114,9 @@ class AskResult(BaseModel):
     )
     category: str | None = Field(None, description="The category it has (when it kept it).")
     old_category: str | None = Field(None, description="changed: the category it had.")
-    new_category: str | None = Field(
-        None, description="changed: the category it has now; `[account.path]` is a transfer."
-    )
+    new_category: str | None = Field(None, description="changed: the category it has now.")
     suggested_category: str | None = Field(
-        None, description="below_confidence, refused: what the model answered."
+        None, description="below_confidence, refused, transfer: what the model answered."
     )
     confidence: float | None = Field(None, description="The model's confidence, 0 to 1.")
     threshold: float | None = Field(
@@ -116,8 +125,7 @@ class AskResult(BaseModel):
     reason: str | None = Field(None, description="refused, skipped, not_asked: why.")
     current_id: uuid.UUID | None = Field(
         None,
-        description="changed: the transaction that carries the category now. A posted "
-        "transaction is never edited, so this is its replacement; a pending one keeps its id.",
+        description="changed: the stable ID of the transaction with the updated category.",
     )
 
 
@@ -176,10 +184,10 @@ def ask(body: AskIn, token: WriteToken, session: DbSession) -> AskOut:
     """Ask the AI provider to categorize the transactions you choose, with or
     without a category (#776). The model is asked directly, one request per
     transaction: rules and payee memory are not consulted. An answer is
-    applied under the same bars as the automatic pass (`ai_min_confidence`;
-    at least 0.85 for an `[account]` answer) and the same way (a pending
-    transaction is edited in place, a posted one gets a reversal and a
-    replacement), with `requested` in its audit provenance. Asked with an
+    applied under the same confidence floor as the automatic pass. A pending
+    transaction is edited in place and a posted one gets a reversal and a
+    replacement, with `requested` in its audit provenance. The model may answer
+    `transfer`, which is logged and leaves the transaction unchanged. Asked with an
     API token, each transaction sent counts toward `ai_daily_limit` with the
     automatic pass's, dry runs included (#876): 422 when the limit is 0,
     429 with `Retry-After` when today's is already reached, and past the

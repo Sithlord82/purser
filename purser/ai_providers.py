@@ -34,6 +34,7 @@ CLOUD_DEFAULT_BASE_URL = str(Settings.model_fields["ai_base_url"].default)
 # (a gateway in front of a catalog) is cut here.
 MAX_MODELS = 500
 MAX_MODEL_ID_LENGTH = 200
+TRANSFER_ANSWER = "transfer"
 
 
 @dataclass(frozen=True)
@@ -67,10 +68,6 @@ DISCLOSURES = (
                 "your categories and their descriptions",
                 ("categories", "category_descriptions"),
             ),
-            Sent(
-                "the names and paths of your open accounts, offered as transfer targets",
-                ("categories", "category_descriptions"),
-            ),
         ),
     ),
 )
@@ -78,10 +75,8 @@ DISCLOSURES = (
 
 @dataclass(frozen=True)
 class Suggestion:
-    """A model's answer: an offered entry and the model's confidence, a
-    finite number from 0 to 1 (DESIGN §11.1, #799). The confidence floor, the
-    bracket bar and the ask record (``ai_category_asks.confidence``) all rely
-    on that range, so no Suggestion holds any other value."""
+    """A category path or the literal transfer answer, with confidence
+    from 0 to 1 (DESIGN §11.1, #799)."""
 
     category_path: str
     confidence: float
@@ -118,35 +113,21 @@ def _prompt(
 ) -> str:
     """Category descriptions (DESIGN §3.2) ride along as ``path — description``
     lines — they are written for exactly this classifier.
-
-    Entries wrapped in brackets (``[assets.savings]``) are the caller's own
-    accounts, offered so a transfer has a correct answer available at all
-    (DESIGN §11.1, issue #183). The reply is still constrained to the list.
     """
     described = category_descriptions or {}
     lines = "\n".join(
         f"- {path} — {described[path]}" if described.get(path) else f"- {path}"
         for path in categories
     )
-    bracketed = any(path.startswith("[") for path in categories)
-    transfer_note = (
-        "Entries in [brackets] are the user's OWN accounts. Choose one only "
-        "when this row moves money between the user's accounts rather than "
-        "spending or earning it — a card payment, a transfer, an investment "
-        "contribution. Be conservative: pick a bracket entry only when the "
-        "evidence is clear, and lower your confidence when it is not.\n"
-        if bracketed
-        else ""
-    )
     return (
-        "Categorize this personal-finance transaction into exactly one of the "
-        "allowed categories.\n"
+        "Choose a category for this transaction or identify it as a transfer.\n"
         f"Payee: {payee or '(unknown)'}\n"
         f"Description: {description or '(none)'}\n"
         f"Amount: {amount} (negative = money out)\n"
-        f"{transfer_note}"
+        'If the row moves money between accounts the user owns, answer "transfer". '
+        "Purser handles transfer linking.\n"
         f"Allowed categories:\n{lines}\n"
-        'Reply with ONLY a JSON object: {"category": "<one allowed path>", '
+        'Reply with ONLY a JSON object: {"category": "<one allowed path or transfer>", '
         '"confidence": <0.0-1.0>}'
     )
 
@@ -188,7 +169,7 @@ def _parse_reply(text: str, categories: list[str], model: str) -> Suggestion | N
         confidence = _confidence(data.get("confidence", 0.5))
     except (ValueError, KeyError, TypeError):
         return None
-    if confidence is None or category not in categories:
+    if confidence is None or (category != TRANSFER_ANSWER and category not in categories):
         return None
     return Suggestion(category_path=category, confidence=confidence, model=model)
 
@@ -203,8 +184,8 @@ def suggest(
     category_descriptions: dict[str, str] | None = None,
     client: httpx.Client | None = None,
 ) -> Suggestion | None:
-    """Ask the configured provider for a category. None when unconfigured,
-    unparseable, or out-of-list — never a guess outside the tree.
+    """Ask the configured provider for a category or a transfer answer.
+    Return None when unconfigured or when the reply is unusable.
 
     Raises AiProviderError on transport failures, non-200 responses, and
     malformed provider envelopes. Messages are sanitized (status code or

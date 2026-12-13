@@ -63,6 +63,8 @@ def emit(
     entity_id: uuid.UUID | None = None,
     payload: dict[str, Any] | None = None,
     dedup_key: str | None = None,
+    stable_id: uuid.UUID | None = None,
+    correction: dict[str, str] | None = None,
 ) -> None:
     """Append an event. ``payload`` is encrypted at rest (#137); ``dedup_key``
     is a plaintext structural id (transfer pair key, forecast shortfall key)
@@ -78,6 +80,20 @@ def emit(
                 raise event_registry.UnregisteredEvent("; ".join(problems))
             raise event_registry.UndeclaredPayload("; ".join(problems))
         _log_once(type_, problems)
+    from purser import transaction_identity
+
+    known = {entity_id: stable_id} if entity_id is not None and stable_id is not None else None
+    refs = transaction_identity.capture_refs(
+        session,
+        {
+            "entity_id": entity_id,
+            "entity_type": entity_type,
+            "payload": payload,
+            "correction": correction,
+        },
+        known,
+    )
+    metadata = {"ids": refs, "correction": correction} if refs or correction else None
     session.add(
         Event(
             type=type_,
@@ -85,6 +101,7 @@ def emit(
             entity_id=entity_id,
             payload=payload or {},
             dedup_key=dedup_key,
+            transaction_refs=metadata,
         )
     )
 
@@ -122,3 +139,23 @@ def emit_once(
     )
     session.flush()
     return True
+
+
+def public_event(
+    session: Session, event: Event, data: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Render one event without releasing the stored revision references."""
+    from purser import transaction_identity
+
+    metadata = event.transaction_refs or {}
+    known = {uuid.UUID(key): uuid.UUID(value) for key, value in metadata.get("ids", {}).items()}
+    return transaction_identity.projected(
+        session,
+        {
+            "entity_id": str(event.entity_id) if event.entity_id else None,
+            "entity_type": event.entity_type,
+            "data": data or {},
+        },
+        known=known,
+        omit_missing=True,
+    )

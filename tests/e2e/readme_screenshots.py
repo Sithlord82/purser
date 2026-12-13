@@ -29,15 +29,28 @@ one that withheld payees, descriptions and amounts on request (#613), and
 (#596) a hand-tracked
 brokerage account with a year of weekly closes, a house and the mortgage it
 secures, so the sidebar and the Overview show the account groups and the
-account page its balance chart and holdings table, the Budgets page shows
+account page its balance chart and holdings table; the mortgage has terms,
+a balance on every due date, a year of interest charges and a monthly
+payment from checking (loan.png, and the house's equity.png, #1289-#1292),
+and a stock plan holds a restricted stock unit grant whose vests so far
+opened lots (holding.png, #1263); the Budgets page shows
 seed-demo's budget on the current month (early in a month, on the last
 complete one), and (#824) one transaction entered by hand on checking, so the
-register shows the "Manual entry" tag.
+register includes a hand entry awaiting its bank row.
 The PNGs are written to
 docs/public/screenshots/ in the light scheme, palette-quantized to keep the
 repository small, with one dark-scheme Overview (dashboard-dark.png);
 `--dark DIR` also writes dark-scheme copies of the rest to DIR for review
-(they are not committed).
+(they are not committed). `--only NAME ...` writes just those screenshots
+(every page is still opened and checked), for a retake after one page
+changed. account.png and register.png are written only when --only names
+them: the README's copies were taken on an instance whose checking account
+syncs through SimpleFIN (#1248), which this harness cannot stage.
+
+agent-ui.png (#1270-#1275) is taken after conversation.png: the owner asks
+about the newest subscription charge from the Purser UI, an example agent
+token claims and answers the request over REST, and the panel is opened on
+the thread from the row's pin while the agent still reads as connected.
 
 needs-attention.png is taken after the other pages, on more synthetic data
 (seed_attention: a late bill, an entry the bank never matched, a payment
@@ -84,7 +97,7 @@ OUT = ROOT / "docs/public/screenshots"
 AXE = ROOT / "frontend/node_modules/axe-core/axe.min.js"
 PHONE = {"width": 390, "height": 844}
 DESKTOP = {"width": 1280, "height": 860}
-# The register's tags (Manual entry, auto-linked, Needs review …) that end
+# The register's tags (auto-linked, Needs review …) that end
 # past the right edge of the table's visible area (#556: "auto-linked" was
 # cut off).
 CLIPPED_BADGES = """() => {
@@ -140,7 +153,7 @@ SCHEDULES = [
 # and on-track lines; before it the Budgets shot uses the month before.
 BUDGET_MIX_DAY = 12
 # One purchase entered by hand on checking (#824), dated the ledger day so it
-# is not late: it waits for the bank's row, tagged "Manual entry".
+# is not late: it waits for the bank's row.
 HAND_ENTRY = {
     "account": "assets.checking",
     "category": "expenses.shopping.home_goods",
@@ -148,9 +161,20 @@ HAND_ENTRY = {
     "payee": "Corner Hardware",
     "status": "expected",
 }
-# Four monthly charges the schedule detector turns into a suggestion.
-SUBSCRIPTION_DATES = ["2026-07-24", "2026-08-24", "2026-09-24", "2026-10-24"]
+# Four monthly charges the schedule detector turns into a suggestion: on
+# this day of the month, the newest the last one on or before the ledger day,
+# so the next is still to come (a charge that stopped is not suggested).
+SUBSCRIPTION_DAY = 24
+SUBSCRIPTION_CHARGES = 4
 SUBSCRIPTION_PAYEE = "Spotify"
+# The house, bought with a mortgage (#1289-#1292): what it cost, the loan's
+# terms and the monthly payment the household makes, above the required one.
+HOUSE_PRICE = "425000.00"
+MORTGAGE = {"original_amount": "340000.00", "term_months": 360, "annual_rate": "3.25"}
+MORTGAGE_PAYMENT = "1700.00"
+# An employer's restricted stock units (#1263): units per quarterly vest, of
+# which some are withheld for tax.
+AWARD = {"symbol": "EXCO", "name": "Example Corp", "units": 30, "vests": 12, "withheld": 9}
 
 
 class HarnessCookies(DefaultCookiePolicy):
@@ -245,7 +269,12 @@ def seed() -> None:
     assert isinstance(today, dict)
     for schedule in SCHEDULES:
         session.json("POST", "/schedules", {**schedule, "dtstart": today["ledger_today"]})
-    for date in SUBSCRIPTION_DATES:
+    ledger_day = Day.fromisoformat(today["ledger_today"])
+    newest = ledger_day.replace(day=SUBSCRIPTION_DAY)
+    if newest > ledger_day:
+        newest = add_months(newest, -1)
+    for back in range(SUBSCRIPTION_CHARGES - 1, -1, -1):
+        date = add_months(newest, -back).isoformat()
         session.json(
             "POST",
             "/transactions",
@@ -345,6 +374,9 @@ def seed_investments_and_property(session: Client, today: Day) -> None:
                 {"symbol": symbol, "date": day.isoformat(), "close": str(Decimal(cents) / 100)},
             )
 
+    # Bought on the first of a month about five and a half years ago, so the
+    # mortgage's payments fall on the 1st.
+    bought = (today - timedelta(days=2000)).replace(day=1)
     house = session.json(
         "POST",
         "/accounts",
@@ -353,48 +385,212 @@ def seed_investments_and_property(session: Client, today: Day) -> None:
             "type": "property",
             "path": "assets.home",
             "asset_kind": "house",
-            "acquired_on": (today - timedelta(days=2000)).isoformat(),
+            "acquired_on": bought.isoformat(),
         },
     )
     assert isinstance(house, dict)
-    session.json(
-        "POST",
-        f"/accounts/{house['id']}/value-changes",
-        {
-            "as_of": (today - timedelta(days=400)).isoformat(),
-            "amount": "450000.00",
-            "kind": "capital",
-        },
-    )
-    session.json(
-        "POST",
-        f"/accounts/{house['id']}/value-changes",
-        {"as_of": (today - timedelta(days=120)).isoformat(), "amount": "12500.00"},
-    )
+    for as_of, amount, kind in (
+        (bought, HOUSE_PRICE, "capital"),
+        (today - timedelta(days=760), "25000.00", None),
+        (today - timedelta(days=120), "12500.00", None),
+    ):
+        session.json(
+            "POST",
+            f"/accounts/{house['id']}/value-changes",
+            {"as_of": as_of.isoformat(), "amount": amount} | ({"kind": kind} if kind else {}),
+        )
     mortgage = session.json(
         "POST", "/accounts", {"name": "Mortgage", "type": "loan", "path": "liabilities.mortgage"}
     )
     assert isinstance(mortgage, dict)
-    for month in range(13, -1, -1):
-        owed = Decimal(318000) - Decimal(910) * (13 - month)
+    seed_mortgage(session, mortgage["id"], bought, today)
+    session.json("PATCH", f"/accounts/{mortgage['id']}", {"secured_by_id": house["id"]})
+    seed_stock_plan(session, today)
+
+
+def add_months(day: Day, months: int) -> Day:
+    """The same day of the month `months` later (days 1 to 28 only)."""
+    year, month = divmod(day.month - 1 + months, 12)
+    return day.replace(year=day.year + year, month=month + 1)
+
+
+def seed_mortgage(session: Client, mortgage: str, started: Day, today: Day) -> None:
+    """The mortgage's terms (#1289) and a register that follows them
+    (#1290, #1291): a balance recorded on every due date so far, worked out
+    from the terms with the household paying MORTGAGE_PAYMENT, more than the
+    required payment, and over the past year the lender's monthly interest
+    charge in a category of its own, so the Loan card shows interest paid
+    this year. A monthly transfer from checking of the same amount is "Your
+    schedule" on the Payoff card, ahead of "Required payments"."""
+    interest = session.json(
+        "POST",
+        "/categories",
+        {
+            "name": "Mortgage interest",
+            "type": "category_expense",
+            "path": "expenses.housing.mortgage_interest",
+        },
+    )
+    assert isinstance(interest, dict)
+    session.json(
+        "PUT",
+        f"/accounts/{mortgage}/loan-terms",
+        {
+            "original_amount": MORTGAGE["original_amount"],
+            "started_on": started.isoformat(),
+            "term_months": MORTGAGE["term_months"],
+            "annual_rate": MORTGAGE["annual_rate"],
+            "kind": "mortgage",
+            "interest_category_id": interest["id"],
+        },
+    )
+    owed = Decimal(MORTGAGE["original_amount"])
+    monthly_rate = Decimal(MORTGAGE["annual_rate"]) / 1200
+    session.json(
+        "POST",
+        f"/accounts/{mortgage}/reconcile",
+        {"as_of": started.isoformat(), "statement_balance": str(owed)},
+    )
+    due = add_months(started, 1)
+    while due <= today:
+        charge = (owed * monthly_rate).quantize(Decimal("0.01"))
+        owed += charge - Decimal(MORTGAGE_PAYMENT)
+        if due > today - timedelta(days=365):
+            session.json(
+                "POST",
+                "/transactions",
+                {
+                    "account": "liabilities.mortgage",
+                    "category": "expenses.housing.mortgage_interest",
+                    "amount": str(-charge),
+                    "date": due.isoformat(),
+                    "payee": "Example Home Loans",
+                    "description": "Interest",
+                    "status": "posted",
+                },
+            )
         session.json(
             "POST",
-            f"/accounts/{mortgage['id']}/reconcile",
+            f"/accounts/{mortgage}/reconcile",
+            {"as_of": due.isoformat(), "statement_balance": str(owed)},
+        )
+        due = add_months(due, 1)
+    session.json(
+        "POST",
+        "/schedules",
+        {
+            "account": "assets.checking",
+            "counterparty_account": "liabilities.mortgage",
+            "memo": "Mortgage payment",
+            "amount": f"-{MORTGAGE_PAYMENT}",
+            "amount_type": "fixed",
+            "rrule": f"FREQ=MONTHLY;BYMONTHDAY={started.day}",
+            "dtstart": today.isoformat(),
+        },
+    )
+
+
+def seed_stock_plan(session: Client, today: Day) -> None:
+    """An employer's stock plan entered in Purser (#1263): a restricted stock
+    unit grant with a quarterly vest schedule, captured on its grant date,
+    every vest so far recorded with shares withheld for tax (each opens a
+    lot), and weekly closes since the grant, so the holding page lists lots
+    with their terms and the vesting still to come."""
+    plan = session.json(
+        "POST",
+        "/accounts",
+        {"name": "Stock Plan", "type": "brokerage", "path": "assets.stock_plan"},
+    )
+    assert isinstance(plan, dict)
+    session.json("PATCH", f"/accounts/{plan['id']}", {"holdings_source": "manual"})
+    granted = add_months(today.replace(day=15), -21)
+    vests = [add_months(granted, 3 * n) for n in range(1, AWARD["vests"] + 1)]
+    session.json(
+        "POST",
+        f"/accounts/{plan['id']}/positions",
+        {
+            "symbol": AWARD["symbol"],
+            "name": AWARD["name"],
+            "quantity": "0",
+            "as_of": granted.isoformat(),
+        },
+    )
+    capture = {
+        "as_of": granted.isoformat(),
+        "captured_at": f"{granted.isoformat()}T16:00:00Z",
+        "completeness": "complete",
+        "awards": [
             {
-                "as_of": (today - timedelta(days=30 * month)).isoformat(),
-                "statement_balance": str(owed),
+                "grant_ref": "G-1001",
+                "symbol": AWARD["symbol"],
+                "granted_on": granted.isoformat(),
+                "granted_quantity": str(AWARD["units"] * AWARD["vests"]),
+                "vested_quantity": "0",
+                "plan": "Restricted stock units",
+                "schedule": [
+                    {"vest_date": vest.isoformat(), "quantity": str(AWARD["units"])}
+                    for vest in vests
+                ],
+            }
+        ],
+    }
+    preview = session.json("POST", f"/accounts/{plan['id']}/award-captures", capture)
+    assert isinstance(preview, dict) and not preview["conflicts"], preview
+    session.json(
+        "POST",
+        f"/accounts/{plan['id']}/award-captures",
+        capture | {"dry_run": False, "expect_hash": preview["plan_hash"]},
+    )
+    awards = session.json("GET", f"/accounts/{plan['id']}/awards")
+    assert isinstance(awards, dict)
+    award = awards["awards"][0]["id"]
+    closes: dict[Day, Decimal] = {}
+    week, day = 0, granted
+    while day <= today:
+        # A climb with a wobble, in cents.
+        closes[day] = Decimal(4200 + week * 22 + ((week * 37) % 11 - 5) * 60) / 100
+        session.json(
+            "POST",
+            "/prices",
+            {"symbol": AWARD["symbol"], "date": day.isoformat(), "close": str(closes[day])},
+        )
+        week, day = week + 1, day + timedelta(days=7)
+    for vest in vests:
+        if vest > today:
+            break
+        session.json(
+            "POST",
+            f"/awards/{award}/vests",
+            {
+                "vest_date": vest.isoformat(),
+                "gross_quantity": str(AWARD["units"]),
+                "withheld_quantity": str(AWARD["withheld"]),
+                "fmv": str(closes[max(d for d in closes if d <= vest)]),
             },
         )
-    session.json("PATCH", f"/accounts/{mortgage['id']}", {"secured_by_id": house["id"]})
+
+
+# Taken by hand on an instance with a SimpleFIN-synced checking account
+# (#1248, #1260, #1282): the Purser and online balances side by side, which
+# this harness cannot stage without a bank feed. Written only when --only
+# names them.
+HAND_TAKEN = {"account.png", "register.png"}
+# The shots this run writes (--only); None is every shot but HAND_TAKEN.
+ONLY: set[str] | None = None
+
+
+def wanted(name: str) -> bool:
+    """Whether this run writes the screenshot `name`."""
+    return name in ONLY if ONLY is not None else name not in HAND_TAKEN
 
 
 # Shots holding the balance chart's gradient fill (#594), which bands into
 # visible steps at 256 colors unless dithered.
-GRADIENT_SHOTS = {"account.png", "register.png"}
+GRADIENT_SHOTS = {"account.png", "register.png", "loan.png", "equity.png"}
 # The Overview's net worth fill is large: dithered, its noise more than
 # doubles the file (the dark one most); a median-cut palette keeps the fill
 # smooth without it.
-MEDIAN_CUT_SHOTS = {"dashboard.png", "dashboard-dark.png"}
+MEDIAN_CUT_SHOTS = {"dashboard.png", "dashboard-dark.png", "holding.png"}
 
 
 def quantize(path: Path) -> None:
@@ -495,6 +691,8 @@ def shoot(page: Page, out: Path, quantized: bool) -> list[Path]:
 
     def save(name: str, tall: bool = False, height: float | None = None, wait: int = 400) -> None:
         """The viewport as it is, or (`tall`) `height` pixels or the whole page."""
+        if not wanted(name):
+            return
         path = out / name
         if tall:
             capture(page, path, height, wait)
@@ -502,15 +700,15 @@ def shoot(page: Page, out: Path, quantized: bool) -> list[Path]:
             page.screenshot(path=str(path))
         written.append(path)
 
-    shoot_overview(page, out / "dashboard.png")
-    written.append(out / "dashboard.png")
+    if wanted("dashboard.png"):
+        shoot_overview(page, out / "dashboard.png")
+        written.append(out / "dashboard.png")
 
     # The register (#824): the Balance card, its history and its 30-day
-    # forecast (#1144), above the rows, the hand entry on top tagged "Manual
-    # entry", its "More actions" menu open.
+    # forecast (#1144), above the rows with the hand entry's action menu open.
     settle(page, f"/accounts/{checking}")
     hand = page.get_by_role("row").filter(has_text=str(HAND_ENTRY["payee"]))
-    expect(hand.get_by_text("Manual entry")).to_be_visible()
+    expect(hand).to_be_visible()
     page.wait_for_timeout(2600)  # the balance chart's draw-in (#594)
     hand.get_by_role("button", name=re.compile("^More actions")).click()
     expect(page.get_by_role("menu")).to_be_visible()
@@ -567,12 +765,51 @@ def shoot(page: Page, out: Path, quantized: bool) -> list[Path]:
     assert lines is not None
     save("budgets.png", tall=True, height=lines["y"] + lines["height"] + 24, wait=600)
 
+    # A loan's page (#1290): the Loan card's terms and interest above the
+    # Payoff card, its chart and the comparison of the household's schedule
+    # with the required payments, without the register below.
+    mortgage = next(a["id"] for a in accounts if a["path"] == "liabilities.mortgage")
+    settle(page, f"/accounts/{mortgage}")
+    payoff = page.get_by_role("region", name="Payoff", exact=True)
+    expect(payoff.get_by_text("Your schedule").first).to_be_visible()
+    page.wait_for_timeout(2600)  # the chart's draw-in
+    box = payoff.bounding_box()
+    assert box is not None
+    save("loan.png", tall=True, height=box["y"] + box["height"] + 24, wait=2600)
+
+    # The house's Equity card (#1291): what the mortgage leaves of its value
+    # over time, and what built it. The card alone, at the page's width.
+    home = next(a["id"] for a in accounts if a["path"] == "assets.home")
+    settle(page, f"/accounts/{home}")
+    equity = page.get_by_role("region", name="Equity", exact=True)
+    expect(equity.get_by_text("Equity today")).to_be_visible()
+    if wanted("equity.png"):
+        equity.scroll_into_view_if_needed()
+        page.wait_for_timeout(2600)
+        equity.screenshot(path=str(out / "equity.png"))
+        written.append(out / "equity.png")
+
+    # A holding's page (#1263): its lots with their terms, and the vesting of
+    # the award behind them, down to the end of the vest schedule.
+    plan = next(a["id"] for a in accounts if a["path"] == "assets.stock_plan")
+    settle(page, f"/accounts/{plan}/holdings/{AWARD['symbol']}")
+    vesting = page.get_by_role("region", name="Vesting", exact=True)
+    expect(
+        page.get_by_role("region", name="Lots", exact=True).get_by_text("RSU vest").first
+    ).to_be_visible()
+    expect(vesting).to_be_visible()
+    box = vesting.bounding_box()
+    assert box is not None
+    save("holding.png", tall=True, height=box["y"] + box["height"] + 24, wait=600)
+
     settle(page, "/settings/agents")
     expect(page.get_by_text("Budget Assistant", exact=True)).to_be_visible()
     tabs = page.get_by_role("navigation", name="Agents & API").get_by_role("link")
-    expect(tabs).to_have_text(["Tokens", "Sign-ins", "Events", "Ask me before"])
+    expect(tabs).to_have_text(
+        ["Tokens", "Sign-ins", "Events", "Ask me before", "Agent Purser UI integration"]
+    )
     expect(page.get_by_text("127.0.0.1")).to_have_count(0)
-    # The section's four tabs, where agents connect (#771), the create form
+    # The section's five tabs, where agents connect (#771), the create form
     # and the token list: the clip ends under the token table's card.
     tokens = page.get_by_role("table").filter(has_text="Budget Assistant").bounding_box()
     assert tokens is not None
@@ -613,7 +850,9 @@ def seed_attention() -> None:
     session.json("POST", "/auth/login", {k: ADMIN[k] for k in ("email", "password")})
     today = Day.fromisoformat(session.json("GET", "/clock")["ledger_today"])  # type: ignore[index]
     ago = lambda n: today - timedelta(days=n)  # noqa: E731
-    # A late bill: a one-time planned payment three days past its date.
+    # A late bill: a one-time planned payment three days past its date, left
+    # planned until its bank row matches it (#1258: one entered on its due
+    # date is not late).
     session.json(
         "POST",
         "/schedules",
@@ -624,6 +863,7 @@ def seed_attention() -> None:
             "category": "expenses.housing",
             "once": True,
             "dtstart": ago(3).isoformat(),
+            "autopost_policy": "wait_for_match",
         },
     )
     # An unmatched entry on an account with no bank rows near it (so the
@@ -843,6 +1083,119 @@ def conversation(browser: Browser, out: Path) -> Path:
     return path
 
 
+# The name the Purser UI shows for the household's agent (Settings, Agents &
+# API, Agent Purser UI integration) and the question asked from the UI.
+AGENT_NAME = "Ledger Helper"
+AGENT_QUESTION = "What is this charge? I don't recognize it."
+AGENT_VIEWPORT = {"width": 1600, "height": 1000}
+
+
+def seed_agent_request() -> None:
+    """agent-ui.png's thread (#1270-#1275, #1300): the owner picks the
+    newest card charge from the detected subscription and asks about it
+    from the Purser UI, and an example agent with a read token claims the
+    request, says what it is doing and answers with the charges it found
+    and a suggested change. Its calls make the agent read as connected for
+    five minutes; the screenshot is taken at once."""
+    session = Client()
+    session.json("POST", "/auth/login", {k: ADMIN[k] for k in ("email", "password")})
+    session.json("PUT", "/config", {"agent_ui_name": AGENT_NAME})
+    found = session.json(
+        "GET", f"/transactions?account=liabilities.card&payee={SUBSCRIPTION_PAYEE}"
+    )
+    assert isinstance(found, dict)
+    charges = found["items"]
+    assert len(charges) == SUBSCRIPTION_CHARGES, charges
+    newest = charges[0]
+    card = session.json("GET", "/accounts")
+    assert isinstance(card, list)
+    card_id = next(a["id"] for a in card if a["path"] == "liabilities.card")
+    amount = Decimal(newest["amount"])
+    # The anchor's label as the UI writes it (frontend/src/agent-ui/labels.ts).
+    on = str(newest["date"])
+    label = f"Transaction · {SUBSCRIPTION_PAYEE} · \u2212{money(amount)} · {day(on)}, {on[:4]}"
+    request = session.json(
+        "POST",
+        "/agent-requests",
+        {
+            "mode": "question",
+            "text": AGENT_QUESTION,
+            "anchors": [
+                {
+                    "kind": "transaction",
+                    "transaction_id": newest["id"],
+                    "account_id": card_id,
+                    "label": label,
+                }
+            ],
+            "view": {"route": f"/accounts/{card_id}"},
+        },
+    )
+    assert isinstance(request, dict)
+    minted = session.json("POST", "/tokens", {"name": "example-agent", "scopes": ["read"]})
+    assert isinstance(minted, dict)
+    agent = Client()
+    agent.headers |= {"authorization": f"Bearer {minted['token']}"}
+    agent.json("GET", "/agent-requests")
+    claimed = agent.json("POST", f"/agent-requests/{request['id']}/claim")
+    assert isinstance(claimed, dict)
+    claim = claimed["claim_id"]
+    agent.json(
+        "POST",
+        f"/agent-requests/{request['id']}/activity",
+        {
+            "claim_id": claim,
+            "text": f"Searched Example Card for {SUBSCRIPTION_PAYEE} and compared the charges.",
+        },
+    )
+    first = Day.fromisoformat(charges[-1]["date"])
+    agent.json(
+        "POST",
+        f"/agent-requests/{request['id']}/answer",
+        {
+            "claim_id": claim,
+            "text": (
+                f"It is your **{SUBSCRIPTION_PAYEE} subscription**: {len(charges)} charges of "
+                f"**{money(amount)}**, one a month since {day(first.isoformat())}. Purser has "
+                "spotted the pattern too and suggests adding it to your forecast."
+            ),
+            "refs": [{"kind": "transaction", "id": c["id"]} for c in charges[1:]],
+            # The panel offers it as "Have <agent> track …".
+            "suggested_change": f"track {SUBSCRIPTION_PAYEE} as a monthly bill",
+        },
+    )
+
+
+def shoot_agent(page: Page, out: Path, quantized: bool) -> Path:
+    """agent-ui.png: the card's register searched for the subscription, the
+    agent panel open on the thread from the asked-about row's pin."""
+    accounts = page.request.get(BASE + "/accounts").json()
+    card = next(a["id"] for a in accounts if a["path"] == "liabilities.card")
+    # Wider than the other shots, so the register keeps its columns beside
+    # the panel.
+    page.set_viewport_size(AGENT_VIEWPORT)
+    settle(page, f"/accounts/{card}")
+    page.get_by_placeholder(re.compile("^Search payee")).fill(SUBSCRIPTION_PAYEE)
+    pin = page.get_by_role("button", name=f"Open agent request about {SUBSCRIPTION_PAYEE}")
+    expect(pin).to_have_count(1)
+    group = page.get_by_role("group", name=f"Your AI agent, {AGENT_NAME}")
+    # A new answer until someone opens it (the light pass, before the dark).
+    expect(group.get_by_text(re.compile("^(1 new answer|connected)$"))).to_be_visible()
+    pin.click()
+    expect(page.get_by_role("article", name="Agent answer")).to_be_visible()
+    # Opened, the answer is seen and the status reads connected again.
+    expect(group.get_by_text("connected", exact=True)).to_be_visible()
+    page.mouse.move(0, 0)
+    page.evaluate("window.scrollTo(0, 0)")
+    page.wait_for_timeout(1200)
+    path = out / "agent-ui.png"
+    page.screenshot(path=str(path))
+    page.set_viewport_size(DESKTOP)
+    if quantized:
+        quantize(path)
+    return path
+
+
 def open_schedule_editor(page: Page) -> None:
     """The detected subscription on the Needs attention page, open in its editor."""
     page.get_by_role("button", name="Edit first", exact=True).first.click()
@@ -856,6 +1209,7 @@ def check(page: Page) -> list[str]:
     accounts = page.request.get(BASE + "/accounts").json()
     checking = next(a["id"] for a in accounts if a["path"] == "assets.checking")
     broker = next(a["id"] for a in accounts if a["path"] == "assets.brokerage")
+    by_path = {a["path"]: a["id"] for a in accounts}
     pages = [
         ("/", None),
         ("/needs-attention?type=recommended_schedules", open_schedule_editor),
@@ -865,6 +1219,9 @@ def check(page: Page) -> list[str]:
         ("/transactions", None),
         ("/spending", None),
         (f"/accounts/{broker}", None),
+        (f"/accounts/{by_path['liabilities.mortgage']}", None),
+        (f"/accounts/{by_path['assets.home']}", None),
+        (f"/accounts/{by_path['assets.stock_plan']}/holdings/{AWARD['symbol']}", None),
         ("/schedules", None),
         ("/settings/agents", None),
         ("/settings/audit", None),
@@ -896,7 +1253,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--dark", type=Path, help="also write dark-scheme copies here")
     parser.add_argument("--no-seed", action="store_true", help="the instance is already set up")
+    parser.add_argument(
+        "--only",
+        nargs="+",
+        metavar="NAME",
+        help="write only these screenshots (e.g. loan.png); every check still runs",
+    )
     args = parser.parse_args()
+    global ONLY
+    ONLY = set(args.only) if args.only else None
     if not args.no_seed:
         seed()
     with sync_playwright() as p:
@@ -914,7 +1279,7 @@ def main() -> None:
                 written = shoot(page, out, quantized=scheme == "light")
             else:
                 written = []
-            if scheme == "dark":
+            if scheme == "dark" and wanted("dashboard-dark.png"):
                 dark = OUT / "dashboard-dark.png"
                 shoot_overview(page, dark)
                 quantize(dark)
@@ -926,12 +1291,25 @@ def main() -> None:
             context.close()
         # Now, so its agent token and reads are in none of the pages above and
         # its answers are about the data those pages show.
-        print(json.dumps({"files": [str(conversation(browser, OUT))]}))
+        if wanted("conversation.png"):
+            print(json.dumps({"files": [str(conversation(browser, OUT))]}))
+        # The agent panel, its request answered just now so the agent reads
+        # as connected; light only (the dark scheme's copy with --dark).
+        if not args.no_seed:
+            seed_agent_request()
+        for scheme, out in runs:
+            if out is None or not wanted("agent-ui.png"):
+                continue
+            context = browse(browser, scheme)
+            page = context.new_page()
+            path = shoot_agent(page, out, quantized=scheme == "light")
+            print(json.dumps({"scheme": scheme, "files": [str(path)]}))
+            context.close()
         # The Needs attention page, on more data than the pages above show.
         if not args.no_seed:
             seed_attention()
         for scheme, out in runs:
-            if out is None:
+            if out is None or not wanted("needs-attention.png"):
                 continue
             context = browse(browser, scheme)
             page = context.new_page()

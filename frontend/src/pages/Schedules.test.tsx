@@ -13,6 +13,7 @@ type InstanceOut = components["schemas"]["InstanceOut"];
 
 const instance = (over: Partial<InstanceOut> = {}): InstanceOut => ({
   transaction_id: "tx-1",
+  status: "expected",
   date: "2026-11-05",
   occurrence_date: "2026-11-05",
   amount: "-340.0000",
@@ -57,6 +58,23 @@ async function openOverride() {
   await view.user.click(within(row).getByRole("button", { name: "Override" }));
   return { ...view, row };
 }
+
+it("shows the proposed-match notice on the occurrence that stays planned after Enter", async () => {
+  mockApi({
+    "GET /schedules/{schedule_id}": ok(schedule([
+      instance(),
+      instance({ transaction_id: "tx-2", date: "2026-12-05", occurrence_date: "2026-12-05" }),
+    ])),
+    "POST /expected/{transaction_id}/enter": ok({ transaction_id: "tx-1", status: "expected", date: "2026-11-05" }),
+  });
+  const { user } = renderWithProviders(<InstancesPanel scheduleId="s-1" />);
+  const occurrence = (await screen.findAllByText("Nov 5, 2026"))[0].closest("tr")!;
+  await user.click(within(occurrence).getByRole("button", { name: "Enter" }));
+
+  expect(await within(occurrence).findByRole("status")).toHaveTextContent("Waiting for review of the proposed match.");
+  const other = screen.getAllByText("Dec 5, 2026")[0].closest("tr")!;
+  expect(within(other).queryByRole("status")).not.toBeInTheDocument();
+});
 
 describe("InstancesPanel override (#350)", () => {
   it("sends only the date when only the date changed", async () => {
@@ -537,7 +555,7 @@ describe("Amount may differ (#705, #1047)", () => {
       within_percent: "2",
       match_days: 1,
     });
-    expect(body).not.toHaveProperty("autopost_policy");
+    expect(body.autopost_policy).toBe("wait_for_match");
   });
 
   it("shows a schedule's rule when editing it", async () => {

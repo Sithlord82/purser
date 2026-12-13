@@ -2,7 +2,7 @@
 
 Run via:
   uv run --group e2e python tests/e2e/run_upgrade.py \
-      --old-image ghcr.io/mlamoure/purser:v2026.12.3 --new-image purser:dev
+      --old-image ghcr.io/mlamoure/purser:v2026.12.4 --new-image purser:dev
 
 For a pre-write-scope image, add --legacy-scopes to exercise conversion from
 the retired propose scope. Current-release upgrades preserve read/write scopes.
@@ -229,7 +229,7 @@ def observe(url: str) -> dict[str, Any]:
     admin = Client(url)
     admin.ok("POST", "/auth/login", ADMIN)
     accounts = admin.ok("GET", "/accounts?include_balances=true")
-    page = admin.ok("GET", "/transactions?limit=200&include_collapsed=true")
+    page = admin.ok("GET", "/transactions?limit=200")
     schedules = admin.ok("GET", "/schedules")
     return {
         "balances": sorted((a["path"], a.get("balance")) for a in accounts),

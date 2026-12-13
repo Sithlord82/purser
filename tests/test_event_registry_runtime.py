@@ -129,7 +129,7 @@ class TestARunningInstance:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Inside the true-up's savepoint: the adjustment still posts."""
-        from purser.feed import trueup
+        from purser import due_entries
         from tests import test_merges
 
         # A paycheck's plan entry the person keeps (the plan never sends its
@@ -141,13 +141,13 @@ class TestARunningInstance:
         split_id = test_merges._split(client, pay["id"], "-600.00")
         resp = client.post("/merges/keep", json={"entries": [{"transaction_id": split_id}]})
         assert resp.status_code == 200, resp.text
-        real = trueup.held_for_split_entries
+        real = due_entries.feed_adjustment_balance
 
         def held(session: Any, account: Any, as_of: Any) -> Any:
             _probe(session, "true_up")
             return real(session, account, as_of)
 
-        monkeypatch.setattr(trueup, "held_for_split_entries", held)
+        monkeypatch.setattr(due_entries, "feed_adjustment_balance", held)
         result = harness.sync(cid)
         (adjusted,) = result["balance_true_ups"]
         assert Decimal(adjusted["amount"]) == Decimal("-600.00")

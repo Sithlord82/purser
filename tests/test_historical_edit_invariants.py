@@ -10,6 +10,7 @@ from hypothesis import strategies as st
 from sqlalchemy import Engine
 
 from tests.conftest import today
+from tests.revision_rows import live_revision_id
 from tests.test_historical_edits import apply, preview, undo
 from tests.test_matching import _imported
 from tests.test_splits import CHECKING, SALARY, TAXES, _balances, _head, _ok, _postings, seeded  # noqa: F401
@@ -54,7 +55,8 @@ def test_reassembly_balances_retry_and_exact_undo(
     retry = str(uuid.uuid4())
     receipt = _ok(apply(client, anchor, body, reviewed, retry_key=retry))
     assert _ok(apply(client, anchor, body, reviewed, retry_key=retry)) == receipt
-    assert dict(_postings(migrated_engine, receipt["transaction_id"])) == {
+    assert receipt["transaction_id"] == anchor
+    assert dict(_postings(migrated_engine, live_revision_id(anchor))) == {
         CHECKING: net,
         SALARY: -wages,
         TAXES: deduction,

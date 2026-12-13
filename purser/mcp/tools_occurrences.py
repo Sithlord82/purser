@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from sqlalchemy.orm import Session
 
-from purser import ledger, occurrences
+from purser import ledger, occurrences, transaction_identity
 from purser.ledger import LedgerError
 from purser.mcp._registry import _principal, _run, _token_row, audited_tool
 from purser.privacy import Emits
@@ -60,7 +60,11 @@ async def get_schedule_occurrence(
             return occurrences.describe_slot(session, schedule_id=slot[0], slot=slot[1])
         assert transaction_id is not None
         return occurrences.describe(
-            session, ledger.get_transaction(session, uuid.UUID(transaction_id))
+            session,
+            ledger.get_transaction(
+                session,
+                transaction_identity.resolve(session, uuid.UUID(transaction_id), role="occurrence"),
+            ),
         )
 
     return await _run(op)
@@ -100,7 +104,12 @@ async def update_occurrence_certainty(
             )
         assert transaction_id is not None
         return occurrences.update(
-            session, tx_id=uuid.UUID(transaction_id), change=change, token=token
+            session,
+            tx_id=transaction_identity.resolve(
+                session, uuid.UUID(transaction_id), role="occurrence"
+            ),
+            change=change,
+            token=token,
         )
 
     return await _run(op)

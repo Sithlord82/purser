@@ -158,6 +158,10 @@ with **Link a loan** and **Unlink**. From an agent, `update_account` takes
 `secured_by` (the asset's path, or `""` to clear it), and `list_accounts`
 shows `asset_kind`, `equity`, `secured_loans` and `secured_by`.
 
+The **Equity** card on the property's page shows what built its equity and
+how it could grow under the linked loans' payment schedules. Combined equity
+uses a single currency. See [Track a mortgage or loan](../track-a-loan/#see-how-your-equity-grew).
+
 ## Money put in and gain
 
 Every asset reports two figures that add up to its value: **money put in**
@@ -218,9 +222,13 @@ balance-drift check.
 ## Loans work the same way
 
 A loan is a ledger too: record a change in its balance or reconcile it to the
-lender's figure. A loan with a lender feed follows the lender at every sync,
-with a row labelled "Balance the lender reported" for any difference, as an
-asset with a bank feed does: an entry you make is kept, and the next sync on or
-after its date brings the balance back to the lender's figure. Closing a loan
+lender's figure. Purser updates a mapped loan to the lender's reported
+balance, with a row labelled **Balance the lender reported** for the
+adjustment. Split lines waiting for the loan's bank rows continue to count.
+This includes splits you make by editing a file-imported transaction. Use
+[Keep](../split-transactions/#settle-an-account-line) when the row will
+never come, so the next sync can adjust the balance.
+Closing a loan
 posts what is left the same way, and money put in (`kind: "capital"`) is for
-assets only. See [Loans](../../explanation/balances/#loans).
+assets only. See [Loans](../../explanation/balances/#loans). To track rate
+changes, interest and payoff, see [Track a mortgage or loan](../track-a-loan/).

@@ -11,6 +11,7 @@ import base64
 import copy
 import functools
 import inspect
+import json
 import time
 import typing
 import uuid
@@ -105,7 +106,40 @@ def _database_refusal(exc: Exception) -> str:
     return f"the database refused this request ({primary})"
 
 
-async def _run[T](fn: Callable[[Session], T]) -> T:
+def _project_transaction_result(session: Session, result: Any) -> Any:
+    from purser import transaction_identity
+
+    if isinstance(result, CallToolResult):
+        text_payloads: dict[int, Any] = {}
+        messages: dict[int, dict[str, str]] = {}
+        for i, block in enumerate(result.content):
+            if not isinstance(block, TextContent):
+                continue
+            if block.text.lstrip().startswith(("{", "[")):
+                try:
+                    text_payloads[i] = json.loads(block.text)
+                except ValueError:
+                    messages[i] = {"message": block.text}
+            else:
+                messages[i] = {"message": block.text}
+        mapped = transaction_identity.projected(
+            session,
+            {"structured": result.structured_content, "text": text_payloads, "messages": messages},
+        )
+        content = list(result.content)
+        for i, payload in mapped["text"].items():
+            content[i] = content[i].model_copy(
+                update={"text": pydantic_core.to_json(payload).decode()}
+            )
+        for i, message in mapped["messages"].items():
+            content[i] = content[i].model_copy(update={"text": message["message"]})
+        return result.model_copy(
+            update={"structured_content": mapped["structured"], "content": content}
+        )
+    return transaction_identity.projected(session, result)
+
+
+async def _run[T](fn: Callable[[Session], T], *, project_transaction_ids: bool = True) -> T:
     """Run a sync service call on a worker thread with its own session.
 
     Every tool and purser:// resource executes through here, which makes it
@@ -120,6 +154,7 @@ async def _run[T](fn: Callable[[Session], T]) -> T:
     def wrapper() -> T:
         from sqlalchemy.exc import DBAPIError
 
+        from purser import transaction_identity
         from purser.db import get_sessionmaker
         from purser.ledger import (
             CONCURRENT_CONFLICT_MESSAGE,
@@ -131,6 +166,8 @@ async def _run[T](fn: Callable[[Session], T]) -> T:
         with get_sessionmaker()() as session:
             try:
                 result = fn(session)
+                if project_transaction_ids:
+                    result = _project_transaction_result(session, result)
                 session.commit()
             except DBAPIError as exc:
                 message = (
@@ -139,6 +176,12 @@ async def _run[T](fn: Callable[[Session], T]) -> T:
                     else ltree_input_refusal(exc) or _database_refusal(exc)
                 )
                 raise LedgerError(message) from exc
+            except LedgerError as exc:
+                with session.no_autoflush:
+                    message = transaction_identity.projected(session, {"error": str(exc)})["error"]
+                if message != str(exc):
+                    exc.args = (message,)
+                raise
             return result
 
     return await anyio.to_thread.run_sync(wrapper)
@@ -418,6 +461,7 @@ def audited_tool(
     emits: privacy.Emits,
     meta: dict[str, Any] | None = None,
     ask: asking.Ask | None = None,
+    opaque_inputs: bool = False,
 ) -> Callable[[Callable[..., Any]], Any]:
     """Register an MCP tool: deny-by-default scope enforcement, minimal
     disclosure, plus an audit call row on every call (issue #122) — tool
@@ -441,6 +485,10 @@ def audited_tool(
 
     The check runs INSIDE the try, so a denial still records its ok=false call
     row in the finally below — asserted by test_mcp.py's audit tests.
+
+    Conversation tools set opaque_inputs so their text passes through
+    without payee substitution. Audit keeps only structural args and the
+    error class on those calls. Output disclosure still applies.
 
     functools.wraps preserves the signature FastMCP introspects
     (inspect.signature follows __wrapped__), so tool schemas are unchanged —
@@ -499,10 +547,17 @@ def audited_tool(
                 requested_extra = sorted(chosen & emits.fields()) or None
                 dictionary = (
                     await anyio.to_thread.run_sync(_dictionary)
-                    if privacy.has_ref(kwargs) or privacy.needs_dictionary(withheld, emits)
+                    if (
+                        (not opaque_inputs and privacy.has_ref(kwargs))
+                        or privacy.needs_dictionary(withheld, emits)
+                    )
                     else None
                 )
-                call_kwargs = privacy.resolve_inputs(kwargs, dictionary or privacy.Dictionary())
+                call_kwargs = (
+                    kwargs
+                    if opaque_inputs
+                    else privacy.resolve_inputs(kwargs, dictionary or privacy.Dictionary())
+                )
                 # Ask the person first (#722): nothing below runs before the answer.
                 call_kwargs, answered = await asking.gate(
                     tool=fn.__name__, ask=ask, kwargs=call_kwargs, asked=asked
@@ -543,7 +598,7 @@ def audited_tool(
             except BaseException as exc:
                 ok = False
                 denied = isinstance(exc, McpAuthError)
-                error = str(exc)[:300]
+                error = type(exc).__name__ if opaque_inputs else str(exc)[:300]
                 if withheld and isinstance(exc, Exception) and not isinstance(exc, McpAuthError):
                     if dictionary is None and withheld & {privacy.PAYEE, privacy.DESCRIPTION}:
                         try:
@@ -560,7 +615,8 @@ def audited_tool(
                     )
                     scrubbed = scrubber.error(str(exc))
                     if scrubbed != str(exc):
-                        error = scrubbed[:300]
+                        if not opaque_inputs:
+                            error = scrubbed[:300]
                         raise ToolError(scrubbed) from None
                 raise
             finally:
@@ -571,7 +627,15 @@ def audited_tool(
                         "ok": ok,
                         "ms": int((time.monotonic() - started) * 1000),
                     }
-                    logged = dict(kwargs)
+                    logged = (
+                        {
+                            k: str(v) if isinstance(v, uuid.UUID) else v
+                            for k, v in kwargs.items()
+                            if k in {"id", "claim_id", "limit", "status", "outcome"}
+                        }
+                        if opaque_inputs
+                        else dict(kwargs)
+                    )
                     if withhold is not None:
                         logged["withhold"] = withhold
                     if include is not None:

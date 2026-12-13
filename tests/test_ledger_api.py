@@ -238,20 +238,32 @@ class TestPostedImmutability:
         assert resp.status_code == 200, resp.text
         replacement = resp.json()
 
-        # The original is untouched: still posted, same amount.
-        after = client.get(f"/transactions/{original['id']}").json()
-        assert after["status"] == "posted"
-        assert Decimal(after["amount"]) == amount
-
-        # The replacement is a new posted row with the corrected values,
-        # linked to a reversal that negates the original exactly.
-        assert replacement["id"] != original["id"]
+        assert replacement["id"] == original["id"]
         assert Decimal(replacement["amount"]) == corrected
         assert replacement["category_path"] == seeded["groceries"]
-        reversal = client.get(f"/transactions/{replacement['reverses_id']}").json()
-        assert reversal["reverses_id"] == original["id"]
-        assert Decimal(reversal["amount"]) == -amount
-        assert _postings_sum(migrated_engine, reversal["id"]) == 0
+        # Check the exact rows underneath the public identity.
+        with migrated_engine.connect() as conn:
+            chain = conn.execute(
+                text("""
+                SELECT later.id, later.status, later.reverses_id
+                FROM transactions later WHERE later.reverses_id = :id
+            """),
+                {"id": original["id"]},
+            ).one()
+            assert chain.status == "posted"
+            original_amount, reversal_amount = [
+                conn.execute(
+                    text("""
+                    SELECT p.amount FROM postings p JOIN accounts a ON a.id = p.account_id
+                    WHERE p.transaction_id = :id AND NOT a.is_virtual
+                """),
+                    {"id": key},
+                ).scalar_one()
+                for key in (original["id"], chain.id)
+            ]
+        assert original_amount == amount
+        assert reversal_amount == -amount
+        assert _postings_sum(migrated_engine, chain.id) == 0
 
     def test_flat_view_collapses_reversal_chain(
         self, seeded: dict[str, str], client: TestClient
@@ -262,18 +274,19 @@ class TestPostedImmutability:
         ).json()
 
         flat = client.get("/transactions", params={"account": seeded["checking"]}).json()
-        ids = {t["id"] for t in flat["items"]}
-        assert replacement["id"] in ids
-        assert original["id"] not in ids
-        assert replacement["reverses_id"] not in ids
-
-        full = client.get(
-            "/transactions",
-            params={"account": seeded["checking"], "include_collapsed": True},
-        ).json()
-        assert {original["id"], replacement["id"], replacement["reverses_id"]} <= {
-            t["id"] for t in full["items"]
-        }
+        assert [t["id"] for t in flat["items"]] == [original["id"]] == [replacement["id"]]
+        history = client.get(f"/transactions/{original['id']}/history").json()
+        (change,) = history["changes"]
+        assert (
+            len(
+                {
+                    history["original_revision_id"],
+                    change["revision_id"],
+                    change["reversal_revision_id"],
+                }
+            )
+            == 3
+        )
 
     def test_balance_reflects_correction(self, seeded: dict[str, str], client: TestClient) -> None:
         original = self._post_txn(client, seeded, "-40.00")
@@ -282,26 +295,15 @@ class TestPostedImmutability:
         checking = next(a for a in accounts if a["path"] == seeded["checking"])
         assert Decimal(checking["balance"]) == Decimal("-45.00")
 
-    def test_double_correction_rejected(self, seeded: dict[str, str], client: TestClient) -> None:
+    def test_saved_id_corrects_the_current_row_again(
+        self, seeded: dict[str, str], client: TestClient
+    ) -> None:
         original = self._post_txn(client, seeded, "-40.00")
-        first = client.patch(f"/transactions/{original['id']}", json={"amount": "-45.00"})
-        assert first.status_code == 200
-
-        # Correcting the same original again must fail — the chain continues
-        # from the replacement, never forks from the original.
-        second = client.patch(f"/transactions/{original['id']}", json={"amount": "-50.00"})
-        assert second.status_code == 422
-        assert "already corrected" in second.json()["detail"]
-
-        # Balance still reflects exactly one correction.
-        accounts = client.get("/accounts", params={"include_balances": True}).json()
-        checking = next(a for a in accounts if a["path"] == seeded["checking"])
-        assert Decimal(checking["balance"]) == Decimal("-45.00")
-
-        # The replacement remains correctable.
-        replacement = first.json()
-        third = client.patch(f"/transactions/{replacement['id']}", json={"amount": "-50.00"})
-        assert third.status_code == 200
+        current = original["id"]
+        for amount in ("-45.00", "-50.00"):
+            result = client.patch(f"/transactions/{current}", json={"amount": amount})
+            assert result.status_code == 200, result.text
+            assert result.json()["id"] == current
         accounts = client.get("/accounts", params={"include_balances": True}).json()
         checking = next(a for a in accounts if a["path"] == seeded["checking"])
         assert Decimal(checking["balance"]) == Decimal("-50.00")
@@ -429,10 +431,10 @@ class TestScopeEnforcement:
         assert resp.status_code == 200, resp.text
         # Undo, not pre-approval: the original is kept, reversed and replaced.
         replacement = resp.json()
-        assert replacement["id"] != posted["id"]
+        assert replacement["id"] == posted["id"]
         assert Decimal(replacement["amount"]) == Decimal("-35.00")
         original = client.get(f"/transactions/{posted['id']}").json()
-        assert Decimal(original["amount"]) == Decimal("-30.00")
+        assert Decimal(original["amount"]) == Decimal("-35.00")
 
 
 class TestLifecycle:

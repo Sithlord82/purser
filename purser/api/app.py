@@ -29,12 +29,22 @@ categories accept a UUID or an ltree path; posted transactions are immutable
 (edits become linked reversal pairs); writes need the `write` scope and are
 audited and reversible. Aggregate questions (spending, net worth,
 forecasts) have dedicated endpoints — never sum transaction rows client-side.
+
+## Transaction IDs
+
+A transaction keeps the same `id` when it is corrected, split, voided or
+restored, or when its pending row posts in the same sync. If a posted row
+already exists when a later sync links it, the posted ID survives and the
+pending ID still works in requests. A saved revision ID resolves to the
+current transaction. Use `GET /transactions/{transaction_id}/history` to
+see exact revisions. Transaction detail no longer returns `reverses_id` or
+`superseded_by`, and history replaces `include_collapsed`.
 """
 
 
 # Routes whose bodies carry secrets (a webhook's secret, header value or hook
 # token): a refused request's 422 never echoes what was sent (#1014 review).
-_NO_ECHO_PREFIXES = ("/webhooks",)
+_NO_ECHO_PREFIXES = ("/webhooks", "/agent-requests")
 
 
 async def validation_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -121,15 +131,19 @@ def create_app() -> FastAPI:
     for name, why in removed_env_vars_set().items():
         get_logger(__name__).warning("ignored removed setting", variable=name, replaced_by=why)
 
+    from purser.agent_ui.live_listener import Listener
+    from purser.agent_ui.live_routes import SocketQueryGuard
+    from purser.agent_ui.live_routes import router as live_router
     from purser.mcp.mount import McpAuthWrapper
 
     mcp_wrapper = McpAuthWrapper()
+    live_listener = Listener()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         # Starlette does not propagate lifespan into mounted apps; enter the
         # MCP app's own lifespan so its session manager runs in this loop.
-        async with mcp_wrapper.app.lifespan(mcp_wrapper.app):
+        async with mcp_wrapper.app.lifespan(mcp_wrapper.app), live_listener.running():
             yield
 
     app = FastAPI(
@@ -145,6 +159,7 @@ def create_app() -> FastAPI:
         },
         lifespan=lifespan,
     )
+    app.state.agent_ui_listener = live_listener
 
     from purser.admin import security
     from purser.admin.throttle import LoginThrottle
@@ -188,12 +203,13 @@ def create_app() -> FastAPI:
             (*UPLOAD_PATHS, *INVESTMENT_UPLOAD_PATHS), settings.quicken_max_file_bytes
         ),
     )
-    # Outermost: a proxy's forwarded headers, applied only from the proxies
+    # A proxy's forwarded headers, applied only from the proxies
     # FORWARDED_ALLOW_IPS lists (#784, decision 163), before anything reads
     # the client address or the scheme.
     from purser import network
 
     app.add_middleware(ForwardedHeaders, trusted=network.trusted_proxies())
+    app.add_middleware(SocketQueryGuard)
     app.add_exception_handler(DBAPIError, ltree_refusal_handler)
     app.add_exception_handler(PoolTimeout, pool_busy_handler)
     from purser.inert import InertError
@@ -206,8 +222,11 @@ def create_app() -> FastAPI:
     app.add_exception_handler(expected_service.AlreadySettled, settled_handler)
 
     from purser.admin.routes import audit_router, auth_router, tokens_router, users_router
+    from purser.agent_ui.errors import RequestError
     from purser.api.accounts import categories_router
     from purser.api.accounts import router as accounts_router
+    from purser.api.agent_requests import presentation_router, request_error
+    from purser.api.agent_requests import router as agent_requests_router
     from purser.api.assets import router as assets_router
     from purser.api.attention import router as attention_router
     from purser.api.budgets import router as budgets_router
@@ -218,6 +237,7 @@ def create_app() -> FastAPI:
     from purser.api.expected import router as expected_router
     from purser.api.feed import router as feed_router
     from purser.api.historical_edits import router as historical_edits_router
+    from purser.api.loans import router as loans_router
     from purser.api.lots import router as lots_router
     from purser.api.matching import router as matching_router
     from purser.api.merges import router as merges_router
@@ -239,6 +259,7 @@ def create_app() -> FastAPI:
     from purser.api.webhooks import router as webhooks_router
 
     app.include_router(auth_router)
+    app.include_router(live_router)
     app.include_router(users_router)
     app.include_router(tokens_router)
     app.include_router(audit_router)
@@ -246,6 +267,7 @@ def create_app() -> FastAPI:
 
     app.include_router(sharing_audit_router)
     app.include_router(accounts_router)
+    app.include_router(loans_router)
     app.include_router(categories_router)
     app.include_router(spending_router)
     app.include_router(assets_router)
@@ -275,6 +297,9 @@ def create_app() -> FastAPI:
     app.include_router(categorize_router)
     app.include_router(rules_router)
     app.include_router(config_router)
+    app.include_router(agent_requests_router)
+    app.include_router(presentation_router)
+    app.add_exception_handler(RequestError, request_error)
     app.include_router(clock_router)
 
     @app.api_route("/mcp", methods=["GET", "POST", "DELETE"], include_in_schema=False)

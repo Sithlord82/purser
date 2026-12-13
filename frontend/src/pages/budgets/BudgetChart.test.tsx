@@ -1,6 +1,7 @@
 import type { ReactElement } from "react";
 import { render as rtlRender, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { pickedItem } from "../../agent-ui/Pickable";
 import { TooltipProvider } from "../../components/Tooltip";
 import { statusLine } from "../../test/fixtures";
 import { hoverTip } from "../../test/tooltip";
@@ -122,5 +123,22 @@ describe("BudgetChart", () => {
     render(<BudgetChart name={name} period="November 2026" groups={[{ label: "Income", lines: [salary] }, { label: "Spending", lines: [groceries] }]} />);
     expect(screen.queryByText(/Projected over:/)).not.toBeInTheDocument();
     expect(part("income.salary", "actual")).toHaveAttribute("fill", "var(--color-primary)");
+  });
+});
+
+it.each(["2026-11", "2026"])("anchors a bar to the displayed period %s", (period) => {
+  render(
+    <BudgetChart
+      name={name}
+      period={period}
+      groups={[{ label: "Spending", lines: [groceries] }]}
+      anchorContext={{ budgetId: "budget-1", period }}
+    />,
+  );
+  expect(pickedItem(bar(groceries.category))?.anchor).toEqual({
+    kind: "budget_line",
+    budget_id: "budget-1",
+    category: groceries.category,
+    period,
   });
 });

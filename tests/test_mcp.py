@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 
 from tests.conftest import MCP_HTTP_TIMEOUT, today
+from tests.revision_rows import live_revision_id
 
 # A fixed past day for rows whose date only orders them (#262: never let a
 # seed depend on where today falls in the month).
@@ -31,6 +32,16 @@ SPLIT_DAY = date(2026, 7, 15)
 # contract tests/test_scheduler.py keeps for scheduled jobs. Adding a tool
 # means adding it here.
 EXPECTED_TOOLS = {
+    "set_loan_terms",
+    "record_rate_change",
+    "loan_payoff",
+    "account_equity",
+    "list_agent_requests",
+    "claim_agent_request",
+    "post_agent_activity",
+    "answer_agent_request",
+    "release_agent_request",
+    "agent_request_changes",
     # resources (the purser:// series as a tool, #354)
     "read_series",
     # tools_skills (agent skills for clients without the Skills extension, #723)
@@ -110,6 +121,7 @@ EXPECTED_TOOLS = {
     "create_schedule",
     "update_schedule",
     "end_schedule",
+    "enter_instance",
     "skip_instance",
     "override_instance",
     "reset_instance",
@@ -639,6 +651,36 @@ class TestMcpServer:
         }
         assert floors == {(None, "500.0000"), ("500.0000", None)}
 
+    def test_card_credit_limit_read_update_clear_and_withhold(
+        self, seeded_tokens: dict[str, str], live_server: LiveServer, client: TestClient
+    ) -> None:
+        created = client.post(
+            "/accounts",
+            json={"name": "Example Card", "type": "credit_card", "path": "liabilities.card"},
+        )
+        assert created.status_code == 201, created.text
+        ref = {"account": "liabilities.card"}
+        saved, detail, described, listed, redacted, cleared = _mcp_call(
+            live_server.url,
+            seeded_tokens["operator"],
+            [
+                ("update_account", {**ref, "credit_limit": "10000.00"}),
+                ("update_account", {**ref, "name": "Example Credit", "withhold": ["amount"]}),
+                ("describe", {"withhold": ["amount"]}),
+                ("list_accounts", {"include_balances": False}),
+                ("list_accounts", {"include_balances": False, "withhold": ["amount"]}),
+                ("update_account", {**ref, "credit_limit": ""}),
+            ],
+        )
+        assert saved["credit_limit"] == "10000.00"
+        assert "credit_limit" not in detail and detail["withheld"] == ["amount"]
+        assert all("credit_limit" not in account for account in described["accounts"])
+        (card,) = [row for row in listed["result"] if row["path"] == ref["account"]]
+        assert Decimal(card["credit_limit"]) == Decimal("10000.00")
+        (card,) = [row for row in redacted["result"] if row["path"] == ref["account"]]
+        assert "credit_limit" not in card
+        assert cleared["credit_limit"] is None
+
     def test_update_account_floor_refusals(
         self, seeded_tokens: dict[str, str], live_server: LiveServer, client: TestClient
     ) -> None:
@@ -663,6 +705,40 @@ class TestMcpServer:
         assert "applies only to" in loan, refusals[2]
         assert all(a["min_balance"] is None for a in client.get("/accounts").json())
         assert client.get("/audit", params={"action": "account.update"}).json()["items"] == []
+
+    def test_split_tool_accepts_category_lines_for_a_waiting_manual_transaction(
+        self, seeded_tokens: dict[str, str], live_server: LiveServer, client: TestClient
+    ) -> None:
+        from tests.test_hand_entry_settlement import _connect
+
+        _connect("assets.checking")
+        row = client.post(
+            "/transactions",
+            json={
+                "account": "assets.checking",
+                "category": "expenses.dining",
+                "amount": "-38.40",
+                "date": today().isoformat(),
+            },
+        )
+        assert row.status_code == 201, row.text
+        (allowed,) = _mcp_call(
+            live_server.url,
+            seeded_tokens["operator"],
+            [
+                (
+                    "split_transaction",
+                    {
+                        "transaction_id": row.json()["id"],
+                        "lines": [
+                            {"category": "expenses.dining", "amount": "-20.00"},
+                            {"category": "expenses.dining.restaurants", "amount": "-18.40"},
+                        ],
+                    },
+                )
+            ],
+        )
+        assert len(allowed["lines"]) == 2
 
     def test_bracket_category_on_a_hand_entry_with_one_feed_is_refused(
         self, seeded_tokens: dict[str, str], live_server: LiveServer, client: TestClient
@@ -696,7 +772,7 @@ class TestMcpServer:
                 "account": "assets.checking",
                 "category": "expenses.groceries",
                 "amount": "-80.00",
-                "date": today().isoformat(),
+                "date": (today() + timedelta(days=1)).isoformat(),
                 "payee": "Monthly savings",
                 "status": "expected",
             },
@@ -956,14 +1032,23 @@ class TestMcpServer:
     def test_search_transactions_item_shape_is_pinned(
         self, seeded_tokens: dict[str, str], live_server: LiveServer
     ) -> None:
-        """The MCP serializer is independent of the REST TransactionOut:
-        register-perspective fields must not leak into this token-budgeted
-        shape. Without an account there is no perspective, so no `balance`
-        either — the same transaction has a different running balance in each
-        account it touches."""
+        """The compact MCP shape includes clearing evidence for the displayed
+        side. Running balance requires a selected account."""
         (page,) = _mcp_call(live_server.url, seeded_tokens["reader"], [("search_transactions", {})])
         assert page["items"], "fixture seeds transactions"
-        assert set(page["items"][0]) == {"id", "date", "amount", "payee", "category", "status"}
+        row = page["items"][0]
+        assert set(row) == {
+            "id",
+            "date",
+            "amount",
+            "payee",
+            "category",
+            "status",
+            "clearing_status",
+            "clearing_date",
+        }
+        assert row["clearing_status"] is None
+        assert row["clearing_date"] is None
 
     def test_balance_present_under_a_real_account_perspective(
         self, seeded_tokens: dict[str, str], live_server: LiveServer
@@ -984,6 +1069,8 @@ class TestMcpServer:
             "payee",
             "category",
             "status",
+            "clearing_status",
+            "clearing_date",
             "balance",
         }
         posted = [i for i in page["items"] if i["status"] in ("pending", "posted")]
@@ -2373,12 +2460,14 @@ class TestRecordSale:
         assert payload["cash"]["amount"] == "998.00"
         assert payload["cash"]["settle_on"] == (trade + timedelta(days=2)).isoformat()
         replacement = payload["cash"]["transaction_id"]
-        assert replacement is not None and replacement != row
+        assert replacement == row
 
-        from purser import db, ledger
+        from purser import db, ledger, transaction_identity
 
         with db.get_sessionmaker()() as session:
-            linked = ledger.get_transaction(session, uuid.UUID(replacement))
+            linked = ledger.get_transaction(
+                session, transaction_identity.resolve(session, uuid.UUID(replacement))
+            )
             assert {p.account.path for p in linked.postings} == {
                 "assets.saleplan",
                 "equity.securities",
@@ -2462,8 +2551,10 @@ class TestRecordSale:
             "quantity_after": "40",
         }
         assert payload["cash"]["transaction_id"] == cash_id
-        assert payload["cash"]["undone_by"] not in (None, cash_id)
+        assert payload["cash"]["undone_by"] == cash_id
         assert result.content[0].text.startswith(f"Reversed the sell of 10 {self.SYMBOL}")
+        cash_revision = live_revision_id(cash_id)
+        assert cash_revision != cash_id and cash_revision not in result.content[0].text
         assert len(json.dumps(payload)) / 4 < 500  # guardrail 6
 
         from purser import db, ledger
@@ -2564,3 +2655,181 @@ class TestRecordSale:
                 [("record_sale", self._args(quantity="50", dry_run=dry_run))],
             )
             assert trade.isoformat() in refused["error"] and "-10" in refused["error"]
+
+
+def test_loan_tools_require_scopes_and_summarize_the_payoff(
+    admin_client: TestClient,
+    live_server: LiveServer,
+    seeded_tokens: dict[str, str],
+) -> None:
+    result = admin_client.post(
+        "/accounts",
+        json={
+            "name": "Example loan",
+            "type": "loan",
+            "path": "liabilities.example_loan",
+        },
+    )
+    assert result.is_success, result.text
+    account_id = result.json()["id"]
+    opened = today() - timedelta(days=10)
+    balance = admin_client.post(
+        f"/accounts/{account_id}/value-changes",
+        json={
+            "as_of": opened.isoformat(),
+            "amount": "-10000",
+        },
+    )
+    assert balance.is_success, balance.text
+    args = {
+        "account": "liabilities.example_loan",
+        "original_amount": "10000",
+        "started_on": opened.isoformat(),
+        "annual_rate": "6.25",
+        "term_months": 36,
+    }
+    url = live_server.url
+    reader, writer = seeded_tokens["reader"], seeded_tokens["proposer"]
+    (denied,) = _mcp_call(url, reader, [("set_loan_terms", args)])
+    assert "error" in denied
+    (saved, changed) = _mcp_call(
+        url,
+        writer,
+        [
+            ("set_loan_terms", args),
+            (
+                "record_rate_change",
+                {
+                    "account": args["account"],
+                    "annual_rate": "6.75",
+                    "effective_on": (today() + timedelta(days=90)).isoformat(),
+                },
+            ),
+        ],
+    )
+    assert saved["terms_set"] is True and changed["rate_recorded"] is True
+    (no_read,) = _mcp_call(url, writer, [("loan_payoff", {"account": args["account"]})])
+    assert "error" in no_read
+    payoff, accounts, not_a_loan = _mcp_call(
+        url,
+        reader,
+        [
+            ("loan_payoff", {"account": args["account"], "extra": "50"}),
+            ("list_accounts", {}),
+            ("loan_payoff", {"account": "assets.checking"}),
+        ],
+    )
+    assert payoff["what_if"]["interest_less"] != "0.00"
+    assert payoff["projected_payoff_on"]
+    assert "curves" not in payoff
+    assert "error" in not_a_loan
+    listed = accounts["result"] if isinstance(accounts, dict) else accounts
+    loan = next(row for row in listed if row["id"] == account_id)
+    assert Decimal(loan["loan_annual_rate"]) == Decimal("6.25")
+    assert loan["loan_projected_payoff_on"] == payoff["projected_payoff_on"]
+
+
+def test_loan_payoff_warns_when_the_balance_grows(
+    admin_client: TestClient,
+    live_server: LiveServer,
+    seeded_tokens: dict[str, str],
+) -> None:
+    account = "liabilities.example_loan"
+    opened = today() - timedelta(days=15)
+    loan = admin_client.post(
+        "/accounts", json={"type": "loan", "name": "Example loan", "path": account}
+    )
+    assert loan.is_success, loan.text
+    root = f"/accounts/{loan.json()['id']}"
+    assert admin_client.post(
+        root + "/value-changes",
+        json={
+            "as_of": opened.isoformat(),
+            "amount": "-10000",
+        },
+    ).is_success
+    assert admin_client.put(
+        root + "/loan-terms",
+        json={
+            "started_on": opened.isoformat(),
+            "original_amount": "10000",
+            "annual_rate": "12",
+            "term_months": 36,
+            "required_payment": "50",
+        },
+    ).is_success
+    (result,) = _mcp_call(
+        live_server.url, seeded_tokens["reader"], [("loan_payoff", {"account": account})]
+    )
+    (comparison,) = result["comparison"]
+    assert comparison["balance_grows"] is True
+    assert "projected_payoff_on" not in result
+
+
+def test_list_accounts_reads_a_consistent_payoff_during_a_date_edit(
+    admin_client: TestClient,
+    live_server: LiveServer,
+    seeded_tokens: dict[str, str],
+    pinned_clock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from purser import balances
+
+    pinned_clock.set(datetime(2026, 12, 12, 12, tzinfo=UTC))
+    account = "liabilities.example_loan"
+    loan = admin_client.post(
+        "/accounts", json={"type": "loan", "name": "Example loan", "path": account}
+    )
+    assert loan.is_success, loan.text
+    loan_id = loan.json()["id"]
+    root = f"/accounts/{loan_id}"
+    assert admin_client.post(
+        root + "/value-changes",
+        json={
+            "as_of": "2026-12-01",
+            "amount": "-1500",
+        },
+    ).is_success
+    assert admin_client.put(
+        root + "/loan-terms",
+        json={
+            "started_on": "2026-12-01",
+            "first_payment_on": "2027-01-01",
+            "original_amount": "1500",
+            "annual_rate": "0",
+            "term_months": 3,
+            "required_payment": "500",
+        },
+    ).is_success
+    transfer = admin_client.post(
+        "/transactions/transfer",
+        json={
+            "from_account": "assets.checking",
+            "to_account": account,
+            "amount": "500",
+            "date": today().isoformat(),
+            "status": "pending",
+        },
+    )
+    assert transfer.is_success, transfer.text
+    tx_id = transfer.json()["id"]
+    original_asof = balances.balance_asof
+    changed = False
+
+    def move_payment_after_read(session, account_id, as_of):
+        nonlocal changed
+        value = original_asof(session, account_id, as_of)
+        if str(account_id) == loan_id and not changed:
+            changed = True
+            edit = admin_client.patch(f"/transactions/{tx_id}", json={"date": "2026-12-20"})
+            assert edit.is_success, edit.text
+        return value
+
+    monkeypatch.setattr(balances, "balance_asof", move_payment_after_read)
+    (accounts,) = _mcp_call(live_server.url, seeded_tokens["reader"], [("list_accounts", {})])
+    listed = accounts["result"] if isinstance(accounts, dict) else accounts
+    row = next(row for row in listed if row["id"] == loan_id)
+    assert changed
+    assert row["loan_projected_payoff_on"] == "2027-02-01"

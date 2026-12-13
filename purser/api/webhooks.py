@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from purser import event_registry
+from purser import event_registry, events, webhook_data
 from purser import webhooks as service
 from purser.admin import security
 from purser.admin.auth import AdminToken, ReadToken
@@ -29,6 +29,7 @@ class EventOut(BaseModel):
     entity_type: str | None
     entity_id: uuid.UUID | None
     payload: dict[str, Any]
+    correction: dict[str, str | None] | None = None
     undeclared: list[str] | None = Field(
         default=None,
         description="Payload keys left out because this build declares no such key for the "
@@ -269,6 +270,18 @@ def replay_events(
         for item in out:
             item.payload, dropped = event_registry.declared_only(item.type, item.payload)
             item.undeclared = dropped or None
+    for item, raw in zip(out, rows, strict=True):
+        correction = (
+            webhook_data.event_correction(session, raw)
+            if raw.type == "transaction.posted"
+            else None
+        )
+        projected = events.public_event(
+            session, raw, {"payload": item.payload, "correction": correction}
+        )
+        item.entity_id = uuid.UUID(projected["entity_id"]) if projected["entity_id"] else None
+        item.payload = projected["data"]["payload"]
+        item.correction = projected["data"]["correction"]
     return out
 
 

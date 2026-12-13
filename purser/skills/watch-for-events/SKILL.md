@@ -1,14 +1,10 @@
 ---
 name: watch-for-events
 description: >-
-  Turn "tell me when X happens" into a working watch on Purser's events: pick
-  the event and its filters, find a deposit or charge from one payer although
-  events carry no payee, choose the delivery (an event-triggered automation, a
-  scheduled poll or an admin webhook), get a new callback address allowed,
-  keep the watch quiet and cheap, and end a one-time watch once it fired. Use
-  when the user asks to be told, warned or notified when a payment lands, a
-  bill is late, a budget line goes over, an account runs low, a bank login
-  needs them or an asset's value goes stale.
+  Set up a Purser event watch with filters, polling or webhook delivery.
+  Use when the user asks to be told when a payment lands, a bill is late,
+  a budget goes over, a balance runs low, a bank login needs attention or
+  an asset value goes stale.
 license: PolyForm-Noncommercial-1.0.0
 ---
 
@@ -41,8 +37,10 @@ payload; the docs page "Have your agent watch for events" lists them too.
 
 Two need a setting first, or they never fire:
 
-- `forecast.shortfall` needs the account's floor:
-  `update_account(account, min_balance="500.00")`.
+- `forecast.shortfall` needs a cash account minimum
+  (`update_account(account, min_balance="500.00")`) or a card limit
+  (`update_account(account, credit_limit="10000.00")`). For a card, the
+  event marks the first projected date above the limit.
 - `asset.stale` needs a revalue interval:
   `update_account(account, revalue_after_days=35)`.
 

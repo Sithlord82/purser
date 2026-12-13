@@ -816,7 +816,7 @@ def _judge(
     silent. A subscription with ``include_corrections`` takes them all."""
     marked: Any = webhook_data._UNSET
     if event.type == "transaction.posted" and not subscription.include_corrections:
-        marked = webhook_data.correction(session, event.entity_id)
+        marked = webhook_data.event_correction(session, event)
         if marked is not None:
             assert event.entity_id is not None
             if not webhook_data.correction_is_news(
@@ -1080,18 +1080,18 @@ def fan_out(session: Session) -> int:
 # -- the request ---------------------------------------------------------------------
 
 
-def _event_body(event: Event, data: dict[str, Any] | None = None) -> bytes:
-    """Purser's own body: the stored event as it always was, and ``data``
-    (#1014) beside its ``payload``."""
+def _event_body(event: Event, data: dict[str, Any] | None = None, *, session: Session) -> bytes:
+    """An event's stored facts with public transaction references."""
+    projected = events.public_event(session, event, {"payload": event.payload, "data": data or {}})
     return json.dumps(
         {
             "id": str(event.id),
             "at": event.at.isoformat(),
             "type": event.type,
             "entity_type": event.entity_type,
-            "entity_id": str(event.entity_id) if event.entity_id else None,
-            "payload": event.payload,
-            "data": data if data is not None else {},
+            "entity_id": projected["entity_id"],
+            "payload": projected["data"]["payload"],
+            "data": projected["data"]["data"],
         },
         sort_keys=True,
     ).encode()
@@ -1172,6 +1172,8 @@ def _request(
     event: Event,
     delivery: WebhookDelivery,
     data: dict[str, Any] | None = None,
+    *,
+    session: Session,
 ) -> tuple[bytes, dict[str, str]]:
     """The body and headers of one delivery: Purser's body signed when the
     subscription has a secret, or OpenClaw's agent payload; the authorization
@@ -1183,7 +1185,7 @@ def _request(
             "event_id": str(event.id),
             "type": event.type,
             "at": event.at.isoformat(),
-            "data": data if data is not None else {},
+            "data": events.public_event(session, event, data)["data"],
         }
         body = json.dumps(
             openclaw_body(
@@ -1197,7 +1199,7 @@ def _request(
         # turn (OpenClaw keeps it 5 minutes, until a restart).
         headers["Idempotency-Key"] = f"purser-{delivery.id}"
         return body, headers
-    body = _event_body(event, data)
+    body = _event_body(event, data, session=session)
     _sign(subscription, body, headers)
     return body, headers
 
@@ -1437,7 +1439,7 @@ def _deliver_one(
                 session.commit()
                 return None, False
             delivery.match_pending = False
-        prepared = _request(subscription, event, delivery, _data(session, event))
+        prepared = _request(subscription, event, delivery, _data(session, event), session=session)
     except Exception as exc:
         if _undecryptable(exc):
             session.rollback()

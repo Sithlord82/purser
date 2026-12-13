@@ -13,13 +13,16 @@ export default defineConfig({
     license: { fileName: "third-party-licenses.txt" },
   },
   server: {
-    proxy: Object.fromEntries(
+    proxy: {
+      ...Object.fromEntries(
       [
         "/auth", "/accounts", "/categories", "/transactions", "/connections",
         "/matching", "/schedules", "/forecast", "/networth", "/holdings",
         "/events", "/webhooks", "/import", "/categorize", "/tokens", "/users",
-        "/audit", "/config", "/healthz", "/source",
-      ].map((p) => [p, "http://localhost:8000"])
-    ),
+        "/audit", "/config", "/healthz", "/source", "/agent-requests", "/agent-ui",
+      ].map((p) => [p, "http://localhost:8000"]),
+      ),
+      "/ui/live": { target: "ws://localhost:8000", ws: true },
+    },
   },
 });

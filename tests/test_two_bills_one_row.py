@@ -26,7 +26,7 @@ from hypothesis import strategies as st
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from purser import db, ledger, matching
+from purser import db, due_entries, ledger, matching
 from purser.core import ledger as core
 from purser.models import Match, Transaction
 from tests.conftest import reset_db, today
@@ -62,7 +62,7 @@ def _bill(amount: str, payee: str, days: int = 0) -> uuid.UUID:
         session.commit()
         bill: uuid.UUID = session.execute(
             select(Transaction.id).where(
-                Transaction.schedule_id == schedule.id, Transaction.status == "expected"
+                Transaction.schedule_id == schedule.id, due_entries.open_clause()
             )
         ).scalar_one()
         return bill
@@ -101,7 +101,7 @@ def _pass_in(session: Session, order: list[uuid.UUID]) -> None:
     claimed = ledger.trade_cash_lineage_set(session)
     for bill in order:
         expected = session.get(Transaction, bill)
-        if expected is not None and expected.status == "expected":
+        if expected is not None and due_entries.is_open(expected):
             matching._match_expected(session, matching._load_tx(session, bill), claimed=claimed)
     session.flush()
 
@@ -278,7 +278,7 @@ def test_a_bill_holding_a_machine_proposal_is_decided_first(clean_db: None) -> N
         session.commit()
         assert {(e, p) for e, p, _ in _live(session)} == {(streaming, on_day)}
         bill = session.get(Transaction, gas)
-        assert bill is not None and bill.status == "expected"
+        assert bill is not None and bill.status == "pending"
 
 
 # --------------------------------------------------------------------------

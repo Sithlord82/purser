@@ -8,7 +8,7 @@ claims a host acts on without asking:
 
 - read-only: every ``kind="read"`` tool is called against a seeded instance,
   and no table changes except the tool's own audit call row (and the token's
-  ``last_used_at``, which authentication writes before any tool runs);
+  ``last_used_at`` and the agent last-heard checkpoint);
 - idempotent: every tool published idempotent is called twice with the same
   arguments, and the second call changes no table but the audit log. Two
   need a bank feed and are proven where the feed harness lives
@@ -28,6 +28,7 @@ from sqlalchemy import Engine, text
 
 from purser.mcp import toolmeta
 from tests.conftest import MCP_HTTP_TIMEOUT, today
+from tests.test_agent_requests import create_request
 from tests.test_mcp import LiveServer, live_server  # noqa: F401 (fixture re-export)
 from tests.test_privacy import (  # noqa: F401 (fixture re-export)
     SPLIT_CASH,
@@ -45,6 +46,16 @@ FEED_PROVEN = {
 }
 
 
+# A token with read scope can participate in the conversation (decision 282).
+# These writes change the request, so MCP clients still see readOnlyHint=False.
+READ_SCOPED_MUTATIONS = {
+    "claim_agent_request",
+    "post_agent_activity",
+    "answer_agent_request",
+    "release_agent_request",
+}
+
+
 def _registry() -> dict[str, Any]:
     from purser.mcp.server import mcp
 
@@ -59,7 +70,7 @@ def _hints(name: str) -> dict[str, Any]:
 def _fingerprint(engine: Engine, *, skip_audit: bool) -> dict[str, str]:
     """One digest per public table, order-independent. Left out: audit
     receipts, the audit log's call rows (``mcp.*``; the whole log when
-    ``skip_audit``), and the token's last_used_at."""
+    ``skip_audit``), the token's last_used_at, and agent presence."""
     out: dict[str, str] = {}
     with engine.connect() as conn:
         tables = conn.execute(
@@ -68,7 +79,11 @@ def _fingerprint(engine: Engine, *, skip_audit: bool) -> dict[str, str]:
         for table in list(tables):
             if table == "audit_receipts" or (skip_audit and table == "audit_log"):
                 continue
-            where = " WHERE action NOT LIKE 'mcp.%'" if table == "audit_log" else ""
+            where = ""
+            if table == "audit_log":
+                where = " WHERE action NOT LIKE 'mcp.%'"
+            elif table == "app_settings":
+                where = " WHERE key <> 'agent_ui_last_heard'"
             row = "(to_jsonb(x) - 'last_used_at')" if table == "api_tokens" else "x"
             out[table] = conn.execute(
                 text(
@@ -127,7 +142,11 @@ class TestTable:
         _registry()
         for name, scope in SCOPES.items():
             hints = _hints(name)
-            assert hints["readOnlyHint"] is (scope == "read"), name
+            if name in READ_SCOPED_MUTATIONS:
+                assert scope == "read"
+            assert hints["readOnlyHint"] is (
+                scope == "read" and name not in READ_SCOPED_MUTATIONS
+            ), name
             if hints["readOnlyHint"]:
                 assert hints["destructiveHint"] is False and hints["idempotentHint"] is True
 
@@ -175,6 +194,7 @@ def _extra_read_calls(seeded: dict[str, Any]) -> list[tuple[str, dict[str, Any]]
     return [
         ("feed_status", {}),
         ("account_balance", {"account": "assets.checking"}),
+        ("account_equity", {"account": "assets.house"}),
         ("list_categories", {}),
         ("search_docs", {"query": "budget"}),
         ("present", {"transaction_ids": seeded["tx_ids"][:2], "note": "two rows"}),
@@ -189,9 +209,14 @@ def _extra_read_calls(seeded: dict[str, Any]) -> list[tuple[str, dict[str, Any]]
 
 class TestReadOnly:
     def test_read_tools_write_nothing_but_their_audit_row(
-        self, seeded: dict[str, Any], live_server: LiveServer, migrated_engine: Engine
+        self,
+        seeded: dict[str, Any],
+        live_server: LiveServer,
+        migrated_engine: Engine,
+        admin_client: TestClient,
     ) -> None:
         token = seeded["token"]
+        agent_request_id = create_request(admin_client)["id"]
         calls = [
             (tool, args)
             for tool, args in _read_calls(seeded) + _extra_read_calls(seeded)
@@ -203,7 +228,13 @@ class TestReadOnly:
             token,
             [("forecast_balance", {"account": "assets.checking", "days": 30})],
         )
-        calls.append(("read_series", {"uri": forecast["structured"]["daily_uri"]}))
+        calls.extend(
+            [
+                ("read_series", {"uri": forecast["structured"]["daily_uri"]}),
+                ("list_agent_requests", {}),
+                ("agent_request_changes", {"id": agent_request_id}),
+            ]
+        )
         read_only = {name for name in toolmeta.TOOLS if _hints(name)["readOnlyHint"]}
         assert {tool for tool, _ in calls} == read_only
 
@@ -355,9 +386,9 @@ class TestIdempotent:
             },
         )
 
-        # Three planned one-time payments for the late-bill tools (#1188).
+        # Four planned one-time payments for the late-bill tools (#1188).
         planned = []
-        for n in range(3):
+        for n in range(4):
             made = admin_client.post(
                 "/schedules",
                 json={
@@ -367,13 +398,44 @@ class TestIdempotent:
                     "dtstart": (today() - timedelta(days=2)).isoformat(),
                     "amount": f"-{n + 11}.00",
                     "payee": f"Example Planned {n}",
+                    "autopost_policy": "wait_for_match",
                 },
             )
             assert made.status_code == 201, made.text
             (instance,) = admin_client.get(f"/schedules/{made.json()['id']}").json()["instances"]
             planned.append(instance["transaction_id"])
 
+        to_answer = create_request(admin_client)["id"]
+        to_release = create_request(admin_client)["id"]
+        release_claim = call("claim_agent_request", {"id": to_release})
+
+        terms = {
+            "account": "liabilities.example_loan",
+            "started_on": (today() - timedelta(days=20)).isoformat(),
+            "original_amount": "10000.00",
+            "annual_rate": "6.25",
+            "term_months": 48,
+        }
         steps: list[Step] = [
+            ("set_loan_terms", terms),
+            (
+                "record_rate_change",
+                {
+                    "account": terms["account"],
+                    "annual_rate": "6.50",
+                    "effective_on": (today() + timedelta(days=60)).isoformat(),
+                },
+            ),
+            ("claim_agent_request", {"id": to_answer}),
+            (
+                "answer_agent_request",
+                lambda: {
+                    "id": to_answer,
+                    "claim_id": got["claim_agent_request"]["claim_id"],
+                    "text": "I checked the ledger.",
+                },
+            ),
+            ("release_agent_request", {"id": to_release, "claim_id": release_claim["claim_id"]}),
             # A repeat is refused: the row is no longer open (decision 231).
             ("settle_expected", {"transaction_id": planned[0], "amount": "-11.40"}),
             # A repeat moves nothing: the row already has that date.
@@ -386,6 +448,7 @@ class TestIdempotent:
             ),
             # A repeat writes nothing: the reminder is already for tomorrow.
             ("remind_tomorrow", {"transaction_id": planned[2]}),
+            ("enter_instance", {"transaction_id": planned[3]}),
             (
                 "accept_reconciliation_adjustment",
                 {"transaction_id": reconciled["adjustment_tx_id"]},

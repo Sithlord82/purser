@@ -17,6 +17,7 @@ its own boundary (``tests.test_mcp_feed.StubBridge``); Plaid through
 import threading
 import uuid
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -29,6 +30,7 @@ from purser.feed import service, simplefin
 from tests import plaid_fake as fake
 from tests import test_mcp, test_mcp_feed
 from tests.conftest import today
+from tests.revision_rows import exact_revision
 from tests.test_categorize import _ai_env, _mock_ai_transport, _patch_http
 from tests.test_mcp import LiveServer, _mcp_call
 from tests.test_mcp_feed import PATH, StubBridge, _row, _token
@@ -88,10 +90,6 @@ def _bank_rows(bridge: StubBridge) -> None:
     ]
 
 
-def _status(client: TestClient, transaction_id: str) -> str:
-    return str(client.get(f"/transactions/{transaction_id}").json()["status"])
-
-
 def _coffee_category(client: TestClient) -> str:
     page = client.get("/transactions", params={"account": PATH, "limit": 50}).json()
     (coffee,) = [t for t in page["items"] if t["payee"] == "Synthetic Coffee"]
@@ -139,24 +137,29 @@ class TestTheSyncSettles:
         assert resp.json()["imported"] == 2
         # Nothing more is asked: the response's background task (which the
         # test client runs before it returns) matched and categorized.
-        assert _status(admin_client, occurrence) == "void"  # matched
+        assert exact_revision(occurrence)["status"] == "void"  # matched
         assert _coffee_category(admin_client) == "expenses.dining"
 
+    @pytest.mark.parametrize("entry", ["sync", "refetch"])
     def test_the_answer_comes_first_then_matching_then_categorization(
         self,
         admin_client: TestClient,
         settling: tuple[str, str],
         monkeypatch: pytest.MonkeyPatch,
+        entry: str,
     ) -> None:
         """Matching can take a minute on a large ledger, so neither pass
         holds the request (decision 237): the answer comes once the import is
         done, and one background task runs matching, then categorization."""
-        from purser import categorize, matching
+        from purser import categorize, matching, schedules
+        from purser.feed import sync_window
 
         connection_id, occurrence = settling
         later: list[Callable[[], None]] = []
         real_after = service.after_sync
-        monkeypatch.setattr(service, "after_sync", lambda: later.append(real_after))
+        monkeypatch.setattr(
+            service, "after_sync", lambda window: later.append(lambda: real_after(window))
+        )
         order: list[str] = []
         real_matching, real_categorize = matching.run_matching_job, categorize.run
 
@@ -171,15 +174,50 @@ class TestTheSyncSettles:
         monkeypatch.setattr(matching, "run_matching_job", run_matching_job)
         monkeypatch.setattr(categorize, "run", run)
 
-        assert admin_client.post(f"/connections/{connection_id}/sync").status_code == 200
+        url = f"/connections/{connection_id}/{entry}"
+        kwargs = (
+            {
+                "json": {
+                    "start": (today() - timedelta(days=1)).isoformat(),
+                    "end": today().isoformat(),
+                }
+            }
+            if entry == "refetch"
+            else {}
+        )
+        response = admin_client.post(url, **kwargs)
+        assert response.status_code == 200, response.text
         assert order == []  # neither pass ran inside the request
-        assert _status(admin_client, occurrence) == "expected"
+        assert exact_revision(occurrence)["status"] == "pending"
         assert _coffee_category(admin_client) == "expenses.uncategorized"
         assert len(later) == 1  # queued behind the answer, nothing asked again
+        during_matching = admin_client.get("/forecast", params={"account": PATH})
+        assert during_matching.status_code == 503
+        assert during_matching.json()["detail"]["code"] == "forecast_updating"
 
-        later[0]()
+        scan_waiting = threading.Event()
+        allow_snapshot = threading.Event()
+
+        def wait_while_matching(_seconds: float) -> None:
+            scan_waiting.set()
+            assert allow_snapshot.wait(timeout=10)
+
+        monkeypatch.setattr(sync_window, "sleep", wait_while_matching)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            scan = pool.submit(schedules.shortfall_scan_job)
+            try:
+                assert scan_waiting.wait(timeout=5)
+                # A waiting scan must not queue another import behind matching.
+                with sync_window.through_matching():
+                    assert order == []
+            finally:
+                later[0]()
+                allow_snapshot.set()
+            scan.result(timeout=10)
         assert order == ["matching", "categorize"]
-        assert _status(admin_client, occurrence) == "void"
+        assert exact_revision(occurrence)["status"] == "void"
+        settled = admin_client.get("/forecast", params={"account": PATH})
+        assert settled.status_code == 200, settled.text
         assert _coffee_category(admin_client) == "expenses.dining"
 
     def test_a_failing_pass_fails_neither_the_sync_nor_the_other_pass(
@@ -202,7 +240,7 @@ class TestTheSyncSettles:
         monkeypatch.setattr(matching, "run_matching", broken)
         resp = admin_client.post(f"/connections/{connection_id}/sync")
         assert resp.status_code == 200, resp.text
-        assert _status(admin_client, occurrence) == "expected"
+        assert exact_revision(occurrence)["status"] == "pending"
         assert _coffee_category(admin_client) == "expenses.dining"
 
         # Categorization broken: the next sync still answers, and its
@@ -211,7 +249,7 @@ class TestTheSyncSettles:
         monkeypatch.setattr(categorize, "run", broken)
         resp = admin_client.post(f"/connections/{connection_id}/sync")
         assert resp.status_code == 200, resp.text
-        assert _status(admin_client, occurrence) == "void"
+        assert exact_revision(occurrence)["status"] == "void"
 
     def test_the_scheduled_sync_runs_the_same_routine(
         self, admin_client: TestClient, settling: tuple[str, str], migrated_engine: Engine
@@ -223,7 +261,7 @@ class TestTheSyncSettles:
                 {"id": connection_id},
             )
         service.sync_all_active()
-        assert _status(admin_client, occurrence) == "void"
+        assert exact_revision(occurrence)["status"] == "void"
         assert _coffee_category(admin_client) == "expenses.dining"
 
 
@@ -363,8 +401,8 @@ class TestTriggerSyncOverMcp:
         done = threading.Event()
         real_after = service.after_sync
 
-        def after_sync() -> None:
-            real_after()
+        def after_sync(window: Any) -> None:
+            real_after(window)
             done.set()
 
         monkeypatch.setattr(service, "after_sync", after_sync)
@@ -372,7 +410,7 @@ class TestTriggerSyncOverMcp:
         (answer,) = _mcp_call(live_server.url, token, [("trigger_sync", {"account": PATH})])
         assert answer == {"synced": [{"connection_id": connection_id, "imported": 2, "ok": True}]}
         assert done.wait(30)  # matching and categorization followed on their own
-        assert _status(admin_client, occurrence) == "void"
+        assert exact_revision(occurrence)["status"] == "void"
         assert _coffee_category(admin_client) == "expenses.dining"
 
     def test_an_account_no_connection_feeds_is_a_plain_error(

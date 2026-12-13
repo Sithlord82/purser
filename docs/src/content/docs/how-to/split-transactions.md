@@ -98,10 +98,21 @@ that already exists, including one a QIF import brought in.
 A **posted** row is never edited in place: the split is written as a reversal
 of the row plus a replacement, and the response's `transaction_id` is the
 replacement. The bank's identity stays with the original, so syncing or
-re-importing the same rows adds nothing. A pending row you entered yourself
-changes in place. The bank's own pending row cannot be split until it posts —
-the bank's posted row replaces it. Expected rows, transfers and the cash of a
-securities trade cannot be split.
+re-importing the same rows adds nothing. A pending row changes in place.
+A split on a pending row carries only when Purser links the posted row to it.
+A manual transaction's split carries when it matches its bank row. Account
+lines count while they wait and clear on their own accounts.
+
+In the Purser UI, select **Takes any difference** on one category line to
+give that line any change in the bank amount. REST and MCP take
+`"takes_difference": true` on that line. The default uses the largest
+category line in the transaction's direction. Account lines keep their
+amounts and clearing state. When a split with no category line meets a bank
+amount that differs, the bank row takes the split with one more line on the
+uncategorized category for the difference, and is flagged for review while
+**Review uncategorized** is on: edit the split to put the difference where it
+belongs. A scheduled occurrence's split does the same under **Ask me**. Expected rows, transfers and the cash of
+a securities trade cannot be split.
 
 MCP `get_transaction` lists a split's lines in the shape `split_transaction`
 takes, so an agent can start an edit from it; `search_transactions` rows
@@ -217,11 +228,15 @@ and the bank's (Purser counts the money in transit).
   for. An entry more than 14 days old that no unmatched bank row fits,
   alone (its exact amount, from 7 days before to 14 days after it) or in a
   combination, is history with no counterpart. It is never in Needs
-  attention: the account's register lists it in its **Unmatched** view
+  attention: the account's register lists it in its **Not cleared** view
   under **Account reconciliation**, each entry with its date, payee and
   amount and its own **Keep** ("the feed won't send this row",
   `POST /merges/keep`, MCP `keep_split_entries`; `GET /merges?account=`
   marks it `no_counterpart` and counts such entries in `reconcile_count`).
+  A split you make by editing a file-imported transaction can also wait
+  for the destination's bank row. Its waiting lines appear in **Merge…**
+  and qualify for **Account reconciliation** by the same timing and receipt
+  rules.
   A kept entry stops waiting and nothing changes in the
   balances; **Unmerge** in the split editor takes a Keep back. An account with no feed (an FSA you track yourself) never waits: the
   entry is simply its transaction.
@@ -272,5 +287,7 @@ starts one.
 
 For a paycheck that comes every month, give its
 [schedule split lines](../../how-to/schedules-and-bills/#split-lines)
-instead: each bank row the schedule settles is then split on its own, and a
-row whose schedule asks gets this same card with the schedule's lines.
+instead: each occurrence is entered as that split, its `[Account]` lines
+count on their accounts from entry, and the bank row takes the split when it
+settles. A planned occurrence's bank row whose schedule asks gets this same
+card with the schedule's lines.

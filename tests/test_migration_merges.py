@@ -30,7 +30,7 @@ import purser.db
 from purser import balances, crypto, events, ledger, splits
 from purser import merges as merges_service
 from purser.core import ledger as core
-from purser.models import Account, Connection, Merge, Suggestion, Transaction
+from purser.models import Account, Connection, Merge, RawFetch, Suggestion, Transaction
 from tests.conftest import TEST_ENCRYPTION_KEY, today
 
 D = Decimal
@@ -39,7 +39,17 @@ PREVIOUS = "0088"
 # that the schema at PREVIOUS lacks. The ORM names every column of a table in
 # its INSERT, so each is added for the build and dropped before any migration
 # runs; its own migration then adds it as it does on a real database.
-NEWER_COLUMNS = (("transactions", "remind_on", "DATE"),)  # migration 0106
+NEWER_COLUMNS = (
+    ("transactions", "remind_on", "DATE"),  # migration 0106
+    ("transactions", "stable_id", "UUID"),
+    ("transactions", "is_reversal", "BOOLEAN DEFAULT false"),
+    ("transactions", "reopened_from_id", "UUID"),
+    ("transactions", "split_line_date", "DATE"),
+    ("transactions", "entry_terms_enc", "BYTEA"),
+    ("postings", "takes_difference", "BOOLEAN NOT NULL DEFAULT false"),
+    ("events", "transaction_refs", "JSONB"),
+    ("accounts", "credit_limit", "NUMERIC(20, 4)"),
+)
 
 
 def _newer_columns(engine: sa.Engine, *, present: bool) -> None:
@@ -118,7 +128,13 @@ class Ledger:
         )
 
     def row(
-        self, account: Account, amount: str, days_ago: int, status: str = "posted"
+        self,
+        account: Account,
+        amount: str,
+        days_ago: int,
+        status: str = "posted",
+        *,
+        source_fetch_id: uuid.UUID | None = None,
     ) -> Transaction:
         return ledger.create_flat_transaction(
             self.session,
@@ -130,6 +146,7 @@ class Ledger:
             requested_status=core.Status(status),
             origin=core.Origin.IMPORT,
             token=None,
+            source_fetch_id=source_fetch_id,
             content_hash=uuid.uuid4().hex,
         )
 
@@ -138,7 +155,14 @@ class Ledger:
     ) -> Transaction:
         """A paycheck split with [Account] lines, each backed by ``rows`` the
         old way: voided into the split with lineage, recorded on its event."""
-        paycheck = self.row(self.checking, pay, days_ago)
+        fetch = RawFetch(
+            connection_id=self.connection.id,
+            content_hash=uuid.uuid4().hex,
+            payload_enc=crypto.encrypt_json({"accounts": []}),
+        )
+        self.session.add(fetch)
+        self.session.flush()
+        paycheck = self.row(self.checking, pay, days_ago, source_fetch_id=fetch.id)
         lines_total = sum((D(amount) for _, amount, _ in lines), D(0))
         specs = core.expand_split(
             account_id=self.checking.id,

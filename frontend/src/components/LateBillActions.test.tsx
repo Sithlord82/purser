@@ -103,12 +103,13 @@ describe.each(LAYOUTS)("late bill actions on $layout (#1188)", ({ show, scope })
     ]);
   });
 
-  it("links the bill's name to its register entry, and has no Review expectation", async () => {
-    world([lateBill(1, { schedule_id: "s-1" })]);
+  it.each([[true, "pending"], [false, "upcoming"]] as const)(
+    "links a bill (pending: %s) to its register entry", async (pending, view) => {
+    world([lateBill(1, { schedule_id: "s-1", pending })]);
     show();
     expect(await screen.findByRole("link", { name: "Example Bill 1" })).toHaveAttribute(
       "href",
-      "/accounts/a1?status=upcoming&start=2026-11-10&end=2026-11-10&transaction=t1",
+      `/accounts/a1?status=${view}&start=2026-11-10&end=2026-11-10&transaction=t1`,
     );
     expect(screen.queryByText("Review expectation")).not.toBeInTheDocument();
   });
@@ -193,7 +194,11 @@ describe.each(LAYOUTS)("late bill actions on $layout (#1188)", ({ show, scope })
   it("compares amounts from the receiving account when its bank reports a transfer", async () => {
     const bill = lateBill(1, { flow: "transfer", amount: "-20.00" });
     const receipt = candidateOut(1, { account_id: "a2", account_name: "Reserve", amount: "20.00" });
-    world([bill], { "GET /expected/{transaction_id}/candidates": ok(candidatesOut([receipt])) });
+    world([bill], { "GET /expected/{transaction_id}/candidates": ok(candidatesOut([receipt])) }, {
+      open: false,
+      can_match: true,
+      status: "pending",
+    });
     const { user } = show();
     await user.click(await screen.findByRole("button", { name: "Find transfer: Example Bill 1" }));
     await user.click(await screen.findByRole("button", { name: /EXAMPLE BILL PMT 1/ }));

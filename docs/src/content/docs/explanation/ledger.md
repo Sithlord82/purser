@@ -53,15 +53,13 @@ lists its lines. See [Split a transaction](../../how-to/split-transactions/).
 
 Every transaction moves through `expected -> pending -> posted -> void`:
 
-- **expected** — entries the bank has not reported: manual bills, a
-  transaction you [entered by hand](../../explanation/matching/#manual-entry)
-  on an account a bank feed fills, materialized schedule instances, and the
-  rows a [QIF or CSV file](../../how-to/import-qif-csv/) marks uncleared.
-  Estimates, consumed by the matcher and forecaster.
-- **pending** — rows the bank feed reports as not yet cleared, and rows an
-  agent or an API client creates without a status (`pending` is the default
-  of `POST /transactions` and `create_transaction`). Freely editable. A
-  pending row entered by hand is posted (**Post**) or voided (**Void…**)
+- **expected** — future entries you made or a schedule materialized, plus
+  the rows a [QIF or CSV file](../../how-to/import-qif-csv/) marks uncleared.
+  The matcher and forecaster can see them.
+- **pending** — due [manual transactions](../../explanation/matching/#manual-transactions),
+  due single-account schedule occurrences and rows a bank reports as pending. These entries
+  have balanced postings and count in the register and reports. A
+  manual pending transaction can be posted (**Post**) or voided (**Void…**)
   from its **More actions** menu in the register, whoever entered it; a
   bank's pending row posts when the bank posts it.
 - **posted** — **immutable**. Any change, including recategorization,

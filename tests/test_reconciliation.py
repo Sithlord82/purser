@@ -1002,7 +1002,7 @@ def test_an_adjustment_never_settles_an_expected_bill(clean_db: None, db_session
         db_session.execute(select(Match).where(Match.posted_id == done.adjustment_tx_id)).first()
         is None
     )
-    assert db_session.get(Transaction, expected.id).status == "expected"  # type: ignore[union-attr]
+    assert db_session.get(Transaction, expected.id).status == "pending"  # type: ignore[union-attr]
     assert done.adjustment_tx_id is not None
     assert review.review_reasons(db_session, [done.adjustment_tx_id]) == {
         done.adjustment_tx_id: review.REASON_ADJUSTMENT

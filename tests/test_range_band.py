@@ -280,7 +280,11 @@ class TestServiceBands:
         ).json()["id"]
         _settle_history(migrated_engine, estimated, [("-55.00", _past(1)), ("-45.00", _past(2))])
         client.post("/schedules/materialize")
-        first = client.get(f"/schedules/{estimated}").json()["instances"][0]
+        first = next(
+            row
+            for row in client.get(f"/schedules/{estimated}").json()["instances"]
+            if row["date"] > today().isoformat()
+        )
         client.patch(f"/transactions/{first['transaction_id']}", json={"amount": "-60.00"})
         thin = client.post(
             "/schedules",

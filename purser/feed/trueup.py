@@ -41,7 +41,7 @@ import structlog
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from purser import audit, events, ledger, locks, reconciliation, voids
+from purser import audit, events, ledger, locks, voids
 from purser.core import ledger as core
 from purser.feed import drift, envelope
 from purser.holdings import overlay
@@ -286,15 +286,6 @@ def target_cash(
     )
 
 
-def held_for_split_entries(session: Session, account: Account, as_of: date) -> tuple[Decimal, int]:
-    """What waiting split entries hold of ``account``'s cash on ``as_of``
-    (#1042 A3): exactly the sum of the waiting entries' legs dated on or
-    before it, and how many (``merges.held_for_waiting``)."""
-    from purser import merges
-
-    return merges.held_for_waiting(session, account, as_of)
-
-
 def true_up(
     session: Session,
     *,
@@ -337,15 +328,12 @@ def true_up(
         target.holdings_value,
         target.cash,
     )
-    postings = reconciliation.ledger_balance(
-        session, account.id, balance_date, reconciliation.BASIS_PENDING_INCLUSIVE
+    from purser import due_entries
+
+    postings, held_back, waiting = due_entries.feed_adjustment_balance(
+        session, account.id, balance_date
     )
     difference = core.quantize(cash - postings)
-    # Waiting split entries count in the postings now and leave them once
-    # their row settles them: hold their sum back, adjust the rest.
-    held_back, waiting = held_for_split_entries(session, account, balance_date)
-    if held_back:
-        difference = core.quantize(difference + held_back)
     held_kw: dict[str, Any] = (
         {"held_for_split_entries": held_back, "split_entries": waiting} if held_back else {}
     )

@@ -143,6 +143,7 @@ def test_every_surface_agrees_on_the_ledger_day(
     resp = client.post(
         "/schedules",
         json={
+            "autopost_policy": "wait_for_match",
             "name": "Synthetic Daily",
             "account": "assets.checking",
             "rrule": "FREQ=DAILY",

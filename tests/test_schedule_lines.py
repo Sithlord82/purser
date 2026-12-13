@@ -17,6 +17,7 @@ from hypothesis import strategies as st
 from sqlalchemy import Engine, text
 
 from tests.conftest import reset_db, today
+from tests.revision_rows import exact_revision
 from tests.test_hand_entry_settlement import CHECKING, SAVINGS, _connect, _seed, _session
 
 SALARY = "income.salary"
@@ -55,6 +56,11 @@ def _paycheck(client: TestClient, **fields: Any) -> dict[str, Any]:
         "dtstart": today().isoformat(),
         "payee": "Acme Payroll",
         "lines": LINES,
+        # Planned until a bank row settles it: these tests read how a planned
+        # occurrence's template splits the bank row (decision 189). An
+        # entered occurrence is a split itself (decision 308,
+        # test_scheduled_split_lines).
+        "autopost_policy": "wait_for_match",
         **fields,
     }
     resp = client.post("/schedules", json=body)
@@ -290,7 +296,7 @@ class TestSettling:
         stats = client.post("/matching/run").json()
         assert stats["auto_matched"] == 1, stats
         assert len(_lines_of(client, bank)) == 3
-        assert _detail_status(client, _occurrence_any(client, schedule["id"])) == "void"
+        assert exact_revision(_occurrence_any(client, schedule["id"]))["status"] == "void"
 
     @pytest.mark.parametrize(
         ("fields", "expected"),
@@ -368,14 +374,18 @@ class TestSettling:
         assert len(_lines_of(client, bank)) == 3
         assert _split_cards(client) == []
 
-    def test_a_pending_row_is_split_when_it_posts(self, seeded: None, client: TestClient) -> None:
+    def test_a_pending_row_is_split_at_once_and_carried_when_it_posts(
+        self, seeded: None, client: TestClient
+    ) -> None:
         from purser.feed import reconcile
         from purser.models import Transaction
 
         schedule = _paycheck(client)
         pending = _feed(status="pending")
         _match(client, _occurrence(client, schedule["id"]), pending)
-        assert client.get(f"/transactions/{pending}").json()["category_path"] == SALARY
+        # Confirming splits the pending row at once (decision 308, amending
+        # 189), so the savings line counts from the match.
+        assert len(_lines_of(client, pending)) == 3
         posted = _feed()
         with _session() as session:
             old = session.get(Transaction, uuid.UUID(pending))
@@ -457,11 +467,6 @@ class TestSplitLikeLastTime:
             (card,) = cards
             assert card["draft"]["schedule_id"] == schedule["id"]
             assert card["draft"]["template_id"] is None
-
-
-def _detail_status(client: TestClient, tx_id: str) -> str:
-    status: str = client.get(f"/transactions/{tx_id}").json()["status"]
-    return status
 
 
 def _occurrence_any(client: TestClient, schedule_id: str) -> str:
@@ -645,7 +650,7 @@ class TestSettleNeverWaitsForTheRowsAccount:
         with migrated_engine.connect() as holder:
             holder.execute(
                 text("SELECT id FROM accounts WHERE path = :p FOR NO KEY UPDATE"),
-                {"p": CHECKING},
+                {"p": SAVINGS},
             )
             worker = threading.Thread(target=run)
             worker.start()
@@ -677,27 +682,21 @@ def _occurrence_status(schedule_id: str) -> str:
 
 class TestTheOneAutomaticSplit:
     def test_only_the_row_the_match_settled(self, seeded: None, client: TestClient) -> None:
-        from purser import splits
-        from purser.models import Match
+        from purser import replacement, splits
+        from purser.models import Match, Transaction
 
         schedule = _paycheck(client)
         bank = _feed()
         other = _feed("12.00", payee="ELSEWHERE")
         match_id = _match(client, _occurrence(client, schedule["id"]), bank)
         with _session() as session:
-            match = session.get(Match, uuid.UUID(match_id))
+            match = session.get_one(Match, uuid.UUID(match_id))
             with pytest.raises(splits.SplitError, match="its match settled"):
-                splits.split_by_schedule(
+                replacement.take(
                     session,
-                    tx_id=uuid.UUID(other),
-                    lines=[
-                        splits.LineInput(target=SALARY, amount=Decimal("20.00")),
-                        splits.LineInput(target=TAXES, amount=Decimal("-8.00")),
-                    ],
+                    entry=session.get_one(Transaction, match.expected_id),
+                    bank_row=session.get_one(Transaction, uuid.UUID(other)),
                     match=match,
-                    token=None,
-                    audit_extra={},
-                    line_extra={},
                 )
 
     def test_a_split_a_person_accepted_from_the_card_stays_on_undo(
@@ -791,6 +790,7 @@ def test_the_bank_leg_and_the_lines_and_the_undo(
         assert sum((a for _, a in lines), Decimal(0)) == amount
     else:
         assert rule == "ask" and cents != 0
+    # A planned occurrence never counted; the bank row's leg is unchanged.
     assert _balances(client)[CHECKING] == before[CHECKING]
     resp = client.post(f"/matching/{match_id}/unmatch")
     assert resp.status_code == 200, resp.text

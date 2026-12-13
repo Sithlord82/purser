@@ -22,6 +22,8 @@ from sqlalchemy.orm import Session
 
 from purser import ai_providers, appsettings, clock, network, scheduler
 from purser.admin.auth import AdminToken, ReadToken
+from purser.agent_ui import settings as agent_ui_settings
+from purser.agent_ui.notify import notify as notify_agent_ui
 from purser.api.middleware import PEER_TRUSTED
 from purser.appsettings import SyncSchedule
 from purser.config import Settings, get_settings
@@ -39,7 +41,7 @@ clock_router = APIRouter(tags=["meta"])
 # AI key is "send no key", even when PURSER_AI_API_KEY sets one (#640: the
 # card's Clear key, for a keyless local server).
 NULLABLE_KEYS = frozenset(
-    {"ai_model", "ai_api_key", "grafana_url", "oidc_issuer", "oidc_client_id"}
+    {"ai_model", "ai_api_key", "grafana_url", "oidc_issuer", "oidc_client_id", "agent_ui_icon"}
 )
 AiProvider = Literal["none", "openai", "local", "anthropic"]
 AskBefore = Literal["never", "when_supported", "always"]
@@ -105,6 +107,10 @@ class ConfigValues(BaseModel):
     # Where MCP event webhooks may be delivered (#721, decision 150): exact
     # https origins; empty = webhook delivery off (events/poll still works).
     event_callback_origins: list[str] = []
+    agent_ui_enabled: bool
+    agent_ui_name: str
+    agent_ui_icon: agent_ui_settings.MaterialIcon | None
+    agent_ui_expire_days: int
 
 
 class EncryptionStatus(BaseModel):
@@ -152,12 +158,18 @@ class ConfigUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    agent_ui_enabled: bool | None = None
+    agent_ui_name: str | None = Field(None, max_length=40)
+    agent_ui_icon: agent_ui_settings.MaterialIcon | None = None
+    agent_ui_expire_days: int | None = Field(None, strict=True, ge=1, le=90)
+
     sync_schedule: SyncSchedule | None = None
     auto_match: AutoMatch | None = Field(
         None,
         description="When a bank row arrives for something Purser already recorded (the other "
-        "side of a transfer, a scheduled bill, a hand entry, a split entry): recommend = every "
-        "match waits for approval; when_certain = a certain match settles on its own, listed "
+        "side of a transfer, a scheduled bill, a manual transaction, a split entry): "
+        "recommend = every match waits for approval; when_certain = a certain match settles "
+        "on its own, listed "
         "with Undo. DELETE /config/auto_match returns to when_certain.",
     )
     transfer_window_days: (
@@ -185,12 +197,12 @@ class ConfigUpdate(BaseModel):
         | None
     ) = Field(
         None,
-        description="How many days a bank row's date may be from a one-off entry's (an "
-        "expected row no schedule made: a hand entry, an uncleared imported row) and still "
-        "settle it. Such an entry matches a bank row on its account of exactly its amount "
+        description="How many days apart a bank row and a manual transaction or uncleared "
+        "imported row can be and still match automatically. The bank row must have exactly "
+        "the same amount on the same account "
         "inside this window, whatever the payee: on its own when it is the only fit both "
-        "ways, otherwise a review. A hand entry entered after the fact is late once its date "
-        "is more than this many days plus 2 back. "
+        "ways, otherwise a review. A manual transaction recorded after the fact is late once "
+        "its date is more than this many days plus 2 back. "
         f"0 to {core_matching.ENTRY_MATCH_MAX_DAYS}; DELETE /config/entry_match_days returns "
         f"to {core_matching.ENTRY_MATCH_DEFAULT_DAYS}.",
     )
@@ -395,11 +407,14 @@ def _config_out(session: Session) -> ConfigOut:
             timezone=eff.timezone,
             ask_before=appsettings.ask_before(),
             event_callback_origins=list(eff.event_callback_origins),
+            **agent_ui_settings.presentation(session).model_dump(),
         ),
         overridden=sorted(
             k
             for k in persisted
-            if k not in appsettings.PRICE_KEY_BINDINGS.values() and k not in appsettings.PLAID_KEYS
+            if k not in appsettings.PRICE_KEY_BINDINGS.values()
+            and k not in appsettings.PLAID_KEYS
+            and k not in agent_ui_settings.SERVER_KEYS
         ),
         ai_api_key_set=bool(eff.ai_api_key),
         ai_disclosure=[
@@ -668,8 +683,18 @@ def update_config(body: ConfigUpdate, admin: AdminToken, session: DbSession) -> 
             value = str(value)  # money stays a decimal string in the JSON column
         changes[key] = value
     _bind_price_keys(changes)
+    presentation_changed = bool(changes.keys() & set(agent_ui_settings.PRESENTATION_KEYS))
+    if "agent_ui_icon" in changes:
+        icon_name = body.agent_ui_icon
+        changes[agent_ui_settings.ICON_SVG] = (
+            agent_ui_settings.download_icon(icon_name) if icon_name is not None else None
+        )
     if changes:
+        if presentation_changed:
+            agent_ui_settings.lock_presentation(session)
         appsettings.set_values(session, changes, actor_token_id=admin.id)
+        if presentation_changed:
+            notify_agent_ui(session, "summary", {"settings": True})
         session.commit()
         appsettings.invalidate()
         # The daily sync time reads in the household zone (decision 111), so a
@@ -687,6 +712,7 @@ def reset_config(key: str, admin: AdminToken, session: DbSession) -> ConfigOut:
         key not in appsettings.ALL_KEYS
         or key in appsettings.PRICE_KEY_BINDINGS.values()
         or key in appsettings.PLAID_KEYS
+        or key in agent_ui_settings.SERVER_KEYS
     ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"unknown config key: {key}")
     if key in ("ai_provider", "ai_base_url"):
@@ -695,7 +721,14 @@ def reset_config(key: str, admin: AdminToken, session: DbSession) -> ConfigOut:
             env.ai_provider if key == "ai_provider" else eff.ai_provider,
             env.ai_base_url if key == "ai_base_url" else eff.ai_base_url,
         )
+    presentation_changed = key in agent_ui_settings.PRESENTATION_KEYS
+    if presentation_changed:
+        agent_ui_settings.lock_presentation(session)
     appsettings.reset_value(session, key, actor_token_id=admin.id)
+    if key == "agent_ui_icon":
+        appsettings.reset_value(session, agent_ui_settings.ICON_SVG, actor_token_id=admin.id)
+    if presentation_changed:
+        notify_agent_ui(session, "summary", {"settings": True})
     if key in appsettings.PRICE_KEY_BINDINGS:
         appsettings.reset_value(
             session, appsettings.PRICE_KEY_BINDINGS[key], actor_token_id=admin.id

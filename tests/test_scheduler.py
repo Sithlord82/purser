@@ -10,6 +10,7 @@ import pytest
 import purser.scheduler as scheduler_module
 
 EXPECTED_JOB_IDS = {
+    "transactions.book_due",
     "feed.sync_daily",
     "prices.fetch_daily",
     "matching.run_daily",
@@ -21,6 +22,7 @@ EXPECTED_JOB_IDS = {
     "networth.materialize_daily",
     "webhooks.delivery",
     "plaid.link_poll",
+    "agent_requests.sweep",
     "sessions.cleanup",
     "audit.prune_daily",
     "webhooks.prune_daily",

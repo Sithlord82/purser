@@ -58,6 +58,8 @@ from tests.test_privacy import (  # noqa: F401 (fixture re-export)
 from tests.test_suggestions import _month_day
 
 ALL = "payee,description,amount"
+LOAN_RATE_NOTE = "CANARY-LOAN-RATE-NOTE"
+LOAN_RATE_PAYMENT = "269.3791"
 # Admin, sign-in and instance routes: not ledger data an integration reads.
 EXEMPT_PREFIXES = ("/auth", "/users", "/tokens", "/audit", "/config", "/clock")
 EXEMPT_PATHS = {"/llms.txt", "/source", "/healthz", "/mcp"}
@@ -667,6 +669,17 @@ def _urls(
     """A callable URL for each declared read route that can withhold."""
     accounts = {a["path"]: a["id"] for a in admin_client.get("/accounts").json()}
     checking = accounts["assets.checking"]
+    loan = accounts["liabilities.example_loan"]
+    rate = admin_client.post(
+        f"/accounts/{loan}/loan-terms/rates",
+        json={
+            "effective_on": (today() + timedelta(days=8)).isoformat(),
+            "annual_rate": "5.75",
+            "payment": LOAN_RATE_PAYMENT,
+            "note": LOAN_RATE_NOTE,
+        },
+    )
+    assert rate.is_success, rate.text
     position = holdings["position"]
     tx = seeded["tx_ids"][0]
     schedule = seeded["schedules"][0]
@@ -681,7 +694,15 @@ def _urls(
         },
     )
     assert pair_rule.status_code == 201, pair_rule.text
+    from tests.test_agent_requests import create_request
+
+    request_id = create_request(admin_client)["id"]
     return {
+        "/agent-requests": "/agent-requests",
+        "/agent-requests/{id}": f"/agent-requests/{request_id}",
+        "/agent-requests/{id}/changes": f"/agent-requests/{request_id}/changes",
+        "/accounts": "/accounts",
+        "/accounts/{account_id}": f"/accounts/{accounts['liabilities.card']}",
         "/transactions": "/transactions",
         "/transactions/review-batch": "/transactions/review-batch",
         "/transactions/{tx_id}": f"/transactions/{tx}",
@@ -692,6 +713,8 @@ def _urls(
         # private note, and the payee's name may appear in rendered text.
         "/transactions/{transaction_id}/history": f"/transactions/{voided['zero']}/history",
         "/accounts/{account_id}/balance/series": f"/accounts/{checking}/balance/series",
+        "/accounts/{account_id}/loan-terms": f"/accounts/{loan}/loan-terms",
+        "/accounts/{account_id}/payoff": f"/accounts/{loan}/payoff?extra=15.00",
         # The card's statement cycle (#698): its statements' balances owed.
         "/accounts/{account_id}/statement-cycle": (
             f"/accounts/{accounts['liabilities.card']}/statement-cycle"
@@ -822,7 +845,7 @@ class TestCanary:
                 + VOID_TEXTS
                 + BACKING_PAYEES
                 + BACKING_TEXTS
-                + (SIGN_BANK_TEXT, PARTNER_TEXT, PARTNER_PAYEE)
+                + (SIGN_BANK_TEXT, PARTNER_TEXT, PARTNER_PAYEE, LOAN_RATE_NOTE)
                 + (*PLAID_TEXTS, *PLAID_IDS)
             ),
             "extra_amounts": (
@@ -837,6 +860,7 @@ class TestCanary:
                     VOID_AMOUNT,
                     BUDGET_OVER_ROW,
                     PARTNER_AMOUNT,
+                    LOAN_RATE_PAYMENT,
                 )
                 + tuple(PLAID_AMOUNTS)
             ),

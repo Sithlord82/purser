@@ -28,6 +28,26 @@ describe("AccountHeader (#824)", () => {
     expect(screen.queryByText("assets.checking")).not.toBeInTheDocument();
   });
 
+  it("offers an optional credit limit in place of a minimum on cards", async () => {
+    mockApi({ "PATCH /accounts/{account_id}": ok({}) });
+    const { user } = renderWithProviders(<AccountHeader account={accountOut({ type: "credit_card" })} />);
+    expect(screen.queryByText(/minimum balance/i)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Account options" }));
+    expect(screen.queryByRole("menuitem", { name: /minimum/i })).toBeNull();
+    await user.click(screen.getByRole("menuitem", { name: "Set credit limit…" }));
+    const input = screen.getByRole("textbox", { name: "Credit limit" });
+    const save = screen.getByRole("button", { name: "Save" });
+    await user.type(input, "-100");
+    expect(save).toBeDisabled();
+    await user.clear(input);
+    await user.type(input, "10000");
+    await user.click(save);
+    expect(apiMock.PATCH).toHaveBeenCalledWith("/accounts/{account_id}", {
+      params: { path: { account_id: "a-1" } },
+      body: { credit_limit: "10000" },
+    });
+  });
+
   it("names the provider its transactions come from, and when it last synced (#1186)", () => {
     mockApi({
       "GET /connections": ok([
@@ -311,7 +331,7 @@ describe("AccountHeader: Sync now (#1203)", () => {
     const button = await screen.findByRole("button", { name: "Sync now" });
     expect(screen.getByText(/Transactions: SimpleFIN, synced 2 hours ago/)).toBeInTheDocument();
     expect(button).not.toHaveAttribute("title");
-    expect((await hoverTip(button)).textContent).toBe("Syncs every account on this SimpleFIN connection");
+    expect((await hoverTip(button)).textContent).toBe("Syncs every account on this connection");
   });
 
   it("says a Plaid sync covers every account at the bank login", async () => {
@@ -380,7 +400,7 @@ describe("AccountHeader: Sync now (#1203)", () => {
     const { user } = renderWithProviders(<AccountHeader account={fed()} />);
     await user.click(await screen.findByRole("button", { name: "Sync now" }));
     const line = await screen.findByRole("status");
-    expect(line).toHaveTextContent("No new transactions · SimpleFIN reported with the latest sync: see Connections");
+    expect(line).toHaveTextContent("No new transactions · To review sync issues, see Connections");
     expect(screen.getByRole("link", { name: "see Connections" })).toHaveAttribute("href", "/settings/connections");
   });
 

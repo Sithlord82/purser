@@ -120,7 +120,13 @@ class Feed:
         return self.harness.sync(self.connection_id)
 
     def pending_id(self) -> str:
-        (row,) = self.client.get("/transactions", params={"status": "pending"}).json()["items"]
+        (row,) = [
+            row
+            for row in self.client.get("/transactions", params={"status": "pending"}).json()[
+                "items"
+            ]
+            if row["origin"] == "import"
+        ]
         return str(row["id"])
 
     def categorize(self, tx_id: str, category: str) -> None:
@@ -161,9 +167,9 @@ class Feed:
 
 def _successor_of(feed: Feed, pending_id: str) -> str:
     detail = feed.client.get(f"/transactions/{pending_id}").json()
-    assert detail["status"] == "void"
-    assert detail["superseded_by"] is not None
-    return str(detail["superseded_by"])
+    assert detail["status"] == "posted"
+    assert detail["id"] == pending_id
+    return str(detail["id"])
 
 
 class TestTheChoiceCarries:
@@ -564,7 +570,7 @@ class TestPendingTransfers:
     def test_conflict_on_linked_transfer_leaves_bank_rows_for_review(
         self, feed: Feed, close_savings: bool
     ) -> None:
-        from purser import db, digest
+        from purser import db, digest, transaction_identity
 
         self._both(feed, [], [])
         feed.harness.map_new(feed.connection_id, "Savings", "assets.savings")
@@ -601,7 +607,9 @@ class TestPendingTransfers:
             Decimal("-12.00"),
         ]
         with db.get_sessionmaker()() as session:
-            review = digest.whats_new(session, materiality=Decimal("1000"))["pendings_vanished"]
+            review = transaction_identity.projected(
+                session, digest.whats_new(session, materiality=Decimal("1000"))
+            )["pendings_vanished"]
         assert review["count"] == 1
         (line,) = review["notable"]
         assert (line["account"], line["review_transfer_to"], line["retained_transfer_id"]) == (
@@ -726,10 +734,12 @@ class TestPendingTransfers:
 
 
 class TestPendingSplits:
-    def test_a_bank_pending_is_not_split(self, feed: Feed) -> None:
-        feed.sync([_pending()])
+    def test_a_bank_pending_keeps_its_split_when_it_posts(self, feed: Feed, posted_as) -> None:
+        pending = _pending()
+        feed.sync([pending])
+        pending_id = feed.pending_id()
         resp = feed.client.put(
-            f"/transactions/{feed.pending_id()}/split",
+            f"/transactions/{pending_id}/split",
             json={
                 "lines": [
                     {"category": PETS, "amount": "-40.00"},
@@ -737,5 +747,57 @@ class TestPendingSplits:
                 ]
             },
         )
-        assert resp.status_code == 422, resp.text
-        assert "split it once it posts" in resp.text
+        assert resp.status_code == 200, resp.text
+        feed.sync([posted_as(pending)])
+        row = feed.only_row()
+        assert row["status"] == "posted" and row["split_lines"] == 2
+        detail = feed.client.get(f"/transactions/{pending_id}").json()
+        assert [(line["target"], Decimal(line["amount"])) for line in detail["split"]["lines"]] == [
+            (PETS, Decimal("-40.00")),
+            (DINING, Decimal("-40.00")),
+        ]
+
+    @pytest.mark.parametrize("linked", [False, True])
+    def test_changed_amount_only_carries_with_bank_link(
+        self, feed: Feed, monkeypatch: pytest.MonkeyPatch, linked: bool
+    ) -> None:
+        from purser.feed import envelope
+        from purser.feed.providers.simplefin import SimpleFin
+
+        pending = {**_pending(), "amount": "-52.00"}
+        if linked:
+            pending["identity"] = "example-provider-id"
+
+            def identities(
+                self: SimpleFin, account: dict[str, Any], *, mirror: bool = False
+            ) -> list[str]:
+                return [
+                    envelope.stated_identity(row["identity"]) for row in account["transactions"]
+                ]
+
+            monkeypatch.setattr(SimpleFin, "row_identities", identities)
+        feed.sync([pending])
+        pending_id = feed.pending_id()
+        split = feed.client.put(
+            f"/transactions/{pending_id}/split",
+            json={
+                "lines": [
+                    {"category": PETS, "amount": "-40.00"},
+                    {"category": DINING, "amount": "-12.00"},
+                ]
+            },
+        )
+        assert split.status_code == 200, split.text
+        posted = {**_same_identity(pending), "amount": "-61.00"}
+        feed.sync([posted])
+        row = feed.only_row()
+        assert Decimal(row["amount"]) == Decimal("-61.00")
+        if linked:
+            detail = feed.client.get(f"/transactions/{pending_id}").json()
+            assert [Decimal(line["amount"]) for line in detail["split"]["lines"]] == [
+                Decimal("-49.00"),
+                Decimal("-12.00"),
+            ]
+        else:
+            assert row["id"] != pending_id
+            assert not row["split_lines"]

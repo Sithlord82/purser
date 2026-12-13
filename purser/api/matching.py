@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
-from purser import hand_entries, matching
+from purser import hand_entries, matching, transaction_identity
 from purser.admin.auth import ReadToken, WriteToken
 from purser.api.disclosure import Emits, disclose
 from purser.core import matching as core_matching
@@ -84,6 +84,7 @@ class UnmatchedOut(BaseModel):
     account_name: str | None = None
     schedule_id: uuid.UUID | None = None
     schedule_status: str | None = None
+    pending: bool = False
     amount_estimated: bool | None = None
     date_estimated: bool | None = None
     date: date_type
@@ -94,8 +95,8 @@ class UnmatchedOut(BaseModel):
     late: bool = Field(
         default=False,
         description=(
-            "a late bill: past its date (aging_days > 0), except that a hand entry (an "
-            "expected row a person or an agent entered, with no schedule) dated on or "
+            "a late bill: past its date (aging_days > 0), except that a manual transaction (an "
+            "entry a person or an agent entered, with no schedule) dated on or "
             "before the day it was entered waits the household's entry match window "
             f"(entry_match_days, {core_matching.ENTRY_MATCH_DEFAULT_DAYS} by default) plus "
             f"{hand_entries.HAND_ENTRY_LAG_DAYS} days for its bank row first; always false "
@@ -106,7 +107,7 @@ class UnmatchedOut(BaseModel):
         default=False,
         description=(
             "an expected row a person or an agent entered, with no schedule: dated today or "
-            "earlier it is listed in the register's Unmatched view (status=unmatched), every "
+            "earlier it is listed in the register's Not cleared view (status=unmatched), every "
             "other expected row in Upcoming (status=upcoming)"
         ),
     )
@@ -380,9 +381,13 @@ def _handle(exc: LedgerError) -> HTTPException:
 
 @router.post("/run")
 def run_matching(token: WriteToken, session: DbSession) -> dict[str, int]:
-    """Score open expected transactions against imported reality."""
-    stats = matching.run_matching(session, actor_token_id=token.id)
+    """Match open expected transactions against bank rows, then book due entries."""
+    from purser import due_entries
+
+    deferred: set[uuid.UUID] = set()
+    stats = matching.run_matching(session, actor_token_id=token.id, deferred_entry_ids=deferred)
     session.commit()
+    due_entries.run_job(deferred=deferred)
     return stats
 
 
@@ -405,6 +410,15 @@ def list_proposed(token: ReadToken, session: DbSession) -> list[MatchOut]:
             select(Match).where(Match.state == "proposed").order_by(Match.created_at)
         ).scalars()
     )
+    occupied = matching.receipts_claimed_elsewhere(session, {row.posted_id for row in rows})
+    rows = [row for row in rows if row.posted_id not in occupied]
+    if any(row.restore_expected_status == "pending" for row in rows):
+        stale = {
+            match.id
+            for match, _, eligible in matching.pending_transfer_proposals(session)
+            if not eligible
+        }
+        rows = [row for row in rows if row.id not in stale]
     expected_by_id: dict[uuid.UUID, Transaction] = {}
     if rows:
         expected_by_id = {
@@ -512,13 +526,13 @@ def transfer_partners(
     token: ReadToken,
     session: DbSession,
     transaction_id: Annotated[
-        uuid.UUID, Query(description="the row to link: a bank row or one entered by hand")
+        uuid.UUID, Query(description="the row to link: a bank row or a manual transaction")
     ],
     account: Annotated[str, Query(description="the other account, id or path")],
 ) -> TransferPartnersOut:
     """The rows a person may link `transaction_id` with by hand as a transfer
     to `account`, whatever their dates: that account's live one-sided rows
-    of exactly the opposite amount (bank rows, and rows entered by hand,
+    of exactly the opposite amount (bank rows and manual transactions,
     decision 242), nearest date first, at most 5. A pure read; POST
     /matching/confirm-transfer links the one picked. The register asks this
     when "Transfer to" finds no row within the window."""
@@ -526,7 +540,7 @@ def transfer_partners(
     from purser import ledger as ledger_service
 
     try:
-        row = session.get(Transaction, transaction_id)
+        row = session.get(Transaction, transaction_identity.resolve(session, transaction_id))
         if row is None:
             raise NotFoundError(f"transaction {transaction_id} not found")
         target = ledger_service.resolve_account(session, account)
@@ -569,10 +583,11 @@ def reject_transfer_candidate(
     from purser import suggestions as suggestions_service
 
     try:
+        inputs = transaction_identity.resolve_many(session, [body.outgoing_id, body.incoming_id])
         row, changed = suggestions_service.reject_transfer_pair(
             session,
-            outgoing_id=body.outgoing_id,
-            incoming_id=body.incoming_id,
+            outgoing_id=inputs.get(body.outgoing_id, body.outgoing_id),
+            incoming_id=inputs.get(body.incoming_id, body.incoming_id),
             token=token,
             note=body.note,
         )
@@ -612,7 +627,10 @@ def manual_match(body: ManualMatchRequest, token: WriteToken, session: DbSession
     proposed for a different expected is refused, naming it (decision 76)."""
     try:
         match = matching.manual_match(
-            session, expected_id=body.expected_id, posted_id=body.posted_id, token=token
+            session,
+            expected_id=transaction_identity.resolve(session, body.expected_id),
+            posted_id=transaction_identity.resolve(session, body.posted_id),
+            token=token,
         )
     except LedgerError as exc:
         raise _handle(exc) from exc
@@ -712,8 +730,8 @@ def confirm_transfer(
     try:
         merged, outcome = matching.confirm_transfer_linked(
             session,
-            outgoing_id=body.outgoing_id,
-            incoming_id=body.incoming_id,
+            outgoing_id=transaction_identity.resolve(session, body.outgoing_id),
+            incoming_id=transaction_identity.resolve(session, body.incoming_id),
             token=token,
             remainder_category_ref=body.remainder_category,
             create_rule=bool(body.create_rule),
@@ -736,6 +754,11 @@ def link_preview(body: LinkPreviewRequest, _: ReadToken, session: DbSession) -> 
     and why, and `earlier`, N for "Also link the N earlier ones"."""
     from purser import link_rules
 
+    resolved = transaction_identity.resolve_many(session, body.transaction_ids)
     return LinkPreviewOut.model_validate(
-        link_rules.preview(session, list(body.transaction_ids), counts=body.counts)
+        link_rules.preview(
+            session,
+            [resolved.get(row, row) for row in body.transaction_ids],
+            counts=body.counts,
+        )
     )

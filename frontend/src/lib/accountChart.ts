@@ -1,12 +1,13 @@
 /* The account page's Balance card (#1144): the balance history and the
  * forecast in one series, the two ranges and their per-type defaults, and the
- * words of the summary row.
+ * wording of the summary tiles.
  *
- * Money stays decimal strings: the lowest day ahead is picked by exact string
- * comparison, a liability's values are negated as strings, and nothing is
- * summed here. */
+ * Money stays decimal strings: extremes are compared as decimal strings and
+ * a liability's values are negated as strings. */
 
+import { queryOptions } from "@tanstack/react-query";
 import type { components } from "../api/schema";
+import { api, errorDetail } from "./api";
 import { compareMoney, negateMoney } from "./money";
 import { shownValue, type ChartPoint } from "./balanceChart";
 
@@ -15,9 +16,8 @@ type ForecastOut = components["schemas"]["ForecastOut"];
 type ForecastDayOut = ForecastOut["days"][number];
 
 /** The account types a floor applies to (mirrors the server's FLOOR_TYPES,
- * #466): cash-flow accounts whose forecast projects their postings. They also
- * open the Balance card at 3 months back and 30 days ahead (#1144). */
-export const FLOOR_TYPES: ReadonlySet<string> = new Set(["checking", "savings", "cash", "credit_card"]);
+ * #466, #1260). */
+export const FLOOR_TYPES: ReadonlySet<string> = new Set(["checking", "savings", "cash"]);
 
 /** The history windows a chart offers (#1208), shortest first: the server
  * lists which of them a history covers (`ranges`), and only those show. */
@@ -67,24 +67,16 @@ export const FORECAST_OPTIONS: { value: ForecastRange; label: string }[] = [
   { value: "365", label: "1Y" },
 ];
 
-/** The forecast window in words: the lead of the summary row's second half
- * (#1153). */
-export const FORECAST_PHRASES: Record<Exclude<ForecastRange, "off">, string> = {
-  "30": "Next 30 days",
-  "90": "Next 90 days",
-  "365": "Next year",
-};
-
 export type ChartRanges = { history: HistoryRange; forecast: ForecastRange };
 
-/** Where an account type's card opens: a cash-flow account (the floor types)
+/** Where an account type's card opens: cash-flow accounts and credit cards
  * at 3 months back and 30 days ahead, any other at a year with the forecast
  * off; a closed account never forecasts. */
 export function chartDefaults(account: { type: string; closed_at?: string | null }): ChartRanges {
-  const cash = FLOOR_TYPES.has(account.type);
+  const cashFlow = FLOOR_TYPES.has(account.type) || account.type === "credit_card";
   return {
-    history: cash ? "3m" : "1y",
-    forecast: cash && !account.closed_at ? "30" : "off",
+    history: cashFlow ? "3m" : "1y",
+    forecast: cashFlow && !account.closed_at ? "30" : "off",
   };
 }
 
@@ -175,11 +167,33 @@ export function joinSeries(
   return { points, joinIndex };
 }
 
-/** The lowest forecast day (the first of equals), by the ledger's sign: for a
- * liability that is the day the most is owed. */
-export function lowestAhead(forecast: ForecastOut): ForecastDayOut | null {
-  if (forecast.days.length === 0) return null;
-  return forecast.days.reduce((best, d) => (compareMoney(d.balance, best.balance) < 0 ? d : best));
+/** The full history's low may fall between samples. Include it in the draw
+ * so the marker and tile use the same real point. A joined forecast supplies
+ * its own point at Today and only the earlier history belongs here. */
+export function includeHistoryLow(
+  points: BalancePoint[],
+  history: BalanceHistoryOut,
+  joinIndex: number,
+  owed: boolean,
+): number {
+  const joined = joinIndex >= 0;
+  const joinDate = joined ? points[joinIndex].date : null;
+  const low = joinDate != null && history.low && history.low.date >= joinDate
+    ? history.low_before_end
+    : history.low;
+  if (!low || (joinDate != null && low.date >= joinDate)) return joinIndex;
+  const index = points.findIndex((point) => point.date >= low.date);
+  if (index < 0 || points[index].date === low.date) return joinIndex;
+  points.splice(index, 0, { date: low.date, balance: shownValue(low.balance, owed), ahead: false });
+  return joined ? joinIndex + 1 : joinIndex;
+}
+
+/** The lowest balance on the drawn line, or the most owed on a liability. */
+export function lowIndex(points: BalancePoint[], owed: boolean): number {
+  return points.reduce((best, point, index) => {
+    const order = compareMoney(point.balance, points[best].balance);
+    return (owed ? order > 0 : order < 0) ? index : best;
+  }, 0);
 }
 
 /** How many scheduled transactions land on a forecast day. */
@@ -190,4 +204,31 @@ export const eventCount = (day: ForecastDayOut | undefined) => day?.events.lengt
  * so the chart never shows yesterday's line beside a changed register. */
 export function invalidateBalanceChart(qc: { invalidateQueries: (filters: { queryKey: string[] }) => unknown }) {
   for (const key of ["balance-history", "forecast"]) void qc.invalidateQueries({ queryKey: [key] });
+}
+
+
+class ForecastUpdating extends Error {}
+
+/** Retry only while the server is settling bank activity. React Query keeps
+ * the last successful projection visible while the background read retries. */
+export function forecastQuery(account: string, days: number | null) {
+  return queryOptions({
+    queryKey: ["forecast", account, days],
+    enabled: days != null,
+    queryFn: async () => {
+      const { data, error, response } = await api.GET("/forecast", {
+        params: { query: { account, days: days! } },
+      });
+      if (
+        response.status === 503 &&
+        (error as { detail?: { code?: string } })?.detail?.code === "forecast_updating"
+      ) {
+        throw new ForecastUpdating(errorDetail(error));
+      }
+      if (error) throw new Error(errorDetail(error));
+      return data as ForecastOut;
+    },
+    retry: (_failures, error) => error instanceof ForecastUpdating,
+    retryDelay: 2_000,
+  });
 }

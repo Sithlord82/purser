@@ -27,6 +27,7 @@ from sqlalchemy import JSON, select
 from sqlalchemy.orm import Session
 
 from purser import audit, crypto
+from purser.agent_ui import settings as agent_ui_settings
 from purser.config import Settings, get_settings
 from purser.core import matching as core_matching
 from purser.models import AppSetting
@@ -141,6 +142,7 @@ ALL_KEYS = (
     PRICE_FALLBACK_API_KEY,
     *PRICE_KEY_BINDINGS.values(),
     *PLAID_KEYS,
+    *agent_ui_settings.ALL_KEYS,
     *OVERLAY_KEYS,
 )
 SECRET_KEYS = frozenset(

@@ -10,6 +10,11 @@ CONVENTIONS = """\
 - Amounts are decimal strings; negative = money out of the account.
 - Transaction lifecycle: expected -> pending -> posted -> void. Posted rows
   are immutable; corrections become linked reversal+replacement pairs.
+- Manual transactions and scheduled bills and income on one account count
+  as pending from their date. When a bank row matches, it takes over from
+  the pending transaction. An exact amount match applies a manual transaction's
+  split to the bank row, and a match at a different amount keeps the bank row's
+  category.
 - A bank row that should not count at all (the bank delivered one charge
   twice, or lists a row only for information) is voided:
   void_transaction(transaction_id, reason="duplicate", duplicate_of=<the row
@@ -44,10 +49,11 @@ CONVENTIONS = """\
   show the user details, call present(transaction_ids) and reply with its
   link instead of repeating them. Aggregates (totals, balances, net worth)
   are always exact. The REST API takes the same withhold query parameter.
-- Schedules are the durable rules behind the forecast; their instances are
-  expected rows you can override (amount/date pins them; reset_instance
-  hands one back to the rule), relabel (description/payee does not pin),
-  skip, or mark paid (match). Renaming a schedule relabels its instances.
+- Schedules are the durable rules behind the forecast. Their planned rows
+  can be entered (enter_instance), overridden, reset, skipped or marked
+  paid. By default they enter the pending ledger on their due dates. Use
+  update_transaction or void_transaction after entry. Renaming a schedule
+  relabels its planned rows.
   A card-payment schedule estimates from the card's current balance; a
   card statement (email or notice) goes to
   record_statement_balance(statement_balance, account, due_date), which
@@ -72,8 +78,8 @@ CONVENTIONS = """\
   amount is one the schedule's amount_match does not cover
   (update_schedule: exact, within an amount or percent, any; set it only when
   the user asks): a fixed bill at a new price (review_reason price_changed)
-  or an estimate outside within. A transaction entered by hand (no
-  schedule) matches only a bank row of exactly its amount on its account,
+  or an estimate outside within. A manual transaction automatically matches
+  only a bank row of exactly its amount on its account,
   dated within the household's entry match window, whatever the payee; when
   two rows or two entries fit, it waits as an ambiguous card. Unmatch
   preserves evidence; reset returns to the rule while retaining the original
@@ -126,9 +132,9 @@ CONVENTIONS = """\
   them. Mapping a new account therefore posts a "Starting balance" row
   against equity.opening_balances, and Purser lowers it by itself when older
   history is imported.
-  set_starting_balance(account) gives one to a bank-fed account that lacks
-  it (account_balance shows a large bank_snapshot.comparison.difference);
-  never work the figure out yourself or use reconcile_account for it.
+  Use set_starting_balance(account) to set or verify it and read the
+  operation's status. The account_balance comparison is for today and may
+  differ from setup. Use the starting-balance operation for that figure.
 - A transaction needs review only for a reason: a bank-sync row with no
   category (categorize it; propose_rule when the payee recurs), or a
   reconciliation adjustment (recategorize or split it to what it was, or
@@ -141,7 +147,8 @@ CONVENTIONS = """\
   first, each row once per model. recategorize_with_ai(transaction_ids)
   asks that model about rows the person chooses, categorized or not; each
   row sent counts toward the same daily limit, and dry_run=true shows its
-  answers, changes nothing and still counts. Use it when the person wants
+  answers, changes nothing and still counts. A transfer answer leaves the
+  row as it is for Purser's transfer matching. Use it when the person wants
   the model's answer. When you know the category, update_transaction sets
   it directly, and categorize_transactions sets it on up to 500 rows in
   one call.
@@ -158,9 +165,11 @@ CONVENTIONS = """\
   name changes; the path never does, so tools, rules and outside
   integrations that refer to the account keep working. The name is also a
   transfer signal in bank text. Categories are renamed in the app.
-  update_account(min_balance="500.00") sets the floor of a cash account or
-  card: the nightly forecast scan emits forecast.shortfall when the next 30
-  days project below it; min_balance="" clears it.
+  update_account(min_balance="500.00") sets a checking, savings or cash
+  minimum. update_account(credit_limit="10000.00") sets a card's positive
+  limit in its currency. Purser emits forecast.shortfall when the next
+  30 days project below the minimum or over the limit. An empty string
+  clears the threshold.
 - Transfers are ONE transaction with two real-account postings. A split loan
   payment (confirm_transfer with remainder_category) keeps both bank legs
   exact and adds one interest/fee category posting for the difference. A

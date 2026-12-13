@@ -28,7 +28,7 @@ skips the corrections an edit writes unless asked for them.
 | Ask your agent to watch for | Event |
 | --- | --- |
 | A bill that is late | `bill.late` |
-| An account forecast to drop below its floor | `forecast.shortfall` |
+| An account forecast to drop below its minimum or a card to exceed its credit limit | `forecast.shortfall` |
 | A budget line going over, or projected to | `budget.threshold` |
 | A bank login that needs you to sign in again | `feed.auth_required` |
 | A bank that stopped updating an account | `feed.stale` |

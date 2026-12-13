@@ -8,6 +8,7 @@ honouring the change. The MCP side lives in tests/test_mcp.py.
 """
 
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -16,8 +17,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
+from purser import db, events
 from purser import schedules as schedules_service
-from purser.models import AuditLog, Event
+from purser.models import Account, AuditLog, Connection, Event
 from tests.conftest import today
 
 
@@ -79,14 +81,74 @@ class TestSetAndClear:
         assert resp.json()["min_balance"] is None  # type: ignore[attr-defined]
         assert client.get(f"/accounts/{checking}").json()["min_balance"] is None
 
-    def test_a_card_takes_a_negative_floor(
+    def test_a_card_refuses_a_minimum_at_create_and_update(
         self, seeded: dict[str, str], client: TestClient
     ) -> None:
-        """Ledger sign: a card is negative when owed, so "warn me past 4,500
-        owed" is -4500."""
-        resp = _patch(client, seeded["card"], {"min_balance": "-4500.00"})
-        assert resp.status_code == 200, resp.text  # type: ignore[attr-defined]
-        assert Decimal(resp.json()["min_balance"]) == Decimal("-4500.00")  # type: ignore[attr-defined]
+        assert (
+            client.patch(
+                f"/accounts/{seeded['card']}", json={"min_balance": "-4500.00"}
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                "/accounts",
+                json={
+                    "name": "Other Card",
+                    "type": "credit_card",
+                    "path": "liabilities.other_card",
+                    "min_balance": "-500.00",
+                },
+            ).status_code
+            == 422
+        )
+
+    def test_card_limit_sets_clears_and_is_audited(
+        self, seeded: dict[str, str], client: TestClient, db_session: Session
+    ) -> None:
+        card = seeded["card"]
+        url = f"/accounts/{card}"
+        assert client.get(url).json()["credit_limit"] is None
+        assert client.patch(url, json={"credit_limit": "10000"}).status_code == 200
+        assert client.patch(url, json={"name": "Example Card"}).status_code == 200
+        assert Decimal(client.get(url).json()["credit_limit"]) == Decimal("10000")
+        assert "credit_limit" not in client.get(url, params={"withhold": "amount"}).json()
+        assert client.patch(url, json={"credit_limit": None}).status_code == 200
+        first, _, last = _floor_audits(db_session, card)
+        assert first["before"]["credit_limit"] is None
+        assert first["after"]["credit_limit"] == "10000.0000"
+        assert last["before"]["credit_limit"] == "10000.0000"
+        assert last["after"]["credit_limit"] is None
+
+    def test_reopen_can_withhold_the_card_limit(
+        self, seeded: dict[str, str], client: TestClient
+    ) -> None:
+        url = f"/accounts/{seeded['card']}"
+        assert client.patch(url, json={"credit_limit": "10000"}).status_code == 200
+        assert client.post(f"{url}/close", json={}).status_code == 200
+        reopened = client.post(f"{url}/reopen", params={"withhold": "amount"})
+        assert reopened.status_code == 200, reopened.text
+        assert "credit_limit" not in reopened.json()
+        assert reopened.json()["withheld"] == ["amount"]
+
+    @pytest.mark.parametrize("limit", ["0", "-1", "1.23456", "1e16", "NaN", "Infinity"])
+    def test_credit_limit_must_be_a_positive_ledger_amount(
+        self, seeded: dict[str, str], client: TestClient, limit: str
+    ) -> None:
+        assert (
+            client.patch(f"/accounts/{seeded['card']}", json={"credit_limit": limit}).status_code
+            == 422
+        )
+
+    def test_credit_limit_applies_to_cards_only(
+        self, seeded: dict[str, str], client: TestClient
+    ) -> None:
+        assert (
+            client.patch(
+                f"/accounts/{seeded['checking']}", json={"credit_limit": "10000"}
+            ).status_code
+            == 422
+        )
 
     def test_every_change_is_audited_and_reversed_by_restoring_before(
         self, seeded: dict[str, str], client: TestClient, db_session: Session
@@ -132,12 +194,12 @@ class TestValidation:
         assert client.get(f"/accounts/{seeded['checking']}").json()["min_balance"] is None
         assert _floor_audits(db_session, seeded["checking"]) == []
 
-    def test_a_floor_applies_only_to_cash_accounts_and_cards(
+    def test_a_floor_applies_only_to_cash_accounts(
         self, seeded: dict[str, str], client: TestClient, db_session: Session
     ) -> None:
         resp = _patch(client, seeded["loan"], {"min_balance": "0"})
         assert resp.status_code == 422  # type: ignore[attr-defined]
-        assert "checking, credit_card, savings" in resp.json()["detail"]  # type: ignore[attr-defined]
+        assert "cash, checking, savings" in resp.json()["detail"]  # type: ignore[attr-defined]
         # Clearing is always allowed, so a floor stored before this rule can go.
         assert _patch(client, seeded["loan"], {"min_balance": None}).status_code == 200  # type: ignore[attr-defined]
         # Creation follows the same rule.
@@ -242,3 +304,123 @@ class TestShortfallScan:
         self._expected(client, "-275.00", today() + timedelta(days=1))
         schedules_service.shortfall_scan_job()
         assert len(self._shortfalls(migrated_engine)) == 1
+
+    def test_limit_event_is_strict_and_separate_from_the_retired_floor(
+        self, seeded: dict[str, str], client: TestClient, migrated_engine: Engine
+    ) -> None:
+        card_id = uuid.UUID(seeded["card"])
+        card = "liabilities.card"
+        dated = today() + timedelta(days=2)
+        crossing = today() + timedelta(days=3)
+        with db.get_sessionmaker().begin() as session:
+            account = session.get(Account, card_id)
+            assert account is not None
+            connection = Connection(provider="simplefin", status="active")
+            session.add(connection)
+            session.flush()
+            account.connection_id = connection.id
+            account.external_id = "SYNTHETIC-CARD"
+            account.feed_start = today() - timedelta(days=10)
+            key = f"{card_id}:{crossing.isoformat()}"
+            events.emit(
+                session,
+                type_="forecast.shortfall",
+                entity_type="account",
+                entity_id=card_id,
+                dedup_key=key,
+                payload={
+                    "key": key,
+                    "account": card,
+                    "date": crossing.isoformat(),
+                    "low": "-10100.00",
+                    "min_balance": "-10000.00",
+                },
+            )
+
+        older = today() - timedelta(days=30)
+        recent = today() - timedelta(days=3)
+        qif = (
+            "!Account\nNExample Card\nTCCard\n^\n!Type:CCard\n"
+            f"D{older:%m/%d/%Y}\nT-7500.00\nPStudio Supply\nLGroceries\n^\n"
+            f"D{recent:%m/%d/%Y}\nT-938.40\nPJuniper Market\nLGroceries\n^\n"
+        )
+        imported = client.post(
+            "/import/qif", json={"content": qif, "account_map": {"Example Card": card}}
+        )
+        assert imported.status_code == 200, imported.text
+        assert imported.json()["imported"] == 2
+
+        for amount, day in (
+            ("-1561.60", dated),
+            ("-10.00", crossing),
+            ("-730.00", crossing + timedelta(days=3)),
+        ):
+            result = client.post(
+                "/transactions",
+                json={
+                    "account": card,
+                    "category": "expenses",
+                    "amount": amount,
+                    "date": day.isoformat(),
+                    "status": "expected",
+                },
+            )
+            assert result.status_code == 201, result.text
+
+        schedules_service.shortfall_scan_job()
+        assert len(self._shortfalls(migrated_engine)) == 1
+        card_url = f"/accounts/{card_id}"
+        assert client.patch(card_url, json={"credit_limit": "10000.00"}).status_code == 200
+        register = client.get(card_url).json()["bank_snapshot"]["register_balance"]
+        assert Decimal(register["purser_balance"]) == Decimal("-8438.40")
+        forecast = client.get("/forecast", params={"account": card}).json()
+        assert forecast["first_shortfall"] is None
+        assert forecast["min_balance"] is None
+
+        # Overlapping scans use the same first qualifying date and emit once.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            runs = [pool.submit(schedules_service.shortfall_scan_job) for _ in range(2)]
+            for run in runs:
+                run.result(timeout=15)
+        old, fired = self._shortfalls(migrated_engine)
+        assert "threshold_kind" not in old
+        assert fired["threshold_kind"] == "credit_limit"
+        assert fired["date"] == crossing.isoformat()
+        assert Decimal(fired["low"]) == Decimal("-10740")
+        assert Decimal(fired["min_balance"]) == Decimal("10000")
+
+        for withheld in (False, True):
+            response = client.get("/events", params={"withhold": "amount"} if withheld else {})
+            assert response.status_code == 200
+            (payload,) = [
+                item["payload"]
+                for item in response.json()
+                if item["payload"].get("threshold_kind") == "credit_limit"
+            ]
+            assert Decimal(payload["low"]) == Decimal("-10740")
+            assert ("min_balance" in payload) is not withheld
+
+    def test_manual_card_uses_a_dated_balance_for_remaining_credit(
+        self, seeded: dict[str, str], client: TestClient
+    ) -> None:
+        account = "liabilities.card"
+        url = f"/accounts/{seeded['card']}"
+        assert client.patch(url, json={"credit_limit": "10000"}).status_code == 200
+        for amount, day, status in (
+            ("-8438.40", today() - timedelta(days=1), "posted"),
+            ("-100.00", today() + timedelta(days=2), "posted"),
+        ):
+            created = client.post(
+                "/transactions",
+                json={
+                    "account": account,
+                    "category": "expenses",
+                    "amount": amount,
+                    "date": day.isoformat(),
+                    "status": status,
+                },
+            )
+            assert created.status_code == 201, created.text
+        response = client.get(url).json()
+        assert Decimal(response["balance"]) == Decimal("-8538.40")
+        assert Decimal(response["today_balance"]) == Decimal("-8438.40")

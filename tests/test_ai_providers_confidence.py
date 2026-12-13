@@ -15,8 +15,8 @@ import pytest
 from purser.ai_providers import Suggestion, _parse_reply
 
 GROCERIES = "expenses.groceries"
-SAVINGS = "[assets.savings]"
-OFFERED = [GROCERIES, "expenses.dining", SAVINGS]
+TRANSFER = "transfer"
+OFFERED = [GROCERIES, "expenses.dining"]
 
 # The confidence as it appears in the reply's JSON text. Python's ``json``
 # accepts NaN and Infinity, and ``float()`` reads "NaN" and "inf", so a model
@@ -48,7 +48,7 @@ def _reply(category: str, confidence: str) -> str:
     return f'{{"category": "{category}", "confidence": {confidence}}}'
 
 
-@pytest.mark.parametrize("category", [GROCERIES, SAVINGS], ids=["category", "account"])
+@pytest.mark.parametrize("category", [GROCERIES, TRANSFER], ids=["category", "transfer"])
 @pytest.mark.parametrize("confidence", list(NOT_A_CONFIDENCE.values()), ids=list(NOT_A_CONFIDENCE))
 def test_a_reply_without_a_usable_confidence_is_no_answer(category: str, confidence: str) -> None:
     assert _parse_reply(_reply(category, confidence), OFFERED, model="model-a") is None
@@ -69,8 +69,8 @@ def test_a_reply_without_a_usable_confidence_is_no_answer(category: str, confide
     ],
 )
 def test_a_number_from_0_to_1_is_taken_as_given(confidence: str, expected: float) -> None:
-    suggestion = _parse_reply(_reply(SAVINGS, confidence), OFFERED, model="model-a")
-    assert suggestion == Suggestion(category_path=SAVINGS, confidence=expected, model="model-a")
+    suggestion = _parse_reply(_reply(TRANSFER, confidence), OFFERED, model="model-a")
+    assert suggestion == Suggestion(category_path=TRANSFER, confidence=expected, model="model-a")
 
 
 def test_a_reply_without_the_field_keeps_the_default() -> None:

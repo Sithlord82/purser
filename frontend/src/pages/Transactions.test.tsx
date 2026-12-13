@@ -91,6 +91,7 @@ describe("Transactions across every account (#825)", () => {
     expect(screen.getByRole("heading", { name: "Transactions" })).toBeInTheDocument();
     expect(await screen.findByRole("link", { name: "Everyday Checking" })).toHaveAttribute("href", "/accounts/a-1");
     expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
+      "Cleared",
       "Date",
       "Payee",
       "Category",
@@ -118,7 +119,7 @@ describe("Transactions across every account (#825)", () => {
     await waitFor(() => expect(where()).toBe("/transactions?q=blue+cup"));
     await user.selectOptions(screen.getByLabelText("Account"), "a-2");
     await user.selectOptions(screen.getByLabelText("Category"), "expenses.dining");
-    await user.selectOptions(screen.getByLabelText("Transaction status"), "Unmatched");
+    await user.selectOptions(screen.getByLabelText("Transaction status"), "Not cleared");
     await user.type(screen.getByLabelText("Start date"), "2026-11-01");
     await user.type(screen.getByLabelText("End date"), "2026-11-30");
     await user.click(screen.getByRole("button", { name: /Needs review/ }));
@@ -163,7 +164,7 @@ describe("Transactions across every account (#825)", () => {
       "All activity",
       "Posted only",
       "Pending only",
-      "Unmatched",
+      "Not cleared",
       "Upcoming",
     ]);
     // `expected` opens Upcoming.
@@ -179,11 +180,11 @@ describe("Transactions across every account (#825)", () => {
     await waitFor(() => expect(where()).toBe("/transactions"));
   });
 
-  it("opens a link to the hand entries made before the views on Unmatched", async () => {
+  it("opens a link to the hand entries made before the views on Not cleared", async () => {
     lists();
     render("/transactions?status=hand_entered");
     await screen.findByRole("link", { name: "Everyday Checking" });
-    expect(screen.getByLabelText("Transaction status")).toHaveDisplayValue("Unmatched");
+    expect(screen.getByLabelText("Transaction status")).toHaveDisplayValue("Not cleared");
     expect(listQueries()[0]).toMatchObject({ status: ["unmatched"] });
   });
 
@@ -239,11 +240,11 @@ describe("Transactions across every account (#825)", () => {
     );
     render();
     const cells = within((await screen.findByText("Monthly saving")).closest("tr")!).getAllByRole("cell");
-    expect(cells[3]).toHaveTextContent(/^-\$200\.00$/);
+    expect(cells[4]).toHaveTextContent(/^-\$200\.00$/);
     await waitFor(() =>
-      expect(within(cells[2]).getByRole("combobox")).toHaveDisplayValue("Transfer to Reserve Savings"),
+      expect(within(cells[3]).getByRole("combobox")).toHaveDisplayValue("Transfer to Reserve Savings"),
     );
-    expect(within(cells[4]).getByRole("link", { name: "Everyday Checking" })).toBeInTheDocument();
+    expect(within(cells[5]).getByRole("link", { name: "Everyday Checking" })).toBeInTheDocument();
   });
 
   it("with an account chosen, shows rows as that account's register does", async () => {
@@ -263,14 +264,14 @@ describe("Transactions across every account (#825)", () => {
     );
     render("/transactions?account=a-2");
     const cells = within((await screen.findByText("Monthly saving")).closest("tr")!).getAllByRole("cell");
-    expect(cells[3]).toHaveTextContent("$200.00");
-    expect(cells[3]).not.toHaveTextContent("-");
+    expect(cells[4]).toHaveTextContent("$200.00");
+    expect(cells[4]).not.toHaveTextContent("-");
     await waitFor(() =>
-      expect(within(cells[2]).getByRole("combobox")).toHaveDisplayValue("Transfer from Everyday Checking"),
+      expect(within(cells[3]).getByRole("combobox")).toHaveDisplayValue("Transfer from Everyday Checking"),
     );
   });
 
-  it("adds a transaction to the account picked: expected on a fed account, posted otherwise", async () => {
+  it("adds a transaction to the account picked: booked from its date", async () => {
     lists();
     mockApi({ "POST /transactions": ok({}) });
     const { user } = render();
@@ -290,17 +291,17 @@ describe("Transactions across every account (#825)", () => {
     await fill();
     await waitFor(() =>
       expect(apiMock.POST).toHaveBeenCalledWith("/transactions", {
-        body: expect.objectContaining({ account: "assets.checking", amount: "-12.50", status: "expected" }),
+        body: expect.objectContaining({ account: "assets.checking", amount: "-12.50", status: "pending" }),
       }),
     );
-    expect(await screen.findByText(/tagged “Manual entry”/)).toBeInTheDocument();
+    expect(await screen.findByText(/counts from its date/)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Add transaction" }));
     await user.selectOptions(screen.getByLabelText("Add to account"), "a-3");
     await fill();
     await waitFor(() =>
       expect(apiMock.POST).toHaveBeenLastCalledWith("/transactions", {
-        body: expect.objectContaining({ account: "assets.cash", status: "posted" }),
+        body: expect.objectContaining({ account: "assets.cash", status: "pending" }),
       }),
     );
   });

@@ -2710,11 +2710,14 @@ def position_states(
     include_closed: bool = False,
     stale_days: int,
     today: date | None = None,
+    symbol: str | None = None,
 ) -> list[PositionState]:
     """Every position of ``account`` as it stands ``today``. The closes are
     the ones in effect today only (``projection.latest_books``, #404)."""
     today = today or clock.ledger_today()
     stmt = select(Position).where(Position.account_id == account.id)
+    if symbol is not None:
+        stmt = stmt.where(Position.symbol == symbol_of(symbol))
     if not include_closed:
         stmt = stmt.where(Position.closed_at.is_(None))
     positions = list(session.execute(stmt.order_by(Position.symbol, Position.opened_on)).scalars())

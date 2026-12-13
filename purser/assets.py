@@ -259,13 +259,13 @@ def reverse_value_change(
     tx = ledger.lock_transaction(session, transaction_id)
     if not ledger.is_value_change(tx.postings):
         raise ledger.LedgerError(
-            f"transaction {tx.id} is not a change in an asset's value (no leg on "
+            f"transaction {tx.stable_id} is not a change in an asset's value (no leg on "
             f"{ledger.REVALUATION_PATH})"
         )
     real = [p for p in tx.postings if not p.account.is_virtual]
     system = [p for p in tx.postings if p.account.is_virtual]
     if len(real) != 1 or len(system) != 1:
-        raise ledger.LedgerError(f"transaction {tx.id} is not a single value change")
+        raise ledger.LedgerError(f"transaction {tx.stable_id} is not a single value change")
     account = locks.lock_account(session, real[0].account_id)
     if account is None:  # pragma: no cover - FK
         raise ledger.NotFoundError(f"account {real[0].account_id} not found")
@@ -273,7 +273,7 @@ def reverse_value_change(
         raise ledger.LedgerError(f"{account.path} is closed (read-only); reopen it first")
     amount = core.quantize(Decimal(real[0].amount))
     if amount == 0:
-        raise ledger.LedgerError(f"transaction {tx.id} is already a reversed (zero) change")
+        raise ledger.LedgerError(f"transaction {tx.stable_id} is already a reversed (zero) change")
     currency = real[0].currency.strip()
     nothing = core.quantize(Decimal(0))
     replacement = ledger.reverse_and_replace_with_specs(
@@ -444,32 +444,51 @@ def secure_loan(
     return loan
 
 
-def secured_loans(session: Session, asset_ids: list[uuid.UUID]) -> dict[uuid.UUID, list[Account]]:
-    """The open loans each asset secures."""
+def secured_loans(
+    session: Session, asset_ids: list[uuid.UUID], *, include_closed: bool = False
+) -> dict[uuid.UUID, list[Account]]:
+    """The loans each asset secures, including closed ones for equity history."""
     if not asset_ids:
         return {}
+    stmt = select(Account).where(Account.secured_by_id.in_(asset_ids)).order_by(Account.path)
+    if not include_closed:
+        stmt = stmt.where(Account.closed_at.is_(None))
     out: dict[uuid.UUID, list[Account]] = {}
-    for loan in session.execute(
-        select(Account)
-        .where(Account.secured_by_id.in_(asset_ids), Account.closed_at.is_(None))
-        .order_by(Account.path)
-    ).scalars():
+    for loan in session.scalars(stmt):
         assert loan.secured_by_id is not None
         out.setdefault(loan.secured_by_id, []).append(loan)
     return out
 
 
+def equity_currencies_match(asset: Account, loans: list[Account]) -> bool:
+    currency = asset.currency.strip().upper()
+    return all(loan.currency.strip().upper() == currency for loan in loans)
+
+
+def equity_amount(
+    asset: Account, loans: list[Account], balances: dict[uuid.UUID, Decimal]
+) -> Decimal | None:
+    """Value plus the selected loans in ledger sign, in a common currency."""
+    if not equity_currencies_match(asset, loans):
+        return None
+    zero = Decimal(0)
+    return core.quantize(
+        balances.get(asset.id, zero) + sum((balances.get(loan.id, zero) for loan in loans), zero)
+    )
+
+
 def equities(
     session: Session, assets: list[Account], balances: dict[uuid.UUID, Decimal]
-) -> dict[uuid.UUID, tuple[Decimal, list[uuid.UUID]]]:
+) -> dict[uuid.UUID, tuple[Decimal | None, list[uuid.UUID]]]:
     """``{asset id: (equity, secured loan ids)}``: the asset's value plus the
     reported balances of the open loans it secures (ledger sign, so a loan
-    owed is negative). ``balances`` must hold every asset's and loan's
-    reported balance; a loan missing from it is read here."""
+    owed is negative). A mixed-currency group has no combined equity.
+    ``balances`` must hold every asset's reported balance. Read any missing
+    loan balances here."""
     from purser import networth
 
-    ids = [a.id for a in assets if not a.is_virtual and a.type in ASSET_TYPES]
-    loans = secured_loans(session, ids)
+    properties = [a for a in assets if not a.is_virtual and a.type in ASSET_TYPES]
+    loans = secured_loans(session, [asset.id for asset in properties])
     missing = [loan.id for group in loans.values() for loan in group if loan.id not in balances]
     if missing:
         balances = {
@@ -477,17 +496,11 @@ def equities(
             **{k: v.balance for k, v in networth.reported_balances(session, missing).items()},
         }
     return {
-        asset_id: (
-            core.quantize(
-                balances.get(asset_id, Decimal(0))
-                + sum(
-                    (balances.get(loan.id, Decimal(0)) for loan in loans.get(asset_id, [])),
-                    Decimal(0),
-                )
-            ),
-            [loan.id for loan in loans.get(asset_id, [])],
+        asset.id: (
+            equity_amount(asset, loans.get(asset.id, []), balances),
+            [loan.id for loan in loans.get(asset.id, [])],
         )
-        for asset_id in ids
+        for asset in properties
     }
 
 

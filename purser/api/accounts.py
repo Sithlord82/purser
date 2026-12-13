@@ -15,7 +15,7 @@ from purser.admin import security
 from purser.admin.auth import ReadToken, WriteToken
 from purser.api.disclosure import NOTHING, Emits, disclose
 from purser.api.spending import BalanceAdjustmentsOut
-from purser.db import DbSession
+from purser.db import DbSession, consistent_read
 from purser.decimals import PlainDecimal
 from purser.feed.snapshot import BankSnapshot, account_snapshot
 from purser.models import Account, ApiToken, Connection
@@ -80,6 +80,7 @@ class AccountOut(BaseModel):
         "brokerage account's holdings come from is holdings_source, separately.",
     )
     min_balance: PlainDecimal | None
+    credit_limit: PlainDecimal | None
     # The day a credit card's statement closes (#674, decision 136); null for
     # every other account and for a card without one.
     statement_close_day: int | None = None
@@ -173,6 +174,7 @@ class AccountOut(BaseModel):
             connection_id=None if redacted else a.connection_id,
             feed_provider=feed_provider,
             min_balance=a.min_balance,
+            credit_limit=a.credit_limit,
             statement_close_day=a.statement_close_day,
             hidden_at=a.hidden_at,
             closed_at=a.closed_at,
@@ -199,9 +201,8 @@ class AccountOut(BaseModel):
 _MIN_BALANCE_HELP = (
     "The account's floor, in ledger sign: the nightly forecast scan emits "
     "`forecast.shortfall` when the 30-day projection drops below it (e.g. `500.00` "
-    "to be warned before checking goes under $500; a credit card, negative when "
-    "owed, takes a negative floor such as `-4500.00`). Checking, savings, cash and "
-    "credit-card accounts only (422 otherwise); at most 4 decimal places."
+    "to be warned before checking goes under $500). Checking, savings and cash "
+    "accounts only (422 otherwise), with at most 4 decimal places."
 )
 
 
@@ -262,7 +263,7 @@ class AccountUpdate(BaseModel):
     ``feed_start``'s explicit-null-clears rule. ``holdings_source`` (§8,
     decision 88) and ``feed_balance_is_cash`` (§7.3, decision 103) are
     admin-only too; absent/None leaves them unchanged. ``min_balance`` (§3.4,
-    #466) is write scope, with the explicit-null-clears rule."""
+    #466) and ``credit_limit`` are write scope, with the explicit-null-clears rule."""
 
     name: str | None = Field(default=None, min_length=1)
     description: str | None = None
@@ -295,6 +296,14 @@ class AccountUpdate(BaseModel):
         max_digits=20,
         description=_MIN_BALANCE_HELP + " An explicit null clears the floor, and the "
         "account leaves the shortfall scan; absent leaves it unchanged. Write scope.",
+    )
+    credit_limit: PlainDecimal | None = Field(
+        default=None,
+        gt=0,
+        decimal_places=4,
+        max_digits=20,
+        description="Optional positive credit limit in the account currency. Credit cards "
+        "only (422 otherwise). An explicit null clears it. Write scope.",
     )
     statement_close_day: int | None = Field(
         default=None,
@@ -516,7 +525,7 @@ def _account_out(session: Session, account: Account, token: ApiToken) -> Account
     )
 
 
-@router.get("", dependencies=[disclose(NOTHING)])
+@router.get("", dependencies=[disclose(Emits(amount=("[].credit_limit",)))])
 def list_accounts(
     token: ReadToken,
     session: DbSession,
@@ -566,17 +575,30 @@ class AccountDetailOut(AccountOut):
     # Detail reads include bank truth under the same scope as transactions.
     # Lists stay compact and do not decrypt a feed once per account.
     bank_snapshot: BankSnapshot
+    today_balance: PlainDecimal | None = None
 
 
-@router.get("/{account_id}", dependencies=[disclose(NOTHING)])
+@router.get("/{account_id}", dependencies=[disclose(Emits(amount=("credit_limit",)))])
 def get_account(account_id: uuid.UUID, token: ReadToken, session: DbSession) -> AccountDetailOut:
+    today = clock.ledger_today()
+    consistent_read(session)
     try:
         account = ledger.get_account(session, account_id)
     except ledger.LedgerError as exc:
         raise _handle(exc) from exc
+    snapshot = account_snapshot(session, account, today=today)
+    # The manual-card band uses the same cutoff as the synced register.
+    today_balance = (
+        networth.account_balance_at(session, account, today)[0]
+        if account.credit_limit is not None
+        and snapshot.comparison is None
+        and snapshot.register_balance is None
+        else None
+    )
     return AccountDetailOut(
         **_account_out(session, account, token).model_dump(),
-        bank_snapshot=account_snapshot(session, account),
+        bank_snapshot=snapshot,
+        today_balance=today_balance,
     )
 
 
@@ -650,14 +672,16 @@ def balance_as_of(
     running balances (decision 37), never recomputed. 0 before first
     activity; closed accounts answer for their whole history. ``bank_snapshot``
     is the latest archived bank report, not a historical snapshot at ``as_of``;
-    its comparison uses live postings over all recorded dates."""
+    its comparison uses live postings dated today or earlier."""
+    today = clock.ledger_today()
+    consistent_read(session)
     try:
         account = ledger.get_account(session, account_id)
     except ledger.LedgerError as exc:
         raise _handle(exc) from exc
     if account.is_virtual:
         raise HTTPException(422, f"{account.path} is a category; balances apply to real accounts")
-    effective = as_of or clock.ledger_today()
+    effective = as_of or today
     balance, method, _overlay_as_of = networth.account_balance_at(session, account, effective)
     return BalanceAsOf(
         account_id=account.id,
@@ -666,7 +690,7 @@ def balance_as_of(
         balance=balance,
         method=method,
         currency=account.currency.strip(),
-        bank_snapshot=account_snapshot(session, account),
+        bank_snapshot=account_snapshot(session, account, today=today),
     )
 
 
@@ -804,6 +828,10 @@ class BalanceHistoryOut(BaseModel):
     change: PlainDecimal
     change_pct: PlainDecimal | None
     low: HistoryPoint | None
+    low_before_end: HistoryPoint | None = Field(
+        default=None,
+        description="Earlier low when the last balance is the low of a sampled series.",
+    )
     high: HistoryPoint | None
     first_activity: date | None
     # The named windows the account's history covers on `end`, shortest
@@ -831,6 +859,7 @@ def balance_history(
     activity. ``change``, ``change_pct`` and the extremes are computed
     server-side. For every stored change of the postings basis, use
     ``/balance/series``."""
+    consistent_read(session)
     try:
         account = ledger.get_account(session, account_id)
     except ledger.LedgerError as exc:
@@ -858,6 +887,14 @@ def balance_history(
     def point(p: tuple[date, Decimal] | None) -> HistoryPoint | None:
         return HistoryPoint(date=p[0], balance=p[1]) if p is not None else None
 
+    # A forecast replaces today's sampled value. If it was the minimum,
+    # a coarser sampling interval could otherwise hide the earlier low.
+    low_before_end = None
+    if history.interval_days > 1 and history.low is not None and history.low[0] == history.end:
+        low_before_end, _ = networth.account_window_extremes(
+            session, account, start=history.start, end=history.end - timedelta(days=1)
+        )
+
     return BalanceHistoryOut(
         account_id=account.id,
         path=account.path,
@@ -872,6 +909,7 @@ def balance_history(
         change=history.change,
         change_pct=history.change_pct,
         low=point(history.low),
+        low_before_end=point(low_before_end),
         high=point(history.high),
         first_activity=history.first_activity,
         ranges=ranges,
@@ -937,7 +975,11 @@ _PATH_CONFLICT = {
 }
 
 
-@router.patch("/{account_id}", responses={409: _PATH_CONFLICT})
+@router.patch(
+    "/{account_id}",
+    responses={409: _PATH_CONFLICT},
+    dependencies=[disclose(Emits(amount=("credit_limit",)))],
+)
 def update_account(
     account_id: uuid.UUID,
     body: AccountUpdate,
@@ -945,10 +987,10 @@ def update_account(
     session: DbSession,
     background_tasks: BackgroundTasks,
 ) -> AccountOut:
-    """Rename / re-describe / hide / move a real account, or set its floor.
+    """Rename / re-describe / hide / move a real account, or change its thresholds.
 
     ``min_balance`` sets (or, with null, clears) the floor the nightly
-    forecast scan checks; the next scan uses it. A new ``path`` moves the
+    forecast scan checks. ``credit_limit`` sets or clears a card's limit. A new ``path`` moves the
     account and every account beneath it, keeping their relative paths; the
     move is audited (`account.move`) and emits `account.moved`. Balances and
     history are unaffected: transactions point at accounts by id."""
@@ -982,6 +1024,8 @@ def update_account(
             holdings_source=body.holdings_source,
             min_balance=body.min_balance,
             min_balance_set=min_balance_set,
+            credit_limit=body.credit_limit,
+            credit_limit_set="credit_limit" in body.model_fields_set,
             feed_balance_is_cash=body.feed_balance_is_cash,
             balance_true_up=body.balance_true_up,
             path=body.path,
@@ -1049,7 +1093,7 @@ def close_account(
     return CloseResult(closed_at=result["closed_at"], adjustment_tx_id=result["adjustment_tx_id"])
 
 
-@router.post("/{account_id}/reopen")
+@router.post("/{account_id}/reopen", dependencies=[disclose(Emits(amount=("credit_limit",)))])
 def reopen_account(
     account_id: uuid.UUID,
     token: WriteToken,

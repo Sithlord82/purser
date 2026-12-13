@@ -11,7 +11,15 @@ from datetime import date as date_type
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import BigInteger, ForeignKey, Numeric, SmallInteger, UniqueConstraint, text
+from sqlalchemy import (
+    BigInteger,
+    FetchedValue,
+    ForeignKey,
+    Numeric,
+    SmallInteger,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, BYTEA, DATEMULTIRANGE, JSONB, TEXT
 from sqlalchemy.dialects.postgresql import UUID as UUIDType
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, synonym
@@ -449,6 +457,45 @@ class EncryptionKeys(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
 
 
+class LoanTerms(Base):
+    __tablename__ = "loan_terms"
+
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True
+    )
+    kind: Mapped[str]
+    original_amount: Mapped[Decimal] = mapped_column(Numeric(20, 4))
+    started_on: Mapped[date]
+    first_payment_on: Mapped[date]
+    term_months: Mapped[int]
+    payment_frequency: Mapped[str]
+    interest_method: Mapped[str]
+    required_payment: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
+    interest_only_until: Mapped[date | None]
+    balloon_on: Mapped[date | None]
+    interest_category_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("accounts.id", ondelete="SET NULL")
+    )
+    adjustable: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+
+
+class LoanRate(Base):
+    __tablename__ = "loan_rates"
+    __table_args__ = (UniqueConstraint("account_id", "effective_on"),)
+
+    # Encryption-key rotation rewrites a ciphertext under a single row id.
+    id: Mapped[uuid.UUID] = mapped_column(
+        primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("loan_terms.account_id", ondelete="CASCADE")
+    )
+    effective_on: Mapped[date]
+    annual_rate: Mapped[Decimal] = mapped_column(Numeric(7, 4))
+    payment: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
+    note: Mapped[str | None] = mapped_column("note_enc", EncryptedText)
+
+
 class Schedule(Base):
     __tablename__ = "schedules"
 
@@ -493,9 +540,8 @@ class Schedule(Base):
     # counts — it is still due), else the next rrule occurrence. Refreshed by
     # materialization and by every instance edit (#231).
     next_due: Mapped[date | None]
-    # Stored, never enacted (DESIGN §11): amount_match and the household's
-    # auto_match decide what happens instead.
-    autopost_policy: Mapped[str] = mapped_column(server_default="wait_for_match")
+    # Whether the occurrence enters the pending ledger when due (decision 250).
+    autopost_policy: Mapped[str] = mapped_column(server_default="auto_post")
     # How far a bank row may differ from an occurrence whose amount is an
     # estimate for the match to be certain (#705, decisions 142 and 186):
     # exact (the same amount), within (the amount or the percent of the
@@ -551,6 +597,8 @@ class ScheduleLine(Base):
     )
     amount: Mapped[Decimal] = mapped_column(Numeric(20, 4))
     memo: Mapped[str | None] = mapped_column("memo_enc", EncryptedText)
+    takes_difference: Mapped[bool] = mapped_column(server_default=text("false"))
+    from_loan_terms: Mapped[bool] = mapped_column(server_default=text("false"))
 
     account: Mapped["Account | None"] = relationship()
 
@@ -622,6 +670,11 @@ class Transaction(Base):
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True, server_default=text("gen_random_uuid()")
     )
+    stable_id: Mapped[uuid.UUID] = mapped_column(server_default=FetchedValue())
+    is_reversal: Mapped[bool] = mapped_column(server_default=text("false"))
+    # A released expected continues on its clone. The rejected match and
+    # its original supersession still describe the earlier settlement.
+    reopened_from_id: Mapped[uuid.UUID | None]
     date: Mapped[date]
     payee_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("payees.id"))
     description: Mapped[str | None] = mapped_column("description_enc", EncryptedText)
@@ -629,6 +682,9 @@ class Transaction(Base):
     origin: Mapped[str]
     content_hash: Mapped[str | None]
     schedule_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("schedules.id"))
+    # Terms captured when an occurrence enters the ledger. Includes bank
+    # text and template memos, so the entire document is encrypted.
+    entry_terms: Mapped[dict[str, Any] | None] = mapped_column("entry_terms_enc", EncryptedJSON)
     # Schedule instances (#231, decision 55): ``occurrence_date`` is the rule
     # slot the instance fills — materialization is idempotent on
     # (schedule_id, occurrence_date), so editing ``date`` ("landed two days
@@ -658,6 +714,7 @@ class Transaction(Base):
     # or user-made, migration 0057 backfilled the former) and on a split's
     # reversal; a split is never a transfer, whatever its postings look like.
     split_account_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("accounts.id"))
+    split_line_date: Mapped[date_type | None]
 
     postings: Mapped[list["Posting"]] = relationship(back_populates="transaction")
     payee: Mapped[Payee | None] = relationship()
@@ -836,6 +893,7 @@ class Posting(Base):
     amount: Mapped[Decimal] = mapped_column(Numeric(20, 4))
     currency: Mapped[str] = mapped_column(server_default="USD")
     memo: Mapped[str | None] = mapped_column("memo_enc", EncryptedText)
+    takes_difference: Mapped[bool] = mapped_column(server_default=text("false"))
 
     transaction: Mapped[Transaction] = relationship(back_populates="postings")
     account: Mapped["Account"] = relationship()
@@ -1208,6 +1266,9 @@ class Match(Base):
     # payee | difference | price_changed), or returned: a person sent the
     # pair back to review.
     review_reason: Mapped[str | None]
+    # A pending transfer stays pending when its grouped bank match is released.
+    # Set on the proposal so it can expire if the receiver leaves that path.
+    restore_expected_status: Mapped[str | None]
 
 
 class Event(Base):
@@ -1227,6 +1288,7 @@ class Event(Base):
     # on it, since a JSONB path over ciphertext can't. NULL for events without
     # a dedup identity. Populated at emit time.
     dedup_key: Mapped[str | None]
+    transaction_refs: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
 
 class Account(Base):
@@ -1282,6 +1344,7 @@ class Account(Base):
     # (create_account, migration 0058), and only there (CHECK).
     balance_true_up: Mapped[bool] = mapped_column(server_default=text("false"))
     min_balance: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
+    credit_limit: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
     # The day of the month a credit card's statement closes, 1..31 (a day
     # past the month's end is its last day): card payments are sized from
     # the balance on that day (#674, decision 136). Credit cards only.
@@ -1441,10 +1504,10 @@ class AiCategoryAsk(Base):
     a dry run, whose answer was not applied (``outcome`` is what it would
     have been). ``outcome``: ``applied``, ``unchanged`` (the answer was the
     category the row already had), ``below_confidence``, ``no_answer``
-    (unparseable or outside the offered list) or ``refused`` (currency, "not
-    a transfer", a row that changed meanwhile). A provider failure is not an
-    answer and writes no row. ``suggested_path`` is the offered entry the
-    model chose (a category path, or ``[account.path]``). No payee,
+    (unparseable or outside the offered list), ``transfer`` (no ledger change),
+    or ``refused`` (e.g. the row or the category changed meanwhile). A provider
+    failure writes no row. ``suggested_path`` records the model's answer.
+    No payee,
     description or amount is stored here."""
 
     __tablename__ = "ai_category_asks"
@@ -1741,3 +1804,67 @@ class BudgetLine(Base):
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("api_tokens.id"))
     created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
     updated_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+
+
+class AgentRequest(Base):
+    __tablename__ = "agent_requests"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    mode: Mapped[str]
+    status: Mapped[str] = mapped_column(server_default="queued")
+    created_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+    queued_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+    anchors: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    view: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    # Read ciphertext per field so an unreadable entry does not fail a whole queue read.
+    anchor_context_enc: Mapped[bytes] = mapped_column(BYTEA)
+    prompt_enc: Mapped[bytes] = mapped_column(BYTEA)
+    prompt_version: Mapped[str]
+    claimed_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("api_tokens.id"))
+    claimed_at: Mapped[datetime | None]
+    lease_until: Mapped[datetime | None]
+    answered_at: Mapped[datetime | None]
+    outcome: Mapped[str | None]
+    seen_at: Mapped[datetime | None]
+    seen_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+
+
+class AgentRequestClaim(Base):
+    __tablename__ = "agent_request_claims"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    request_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("agent_requests.id", ondelete="CASCADE")
+    )
+    token_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("api_tokens.id"))
+    claimed_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+    ended_at: Mapped[datetime | None]
+    ended_by: Mapped[str | None]
+
+
+class AgentRequestEntry(Base):
+    __tablename__ = "agent_request_entries"
+    __table_args__ = (UniqueConstraint("request_id", "seq"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    request_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("agent_requests.id", ondelete="CASCADE")
+    )
+    seq: Mapped[int]
+    at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+    kind: Mapped[str]
+    author_user: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    author_token: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("api_tokens.id"))
+    body_enc: Mapped[bytes] = mapped_column(BYTEA)
+    refs: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB(none_as_null=True))
+    changes_enc: Mapped[bytes | None] = mapped_column(BYTEA)
+    suggested_change_enc: Mapped[bytes | None] = mapped_column(BYTEA)
+    mode: Mapped[str | None]
+    outcome: Mapped[str | None]

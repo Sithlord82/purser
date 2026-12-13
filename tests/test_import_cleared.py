@@ -465,12 +465,13 @@ class TestFeedLifecycle:
         assert stats["auto_matched"] == 1  # the interest row has nothing to match yet
 
         checking = _register(client, "assets.checking")
-        assert checking[CHECK_1001] == "void"
+        assert CHECK_1001 not in checking
         assert checking["LANDLORD PROPERTIES CHECK 1001"] == "posted"
         with migrated_engine.connect() as conn:
             linked = conn.execute(
                 text(
-                    "SELECT e.superseded_by = f.id FROM transactions e, transactions f"
+                    "SELECT e.status = 'void' AND e.superseded_by = f.id "
+                    "FROM transactions e, transactions f"
                     " WHERE e.content_hash = :e AND f.content_hash = :f"
                 ),
                 {

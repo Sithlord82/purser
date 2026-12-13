@@ -50,7 +50,7 @@ already made stays when a second row arrives later.
 
 Every auto-merge is **logged, evented, badged, and reversible**: it writes an
 audit row, emits a `transfer.auto_linked` event whose `signal` names what
-linked it — `rule:<rule id>`, `name` or `schedule:<schedule id>`, the first
+linked it — `rule:<rule id>`, `categorize_rule:<rule id>`, `name` or `schedule:<schedule id>`, the first
 that applies — shows a badge in the register, and can be undone with unlink.
 A register names a transfer by its other account, from the side you are
 looking at: "Transfer to Savings" in the account the money left, "Transfer
@@ -62,8 +62,8 @@ The auto path acts on **posted rows only**; pending pairs stay confirm-first
 until they post. To have every pair wait for you instead, choose **Recommend
 (needs approval)** under Settings -> General -> **When a bank row arrives for
 something Purser already recorded** (`auto_match`; the default is **Match on
-its own when certain**). That one option covers bills, hand entries and split
-entries too, and a categorize rule or an AI answer naming the other account
+its own when certain**). That one option covers bills, manual transactions and split
+entries too, and a categorization rule naming the other account
 then leaves the pair to its card as well (when that account has its own bank
 feed, before its row has even arrived). Under Recommend a bank row for a
 transfer you recorded yourself waits for your approval too: until you accept
@@ -80,12 +80,20 @@ window aside; you can still link any two rows yourself (see
 
 ## Scheduled transfers
 
-A [transfer schedule](../../how-to/schedules-and-bills/#recurring-transfers) — a
-monthly savings sweep, a 529 contribution — already says which two accounts
-move how much, and when. That is enough to link its bank rows, even when their
-descriptors carry no keyword at all (`FID BKG SVC LLC MONEYLINE` on one side,
-`MONEY LINE RECEIVED EFT` on the other). A pair is covered when an instance of
-an **active** transfer schedule:
+A [transfer schedule](../../how-to/schedules-and-bills/#recurring-transfers)
+names the two accounts, amount and date. By default its occurrence enters as
+a pending transfer on the due date and counts on both accounts. A match
+proposal keeps the occurrence planned. The first
+bank row that fits establishes the transfer amount. The other bank row then
+clears its side at that amount. An account without a feed keeps its entered
+amount. Unlink restores the bank row and leaves the transfer on both
+accounts, with the released side uncleared. Use Void if the transfer did
+not happen.
+
+While the occurrence is still planned, the
+schedule can link its two bank rows even when their descriptions carry no
+transfer keyword. A pair is covered when an instance of an **active**
+transfer schedule:
 
 - names the same two accounts, in the same direction;
 - has **exactly** the pair's amount — an estimated instance whose amount
@@ -165,14 +173,15 @@ To merge a pair yourself, use the card, the register's Link transfer, or
 `confirm_transfer` (MCP) / `POST /matching/confirm-transfer`. Or leave it as
 two categorized rows.
 
-### Rows you entered by hand
+### Manual transactions
 
 A row you (or an agent) typed in is a candidate too: a cash wallet or payment
 app you keep by hand, where you record "+50.00 from Checking" and Checking's
 bank row "-50.00 ONLINE PMT 8812" arrives from the feed. The same rules apply
 (exact opposite amount, two accounts, the transfer window, then up to 7 days),
 on any account, with or without a bank feed, pending, posted, or an entry
-still waiting for its bank row (a "Manual entry"). Two entries that both still
+still waiting for its bank row. The Purser UI shows a clearing mark for each
+account's own side of a transfer. Two entries that both still
 wait for their banks are never offered as a pair: neither bank has reported
 the money yet. Once an entry's own bank row has arrived, that bank row stands
 for it, and the entry itself is no longer offered.
@@ -188,7 +197,7 @@ for it, and the entry itself is no longer offered.
   side, instead of recording a second side next to it.
 
 Purser does not link a row you entered on its own, whatever its text says, and
-an AI or rule `[account]` answer never pairs with it (the pair is a card
+a rule's `[account]` answer never pairs with it (the pair is a card
 instead). The one exception is an active **transfer rule** you made for the two
 accounts: it links a posted row you entered, as it links bank rows, when the
 pair is the only fit both ways and the household option is "Match on its own
@@ -202,6 +211,26 @@ gets a bank row, so a rule that links a repeating pair may offer this
 period's row as a card while last period's transfer is still within the
 window.
 
+### When a rule names an account
+
+On an account with bank sync, the rule's answer waits for that account's
+bank row. When both banks have posted the two sides, Purser checks that the
+amounts cancel in the same currency, the dates are within your transfer
+window, and each row has only one fit. **When certain** can link the pair
+automatically. **Recommend** leaves it for you to approve. When a row has
+two fits in the window, the Purser UI offers both. A rule can
+still record the other side on an account with no feed.
+
+Before a scheduled payment enters the register, its first bank row can wait
+for the second. If more than one schedule fits, review the match proposal.
+After entry, each bank row can clear its side independently.
+
+If Purser already grouped the bank receipts into a transfer, a pending
+scheduled or manual transfer can match that bank transfer. Use **Find
+transfer** in the Purser UI to pick a posted transfer, or accept the match
+proposal when Purser offers one. The bank transfer keeps its receipts.
+Undo brings the original pending transaction back.
+
 ### Link two rows by hand
 
 `confirm_transfer` links any two one-sided rows of opposite amounts on two
@@ -214,13 +243,17 @@ transfer to X at once (joining a transfer already waiting for it on X, with no
 rule offered). The list is
 `GET /matching/transfer-partners?transaction_id=...&account=...`, a plain read.
 
+A `transfer` answer from AI categorization leaves the transaction and its
+category as they were. Purser looks for potential pairs using the same
+criteria as for other rows.
+
 ### Not a transfer
 
 Rejecting a candidate is remembered, and not only by the inbox. Purser never
 links that pair automatically again: not by a keyword in the bank text, not by
 a `transfer_link` rule you activate later (its projected link count leaves the
-pair out, so the count you confirm is still what gets linked), and not by an
-AI or rule conversion to `[account]` — an AI or rule answer that names the
+pair out, so the count you confirm is still what gets linked), and not by a
+rule conversion to `[account]` — a rule answer that names the
 other row's account counts as no answer at all, so neither row becomes a
 transfer to the other's account by automation (the categorize pass leaves
 the row to its next tier; a rule's apply-history skips it and reports
@@ -263,7 +296,7 @@ these automatically from now on** and the rule is created, active, with the
 link.
 
 - **Who.** The payee of the rows: between two bank rows the paying side's,
-  else the other's; beside a row you entered by hand the bank row's, the text
+  else the other's; beside a manual transaction the bank row's, the text
   that recurs; for a split, the split's payee. When the payee carries a
   reference number that changes with every payment
   (`ALEX EXAMPLE IAT **********0817`), the rule takes the start of the payee
@@ -365,7 +398,7 @@ The rules:
 - `remainder_category` must be an expense category, and not
   `expenses.uncategorized`.
 - It needs **write** scope, and nothing automatic ever does it — no
-  auto-link, absorb, rule or AI path produces a split.
+  auto-link, absorb or rule path produces a split.
 - **Unlink** restores both bank rows exactly as they were, and the interest
   posting goes with the split. To change the category, unlink and confirm
   again.
@@ -388,7 +421,7 @@ the conversion **absorbs** into a matching transfer, **merges** with a live
 one-sided counterpart (including one already matched to an expected transfer
 between the same two accounts — the match moves onto the merge), or converts
 in place. One conversion is refused: an `expected` row that no schedule made
-(a transaction [entered by hand](../../explanation/matching/#manual-entry)
+(a [manual transaction](../../explanation/matching/#manual-transactions)
 that waits for the bank, say) cannot become a transfer when only one of the
 two accounts has a bank feed, because the other account would never get its
 side. Record the transfer as **pending** instead (the register's form does
@@ -457,8 +490,7 @@ converted back to a category to correct it.
 ## Absorb and unlink
 
 **Absorb** handles the late-arriving side. A transfer can wait for its other
-side: a rule or the AI made a row a transfer to your card, you converted one,
-or you typed the transfer. When the card's own row arrives with **exactly**
+side when you convert or enter a transfer, or a rule creates one. When the card's own row arrives with **exactly**
 the waiting side's amount, dated within the transfer window of the transfer,
 it is voided into that transfer instead of duplicating it, whatever its text
 says (a `transfer.absorbed` event whose `signal` is `rule:<rule id>`, `name`
@@ -472,7 +504,7 @@ farther away, up to 7 days (or a `transfer_link` rule's own window), is only a
 card, and only when nothing inside the window is a candidate for it. `confirm_transfer` with the transfer and the row joins them
 whatever the dates. A side a bank row already
 accounts for is never absorbed into: the side of a merged bank row, and the
-own side of a bank row you (or the categorize pass) converted to
+own side of a bank row you converted to
 `[account]` — so a second, real payment of the same amount from that
 account stays a row of its own. Nor is a row a file import created ever
 absorbed into a transfer the same import booked: the file counts both, so

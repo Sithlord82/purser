@@ -308,6 +308,8 @@ def test_stored_net_worth_is_rebuilt_from_the_first_valuation(
 
     from purser import networth
 
+    # Compare the stored 0093 result against today's reader on its own schema.
+    command.upgrade(cfg, "head")
     with Session(engine) as session:
         served = sorted(on for on in stored if on < dirty_from)
         live = networth.net_worth_on(session, served)

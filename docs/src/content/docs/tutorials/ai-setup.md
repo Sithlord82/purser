@@ -96,7 +96,7 @@ Docker already works, and it stops with instructions if Docker Desktop or
 OrbStack is installed but not running:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/mlamoure/purser/v2026.12.4/scripts/install-docker-macos.sh
+curl -fsSLO https://raw.githubusercontent.com/mlamoure/purser/v2026.12.5/scripts/install-docker-macos.sh
 bash install-docker-macos.sh
 ```
 
@@ -129,17 +129,17 @@ into it:
 
 ```bash
 mkdir purser && cd purser
-curl -fsSLO https://raw.githubusercontent.com/mlamoure/purser/v2026.12.4/docker-compose.yml
-grep -c 'image: ghcr.io/mlamoure/purser:v2026.12.4' docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/mlamoure/purser/v2026.12.5/docker-compose.yml
+grep -c 'image: ghcr.io/mlamoure/purser:v2026.12.5' docker-compose.yml
 ```
 
 If `mkdir` reports that `purser` already exists, stop and ask the human: it may
 hold an earlier installation and its key. The last command must print `1`.
 Every later command runs in this `purser` directory.
 
-This page installs the latest release, 2026.12.4. Each release has its own
+This page installs the latest release, 2026.12.5. Each release has its own
 compose file at the same address under its own tag (`vYYYY.M.PATCH`), and that
-file names the matching image, here `ghcr.io/mlamoure/purser:v2026.12.4`,
+file names the matching image, here `ghcr.io/mlamoure/purser:v2026.12.5`,
 published for linux/amd64 and linux/arm64.
 
 ## 3. Pull the images
@@ -427,18 +427,13 @@ what is missing.
 For each account in `list_accounts` whose `type` is `checking`, `savings`,
 `cash` or `credit_card`:
 
-1. Call `account_balance` with the account's `path`. When
-   `bank_snapshot.status` is `ok` and `bank_snapshot.comparison.difference` is
-   zero, the account matches the bank: go to the next one.
-2. Otherwise call `set_starting_balance` with the account's `path`. You pass
-   nothing else: Purser takes the bank's figure, the date, the sign and the
-   basis.
-   - `status` is `set`: call `account_balance` again and check that the
-     difference is now zero.
-   - `status` is `unchanged`: the account already has a starting balance and
-     still differs from the bank. Tell the human the account and the
-     difference. Do not correct it yourself.
-   - The call is refused: tell the human the account and the reason it gives.
+1. Call `set_starting_balance` with the account's `path` to verify setup.
+   Purser takes the bank's figure, date, sign and basis.
+   - `status: set` confirms the operation set the entry.
+   - `status: unchanged` confirms the account already has an entry.
+   - If the call is refused, tell the human the account and the reason.
+2. Read `account_balance` for today's comparison. Tell the human if part of
+   that difference has no transaction to explain it.
 
 Never work a starting balance out yourself and never use `reconcile_account`
 for it. Loans, brokerage accounts and assets need nothing here: Purser takes
@@ -629,9 +624,9 @@ installation the human has used, and never to get past an error.
 - [ ] `list_accounts` answers without an error.
 - [ ] With SimpleFIN connected: `map_feed_accounts` answers an empty plan, or
       the human chose to leave what remains.
-- [ ] With SimpleFIN connected: every checked account's
-      `bank_snapshot.comparison.difference` is zero, and the human has seen the
-      net worth figure.
+- [ ] With SimpleFIN connected: starting-balance results were checked,
+      any amounts without an explanation were shared, and the human has
+      seen the net worth figure.
 - [ ] The key appears nowhere in your chat output or notes, and the token only
       if the human chose to paste it.
 

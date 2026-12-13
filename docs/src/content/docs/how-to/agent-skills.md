@@ -15,6 +15,7 @@ how-tos cost nothing in a conversation that does not use them.
 
 | Skill | What it covers |
 | --- | --- |
+| `purser-ui` | Receive questions and change requests from the Purser UI, claim them, report progress, answer, and read the change record for individual undo paths |
 | `weekly-review` | What changed since the last check-in (`whats_new`), then what needs your attention (`needs_attention`): problems such as late bills first, then what is yours to decide, decided one at a time, with recommendations offered as optional |
 | `watch-for-events` | "Tell me when X happens": picking the event and its filters, a payment from one payer although events carry no payee, how the event reaches the agent (an automation, a scheduled poll, an admin webhook), allowing a callback address, ending a one-time watch. See [Have your agent watch for events](../watch-for-events/) |
 | `budgets` | Set a budget up from your own history (`suggest_budget`, `save_budget`), check in on the month or the year (`budget_status`), what-if scenarios, over-budget alerts. See [Set and track a budget](../budgets/) |

@@ -69,6 +69,7 @@ def _schedule(client: TestClient, **fields: Any) -> dict[str, Any]:
         "rrule": "FREQ=WEEKLY",
         "dtstart": today().isoformat(),
         "amount": OLD,
+        "autopost_policy": "wait_for_match",
         "payee": PAYEE,
         **fields,
     }

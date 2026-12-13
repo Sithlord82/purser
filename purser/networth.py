@@ -15,7 +15,7 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import Any, NamedTuple
 
-from sqlalchemy import and_, case, func, literal_column, or_, select, text
+from sqlalchemy import and_, case, delete, func, literal_column, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, aliased
 
@@ -931,6 +931,7 @@ def materialize_range(session: Session, start: date_type, end: date_type) -> int
     the number of days written; the caller commits."""
     if end < start:
         return 0
+    session.execute(text("SELECT id FROM balance_watermark FOR UPDATE"))
     days = [start + timedelta(days=n) for n in range((end - start).days + 1)]
     computed = net_worth_on(session, days)
     stmt = pg_insert(NetWorthDaily).values(
@@ -1000,6 +1001,8 @@ def consume_watermark() -> int:
     maker = get_sessionmaker()
     with maker() as session:
         claimed = balances.claim_networth_watermark(session)
+        if claimed is not None:
+            session.execute(delete(NetWorthDaily).where(NetWorthDaily.as_of >= claimed))
         session.commit()
     if claimed is None:
         return 0

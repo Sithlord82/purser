@@ -71,9 +71,21 @@ def get_sessionmaker() -> sessionmaker[Session]:
     # and tests all inherit it; Alembic binds its own connection and runs
     # the same recompute explicitly in its backfill.
     from purser import balances
+    from purser.agent_ui import live_changes
 
     event.listen(maker, "before_commit", balances.on_before_commit)
+    event.listen(maker, "before_commit", live_changes.notify_changes)
+    event.listen(maker, "after_transaction_end", live_changes.clear)
     return maker
+
+
+def consistent_read(session: Session) -> None:
+    """Read the ledger and its bank evidence from one committed snapshot.
+
+    Call before querying, after the request's authentication commit. The
+    session keeps its normal lifetime and no second connection is needed.
+    """
+    session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
 
 
 def get_session() -> Iterator[Session]:

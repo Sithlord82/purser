@@ -1,3 +1,7 @@
+import { usePickable } from "../../agent-ui/Pickable";
+import { PreviousValue } from "../../agent-ui/LiveRow";
+import { budgetLineLabel } from "../../agent-ui/labels";
+import { useLiveHighlight } from "../../agent-ui/useLiveHighlight";
 /* The Budgets page's lines table (#706): every line of the budget in
  * category-tree order — spending, income, and in month view the yearly lines
  * in their own section — with its budget (edited in place), actual, what is
@@ -11,7 +15,7 @@
  * judged on its own apart from its ancestor (another period: carved out), or
  * one that counts only part of the period, says so under its name. */
 
-import { Fragment, useState, type KeyboardEvent } from "react";
+import { Fragment, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Check, ChevronDown, Trash2, X } from "lucide-react";
 import { api, errorDetail } from "../../lib/api";
@@ -30,6 +34,7 @@ import {
   MONTH_SHORT,
   monthLabel,
   PERIOD_LABELS,
+  periodParam,
   stateLabel,
   treeRows,
   varianceWord,
@@ -118,12 +123,18 @@ function LeftAmount({ value, perDay, kind }: { value: string; perDay?: string | 
   );
 }
 
+function ytdLabel(line: StatusLine) {
+  if (!line.ytd) return null;
+  const word = varianceWord(line.ytd.variance, line.kind);
+  return moneySign(line.ytd.variance) === 0 ? "On budget" : `${formatMoney(absMoney(line.ytd.variance))} ${word}`;
+}
+
 function YtdText({ line }: { line: StatusLine }) {
   if (!line.ytd) return null;
   const word = varianceWord(line.ytd.variance, line.kind);
   return (
     <span className={word === "over" ? "text-destructive" : "text-muted-foreground"}>
-      {moneySign(line.ytd.variance) === 0 ? "On budget" : `${formatMoney(absMoney(line.ytd.variance))} ${word}`}
+      {ytdLabel(line)}
     </span>
   );
 }
@@ -140,6 +151,36 @@ function lineNotes(line: StatusLine, status: BudgetStatus, name: PathName): stri
     notes.push(`Counts ${[from, to].filter(Boolean).join(" ")} only`);
   }
   return notes;
+}
+
+type BudgetFigures = {
+  period: string;
+  budget: string;
+  actual: string;
+  left: string;
+  perDay: string | null;
+  ytd: string | null;
+};
+
+function LiveBudgetLine({ line, budgetId, period, label, figures, children }: {
+  line: StatusLine;
+  budgetId: string;
+  period: string;
+  label: string;
+  figures: BudgetFigures;
+  children: (previous?: (field: keyof BudgetFigures) => string | null | undefined) => ReactNode;
+}) {
+  const { props, element } = usePickable<HTMLTableRowElement>(
+    { kind: "budget_line", budget_id: budgetId, category: line.category, period },
+    budgetLineLabel(label, period),
+  );
+  // A budget ID in a notice names the budget, not an individual line.
+  const highlight = useLiveHighlight("budget_line", JSON.stringify([budgetId, period, line.category]), figures, element);
+  return (
+    <tr {...props} data-testid="budget-line" data-category={line.category} {...highlight?.props}>
+      {children(highlight?.previous)}
+    </tr>
+  );
 }
 
 export function LinesTable({
@@ -269,15 +310,25 @@ export function LinesTable({
     // ended since can still be edited in a month it covered).
     const editable = own != null && shown(own).amount != null && (!own.ended || from(own.period as Period) != null);
     const label = name(line.category);
+    const anchorPeriod = status.period ?? periodParam(mode, month);
     const state = stateLabel(line);
     const isEditing = editing === line.category && own != null;
+    const figures = {
+      period: `${PERIOD_LABELS[line.period]}${own?.month_amounts && line.period === "monthly" ? " · seasonal" : ""}`,
+      budget: formatMoney(line.budget),
+      actual: formatMoney(line.actual),
+      left: formatMoney(line.left),
+      perDay: line.per_day == null ? null : `${formatMoney(line.per_day)} a day`,
+      ytd: ytdShown ? ytdLabel(line) : null,
+    };
     const keys = (e: KeyboardEvent<HTMLInputElement>) => {
       if (e.key === "Enter" && own) saveAmount(own);
       else if (e.key === "Escape") setEditing(null);
     };
     return (
       <Fragment key={line.category}>
-        <tr data-testid="budget-line" data-category={line.category}>
+        <LiveBudgetLine line={line} budgetId={budgetId} period={anchorPeriod} label={label} figures={figures}>
+        {(previous) => <>
           <Td className="pr-1 sm:pr-3" style={{ paddingLeft: `${8 + depth * 14}px` }}>
             <span className="font-medium">{label}</span>
             {state && (
@@ -295,6 +346,7 @@ export function LinesTable({
           <Td className={cn("text-muted-foreground", PERIOD_COL)}>
             {PERIOD_LABELS[line.period]}
             {own?.month_amounts && line.period === "monthly" && <span className="text-xs"> · seasonal</span>}
+            <PreviousValue previous={previous?.("period")} current={figures.period} />
           </Td>
           <Td className={MONEY} data-col="budget">
             {isEditing ? (
@@ -320,25 +372,33 @@ export function LinesTable({
               <button
                 type="button"
                 className="rounded px-0.5 underline sm:px-1 decoration-dotted decoration-muted-foreground underline-offset-4 hover:bg-muted"
-                aria-label={`Edit the budget for ${label}: ${formatMoney(line.budget)}`}
+                aria-label={`Edit the budget for ${label}: ${figures.budget}`}
                 onClick={() => startEdit(own)}
               >
-                {formatMoney(line.budget)}
+                {figures.budget}
               </button>
             ) : (
-              formatMoney(line.budget)
+              figures.budget
             )}
-            {!isEditing && <PhoneActual value={line.actual} kind={line.kind} />}
+            {!isEditing && <>
+              <PreviousValue previous={previous?.("budget")} current={figures.budget} />
+              <PhoneActual value={line.actual} kind={line.kind} />
+              <span className="sm:hidden"><PreviousValue previous={previous?.("actual")} current={figures.actual} /></span>
+            </>}
           </Td>
           <Td className={cn(MONEY, WIDE)} data-col="actual">
-            {formatMoney(line.actual)}
+            {figures.actual}
+            <PreviousValue previous={previous?.("actual")} current={figures.actual} />
           </Td>
           <Td className={MONEY} data-col="left">
             <LeftAmount value={line.left} perDay={line.per_day} kind={line.kind} />
+            <PreviousValue previous={previous?.("left")} current={figures.left} />
+            <PreviousValue previous={previous?.("perDay")} current={figures.perDay} />
           </Td>
           {ytdShown && (
             <Td className={cn("whitespace-nowrap text-right text-xs", WIDE)} data-col="ytd">
               <YtdText line={line} />
+              <PreviousValue previous={previous?.("ytd")} current={figures.ytd} />
             </Td>
           )}
           <Td className="w-10 px-1 text-right sm:px-3">
@@ -360,7 +420,8 @@ export function LinesTable({
               </Hint>
             )}
           </Td>
-        </tr>
+        </>}
+        </LiveBudgetLine>
         {rowError(line.category)}
         {expanded === line.category && own && (
           <tr>

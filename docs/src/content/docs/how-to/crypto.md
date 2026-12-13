@@ -4,17 +4,15 @@ description: Record coins such as bitcoin or ether as crypto holdings, to ten de
 ---
 
 Coins are holdings like shares: you record what an account holds, and
-Purser values it every day. Two things are different for a coin, and both
-come from its **type**, **Crypto**:
+Purser values it every day. One thing is different for a coin: its price
+source, which comes from its **type**, **Crypto**. A crypto symbol is priced
+only from Coinbase, as its US dollar pair (`BTC-USD`), and is never sent to
+the stock providers. A stock or fund is never sent to Coinbase. This matters
+because `BTC` and `ETH` are also the tickers of exchange-traded funds: a coin
+recorded as `BTC` without the type would be valued at the fund's price.
 
-- **Where its price comes from.** A crypto symbol is priced only from
-  Coinbase, as its US dollar pair (`BTC-USD`), and is never sent to the
-  stock providers. A stock or fund is never sent to Coinbase. This matters
-  because `BTC` and `ETH` are also the tickers of exchange-traded funds: a
-  coin recorded as `BTC` without the type would be valued at the fund's
-  price.
-- **Nothing else.** Quantities and prices take up to ten decimal places for
-  every holding, so a balance such as `0.12345678` BTC fits.
+Quantities and prices take up to ten decimal places for every holding, coin
+or not, so a balance such as `0.12345678` BTC fits.
 
 Purser tracks the coins you enter (or import). It does not connect to an
 exchange account or read a wallet address, and it prices US dollar pairs

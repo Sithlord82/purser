@@ -90,6 +90,7 @@ class MatchInput:
     # another held row (one merged transfer cannot settle two expecteds).
     # None = unconstrained.
     pair_account_id: UUID | None = None
+    provisional_schedule_hold: bool = False
     # Expected side only (#512, decision 108): the occurrence's amount / date
     # is an estimate, so agreeing with it is evidence for a proposal but can
     # never be what makes a match certain (the auto tier).
@@ -530,7 +531,11 @@ def _may_pair(out: MatchInput, inc: MatchInput) -> bool:
     issue #270) only with an unheld row on the account it is held for."""
     if out.account_id is not None and out.account_id == inc.account_id:
         return False
-    if out.pair_account_id is not None and inc.pair_account_id is not None:
+    if (
+        out.pair_account_id is not None
+        and inc.pair_account_id is not None
+        and not (out.provisional_schedule_hold and inc.provisional_schedule_hold)
+    ):
         return False
     if out.pair_account_id is not None and inc.account_id != out.pair_account_id:
         return False

@@ -16,6 +16,10 @@ export const PopoverTrigger = RadixPopover.Trigger;
 /** Closes the popover (`asChild` renders your own button). */
 export const PopoverClose = RadixPopover.Close;
 
+/** Positions a popover opened through another control, such as a row menu. */
+export const PopoverAnchor = RadixPopover.Anchor;
+export const PopoverArrow = RadixPopover.Arrow;
+
 export function PopoverContent({
   className,
   align = "end",

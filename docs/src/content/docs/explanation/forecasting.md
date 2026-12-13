@@ -17,6 +17,14 @@ materialize on the horizon. The result is a daily series where every step is a
 the running `balance_after` at that point. The narration and the chart come from
 exactly the same data, because the events array *is* the chart.
 
+A schedule with [split lines](../../how-to/schedules-and-bills/#split-lines)
+moves money on more than one account. While an occurrence is planned, every
+account one of its `[Account]` lines names gets that line as an event on the
+occurrence's date: a paycheck that sends 600.00 to savings shows +600.00 in
+the savings forecast on each payday. Once the occurrence is entered it is a
+pending split counted in each account's balance, so it is no longer an event,
+and nothing is counted twice.
+
 ## No statistical models, by design
 
 There is no regression, no seasonality model, no machine-learned trend. That is a
@@ -26,36 +34,48 @@ surprises you, you can see precisely which expectation caused it. A statistical
 forecast that is confidently wrong about your rent is worse than useless for
 planning cash.
 
+## Balance card
+
+Open an account in the Purser UI and choose separate history and forecast ranges.
+The Balance card shows the change over the history, the lowest balance across
+the entire chart and its date, and the forecast end when the projected balance
+moves. Credit cards show **Most owed**. The history change excludes the forecast,
+and one marker on the chart identifies the low or most owed.
+
 ## Shortfalls
 
-`forecast_balance(account, days)` (horizon defaults to 30 days) returns the daily
-series, the projected minimum (`low`), and the account floor (`min_balance`, null
-when unset; the headline then measures against zero). Calling it only reads: it
-never emits an event.
+At 07:15 UTC Purser projects the next 30 days for open accounts with a minimum
+or a credit limit. It emits `forecast.shortfall` when the expected balance falls
+below the minimum or the expected amount owed exceeds the limit. It emits once
+per account and first breach date. The event stream, webhooks and `whats_new`
+can report the warning. Calling `forecast_balance(account, days)` reads the
+projection and emits no event.
 
-The warning comes from a nightly scan instead. At 07:15 UTC Purser forecasts the
-next 30 days of every open account that has a floor, and when a projection
-crosses that floor it emits a `forecast.shortfall` event, once per account and
-first shortfall date. The warning reaches you through the event stream, a
-webhook, or the `whats_new` digest before the account actually runs dry, not
-after. An account without a floor is never scanned, so set one on every account
-you want watched.
+### Minimum balance
 
-The floor is the account's `min_balance`, a decimal string in ledger sign. Set
-it when you create the account (`POST /accounts`) or at any time after:
-**Account options -> Set minimum balance…** on the account's register page
-(**Change minimum balance…** once one is set), `PATCH /accounts/{id}`
-with `{"min_balance": "500.00"}`, or the MCP tool
-`update_account(account, min_balance="500.00")`, so an agent can act on "warn
-me if checking goes under $500". Changing it needs the `write` scope, like a
-rename, and is audited as an `account.update` with the old and new floor. The
-next nightly scan uses the new floor. Clearing it (`null` over REST, `""` in
-`update_account`, **Clear** in the app) takes the account out of the scan, so
-its warnings stop. A credit card is negative when owed, so "warn me past
-4,500.00 owed" is a floor of `-4500.00`; zero warns before an overdraft.
-Floors apply to checking, savings, cash and credit-card accounts. A brokerage
-forecast starts from a market value, and property and loan balances move by
-stated figures rather than cash flow, so a floor there is refused (422).
+In the Purser UI, use **Account options → Set minimum balance…** on a checking,
+savings or cash account. The chart draws a dotted minimum line. If the lowest
+point is below it, the **Lowest** figure shows how far below and on which date.
+A minimum is a decimal string in ledger sign. Use `POST /accounts`,
+`PATCH /accounts/{id}` with `{"min_balance": "500.00"}`, or
+`update_account(account, min_balance="500.00")`. Zero warns before an
+overdraft. Other account types reject a minimum (422).
+
+### Credit limit
+
+Use **Account options → Set credit limit…** on a credit card. Enter a positive
+amount in the account’s currency. The **Amount owed** chart draws a dotted
+limit line. When the forecast exceeds the limit, the **Most owed** figure shows
+the excess and its date. Below today’s Purser balance, the account displays
+**Credit remaining**, or the amount over the limit. The **Online balance**
+hover shows the bank’s available credit when supplied. That figure comes from
+the bank. The Purser calculation uses your saved limit and today’s ledger balance.
+
+Over REST, send `{"credit_limit": "10000.00"}` to `PATCH /accounts/{id}`. An agent
+can call `update_account(account, credit_limit="10000.00")` and read the setting
+with `list_accounts`. Both settings use the `write` scope and record an
+`account.update` audit entry when changed. **Clear**, explicit `null` over REST,
+or `""` in MCP removes the threshold and stops its alerts.
 
 ## Horizon semantics
 
@@ -64,23 +84,20 @@ materialize their instances on a rolling 60-day window; for slots past that the
 forecaster expands the rules on the fly, so a 180-day call still shows every
 occurrence. Those events are flagged `projected` — the rule expects them, but
 no instance row exists yet to edit or match — while events with a
-`transaction_id` are instances you can skip, override or mark paid. An
-instance dated before today that has not been matched is flagged `overdue`:
-it lands on day 0, because it is still due. The uncleared rows of a
+`transaction_id` are instances you can enter, skip, override or mark paid.
+Once an occurrence enters, its pending row counts in the opening balance
+on each account it touches. A late planned bill stays in Needs attention.
+The uncleared rows of a
 [file import](../../how-to/import-qif-csv/) are `expected` too, so an outstanding
 check lands on day 0 the same way until the matcher pairs it with the bank's
 posted row. A slot you skipped never appears,
 projected or not. The series stays daily, and the full daily series is always
 available behind a `purser://` resource.
 
-An instance the matcher has already **proposed** a bank row for is treated as
-paid, pending your confirmation. That row — pending or posted — is already in
-the starting balance, so landing the instance as well would subtract the money
-twice. The forecast leaves it out, whether it is overdue or due within the
-five-day match window, and the line is exactly what confirming the match would
-give: the bank's amount, never a leftover difference. Reject the proposal and
-the instance is back on the next forecast; confirm it (in the register, or
-with `match` on the same pair) and it is settled for good.
+For a future instance with a proposed match, the bank's row is already in
+the opening balance. The forecast leaves out the future instance while the
+proposal stands. Once an instance is entered, its pending row contributes to
+the opening balance. Confirming its match leaves one contribution.
 
 ## Where each amount comes from
 
@@ -186,21 +203,14 @@ has no forecast. Both ranges are in the page's address (`?history=6m&forecast=90
 so a link can open an account with its forecast on: **View forecast** beside
 each account on the **Bills & income** page opens it at 30 days.
 
-The line above the chart reads in two halves, each led by its period: the
-change over the history window, then what lies ahead, for example
-"Past 3 months +$788.12 (+18.72%) · Next 30 days: lowest $3,540.11 on
-Dec 19, 2026, then $5,940.11 by Jan 4, 2027". When the forecast drops below
-the account's minimum balance, the second half names the day it does and how
-low it goes ("Next 90 days: Below your $2,000.00 minimum from Jan 19, 2027,
-lowest $1,045.68"); with the forecast off, the first half stands alone. The
-change is the history's own, to today's balance: the forecast is not counted.
-Hover or focus it for its figures: the balance on the window's first day,
-today's balance and the change. A credit card or a loan charts what is owed
-on both sides of Today, so its line reads "most owed". On a phone or in a
-narrow window the line keeps only the forecast half, shortened, when the
-forecast is on. Selecting a day opens it in
-the register: a past day as its transactions, a day ahead as that day's
-expected rows. Under the chart,
+The figures above the chart show the change over the history, the lowest
+balance or most owed across the whole chart, and the ending balance when the
+forecast changes. They stack on a phone. Hover or focus the change for the
+opening and current balances behind it. Selecting a day opens
+its transactions or expected rows in the register. While Purser matches new
+bank rows after a sync or refetch, the chart retains the last completed
+forecast and requests an update. REST signals this interval with 503 and
+`detail.code` set to `forecast_updating`. Under the chart,
 **Upcoming and estimate details** lists each upcoming occurrence with how
 its amount is calculated and its certainty.
 

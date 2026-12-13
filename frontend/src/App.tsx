@@ -33,7 +33,9 @@ import Rules from "./pages/settings/Rules";
 import AiCategorization from "./pages/settings/AiCategorization";
 import MarketData from "./pages/settings/MarketData";
 import Holdings from "./pages/Holdings";
+import Holding from "./pages/Holding";
 import AgentsApi from "./pages/settings/AgentsApi";
+import AgentUiIntegration from "./pages/settings/AgentUiIntegration";
 import AskBefore from "./pages/settings/AskBefore";
 import Events from "./pages/settings/Events";
 import Tokens from "./pages/settings/Tokens";
@@ -58,6 +60,7 @@ const PAGE_TITLES: [string, string][] = [
 export function pageTitle(pathname: string): string | null {
   if (pathname === "/") return "Overview";
   if (pathname === "/accounts") return "Accounts";
+  if (/^\/accounts\/[^/]+\/holdings\/[^/]+$/.test(pathname)) return "Holding";
   if (pathname === "/settings" || pathname.startsWith("/settings/")) {
     const section = settingsSection(pathname);
     if (!section) return "Settings";
@@ -172,6 +175,7 @@ export default function App() {
         <Route path={ATTENTION_PAGE} element={<NeedsAttentionPage />} />
         <Route path="/accounts" element={<Accounts />} />
         <Route path="/accounts/:accountId" element={<AccountRegister />} />
+        <Route path="/accounts/:accountId/holdings/:symbol" element={<Holding />} />
         <Route path="/holdings" element={<Holdings />} />
         <Route path="/transactions" element={<Transactions />} />
         <Route path="/spending" element={<Spending />} />
@@ -194,6 +198,7 @@ export default function App() {
             <Route path="sign-ins" element={<Tokens part="sessions" />} />
             <Route path="events" element={<Events />} />
             <Route path="ask-before" element={<AskBefore />} />
+            <Route path="ui-integration" element={<AgentUiIntegration />} />
           </Route>
           <Route path="security" element={<Security />} />
           <Route path="users" element={<Users />} />

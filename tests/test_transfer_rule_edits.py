@@ -131,8 +131,8 @@ class TestRuleLinks:
         _sweep()
         links = client.get(f"/rules/{rule['id']}/links").json()
         assert [link["transaction_id"] for link in links] == [
-            _merged_into(migrated_engine, second[0]),
-            _merged_into(migrated_engine, first[0]),
+            second[0],
+            first[0],
         ]
         assert {link["kind"] for link in links} == {"merge"}
         listed = client.get("/rules").json()[0]

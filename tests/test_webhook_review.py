@@ -466,8 +466,21 @@ def test_a_backlog_larger_than_a_pass_drains_in_order(
 def test_the_lookups_use_the_events_entity_index(
     ledger: TestClient, migrated_engine: Engine
 ) -> None:
+    # On the few rows earlier tests leave, events_type and events_entity cost
+    # the same, and which one wins depended on the statistics those tests left
+    # (#1242). Give the planner the table a register has: many events of one
+    # type, each about its own entity. Statistics are transactional, so the
+    # rollback takes the rows and the ANALYZE away again.
     with migrated_engine.connect() as conn:
-        conn.execute(text("SET enable_seqscan = off"))
+        conn.execute(
+            text(
+                "INSERT INTO events (type, entity_type, entity_id, payload_enc)"
+                " SELECT 'transaction.posted', 'transaction', gen_random_uuid(), '\\x00'::bytea"
+                " FROM generate_series(1, 5000)"
+            )
+        )
+        conn.execute(text("ANALYZE events"))
+        conn.execute(text("SET LOCAL enable_seqscan = off"))
         plan = "\n".join(
             conn.execute(
                 text(

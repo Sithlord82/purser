@@ -547,7 +547,7 @@ class TestEdges:
         ).scalar_one()
         assert admin_client.get(f"/transactions/{reversal}").status_code == 200
         body = _history(admin_client, str(reversal))
-        assert body["transaction_id"] == str(reversal)
+        assert body["transaction_id"] == original
         assert body["created"]["source"] == "person"
         assert [c["detail"] for c in body["changes"]] == ["Shopping → Dining"]
         assert _history(admin_client, head)["changes"] == body["changes"]
@@ -656,7 +656,12 @@ class TestReviewFixes:
         undoing; the old entry answers with the same history."""
         raw = world["tokens"]["my-agent"]
         entry = _create(
-            admin_client, raw, status="expected", amount="-58.20", date=today().isoformat()
+            admin_client,
+            raw,
+            status="expected",
+            amount="-58.20",
+            date=today().isoformat(),
+            payee="Example Market",
         )
         bank = _bank_row(db_session)
         resp = admin_client.post("/matching/match", json={"expected_id": entry, "posted_id": bank})
@@ -887,7 +892,7 @@ class TestReleaseFixes1003:
             rows.append(_recategorize(admin_client, rows[-1], categories[i % 3], raw))
         for asked in (rows[-1], rows[40]):
             body = _history(admin_client, asked, raw, limit=1)
-            assert body["created"] is None, (asked, body["created"])
+            assert body["created"]["source"] == "person"
             assert body["may_be_incomplete"] is True
         body = _history(admin_client, original, raw, limit=1)
         assert body["created"]["source"] == "person" and body["created"]["channel"] == "ui"

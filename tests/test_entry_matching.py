@@ -25,6 +25,7 @@ from hypothesis import strategies as st
 from sqlalchemy import Engine, text
 
 from tests.conftest import ADMIN_SETUP, reset_db, today
+from tests.revision_rows import exact_revision, live_revision_id
 from tests.test_auto_match import _recommend
 from tests.test_hand_entry_settlement import (
     CHECKING,
@@ -96,8 +97,8 @@ class TestTheOnlyFitBothWays:
 
         stats = _run(client)
         assert (stats["auto_matched"], stats["proposed"], stats["unmatched"]) == (1, 0, 0)
-        detail = _detail(client, entry)
-        assert (detail["status"], detail["superseded_by"]) == ("void", bank)
+        detail = exact_revision(entry)
+        assert (detail["status"], detail["superseded_by_transaction_id"]) == ("void", bank)
         match = _live(entry)
         assert match is not None
         assert (match["state"], match["posted_id"], match["review_reason"]) == (
@@ -113,13 +114,13 @@ class TestTheOnlyFitBothWays:
         entry = _entry(client, amount="-21.00", payee=None, days=-1)
         bank = _feed(amount="-21.00", payee=BANK_TEXT)
         assert _run(client)["auto_matched"] == 1
-        assert _detail(client, entry)["superseded_by"] == bank
+        assert exact_revision(entry)["superseded_by_transaction_id"] == bank
 
     def test_a_bank_row_with_no_payee_settles_it(self, seeded: None, client: TestClient) -> None:
         entry = _entry(client, amount="-21.00", payee="Corner Cafe")
         bank = _feed(amount="-21.00", payee=None)
         assert _run(client)["auto_matched"] == 1
-        assert _detail(client, entry)["superseded_by"] == bank
+        assert exact_revision(entry)["superseded_by_transaction_id"] == bank
 
     def test_under_recommend_it_is_proposed_saying_so(
         self, seeded: None, client: TestClient
@@ -137,12 +138,12 @@ class TestTheOnlyFitBothWays:
             bank,
             "recommend",
         )
-        assert _detail(client, entry)["status"] == "expected"
+        assert _detail(client, entry)["status"] == "pending"
         # A second pass leaves the recommendation where it is.
         assert _run(client)["proposed"] == 0
         resp = client.post(f"/matching/{match['id']}/confirm")
         assert resp.status_code == 200, resp.text
-        assert _detail(client, entry)["superseded_by"] == bank
+        assert exact_revision(entry)["superseded_by_transaction_id"] == bank
 
     def test_an_uncleared_imported_row_follows_the_same_rule(
         self, seeded: None, client: TestClient, migrated_engine: Engine
@@ -158,7 +159,7 @@ class TestTheOnlyFitBothWays:
         )
         bank = _feed(amount="-120.00", payee="CHECK PAID", days_ago=0)
         assert _run(client)["auto_matched"] == 1
-        assert _detail(client, check)["superseded_by"] == bank
+        assert exact_revision(check)["superseded_by_transaction_id"] == bank
 
 
 class TestAnythingElseIsAReview:
@@ -174,7 +175,7 @@ class TestAnythingElseIsAReview:
         assert (stats["auto_matched"], stats["proposed"], stats["unmatched"]) == (0, 0, 1)
         assert _matches(entry) == []
         assert _match_cards(client) == []
-        assert _detail(client, entry)["status"] == "expected"
+        assert _detail(client, entry)["status"] == "pending"
 
     def test_the_opposite_sign_is_no_match(self, seeded: None, client: TestClient) -> None:
         entry = _entry(client, amount="-21.00", payee="City Power Co")
@@ -202,14 +203,14 @@ class TestAnythingElseIsAReview:
         # Never settled on its own, however many passes run.
         stats = _run(client)
         assert (stats["auto_matched"], stats["proposed"]) == (0, 0)
-        assert _detail(client, entry)["status"] == "expected"
+        assert _detail(client, entry)["status"] == "pending"
 
         # The person says it is not that row: the rejection is remembered,
         # the other row is the only fit left, and it settles.
         resp = client.post(f"/matching/{match['id']}/reject")
         assert resp.status_code == 200, resp.text
         assert _run(client)["auto_matched"] == 1
-        assert _detail(client, entry)["superseded_by"] == far
+        assert exact_revision(entry)["superseded_by_transaction_id"] == far
 
     def test_two_entries_for_one_row_are_a_card_and_a_second_row_makes_a_second_card(
         self, seeded: None, client: TestClient
@@ -238,7 +239,7 @@ class TestAnythingElseIsAReview:
             other,
             "ambiguous",
         )
-        assert _detail(client, first)["status"] == "expected"
+        assert _detail(client, first)["status"] == "pending"
 
     @pytest.mark.parametrize("recommend", [False, True])
     def test_two_identical_purchases_are_two_cards_until_a_person_decides_one(
@@ -277,7 +278,7 @@ class TestAnythingElseIsAReview:
         assert mine is not None
         resp = client.post(f"/matching/{mine['id']}/confirm")
         assert resp.status_code == 200, resp.text
-        assert _detail(client, first)["superseded_by"] == mine["posted_id"]
+        assert exact_revision(first)["superseded_by_transaction_id"] == mine["posted_id"]
 
         _run(client)
         left = _live(second)
@@ -285,10 +286,10 @@ class TestAnythingElseIsAReview:
         if recommend:
             # Held for approval, as every match is: still the same card.
             assert left["state"] == "proposed"
-            assert _detail(client, second)["status"] == "expected"
+            assert _detail(client, second)["status"] == "pending"
         else:
             assert left["state"] == "confirmed"
-            assert _detail(client, second)["superseded_by"] == left["posted_id"]
+            assert exact_revision(second)["superseded_by_transaction_id"] == left["posted_id"]
 
     def test_a_rival_whose_card_was_rejected_no_longer_contests_the_row(
         self, seeded: None, client: TestClient
@@ -304,8 +305,8 @@ class TestAnythingElseIsAReview:
         assert client.post(f"/matching/{card['id']}/reject").status_code == 200
 
         assert _run(client)["auto_matched"] == 1
-        assert _detail(client, second)["superseded_by"] == row
-        assert _detail(client, first)["status"] == "expected"
+        assert exact_revision(second)["superseded_by_transaction_id"] == row
+        assert _detail(client, first)["status"] == "pending"
 
     def test_a_rival_holding_a_returned_card_elsewhere_still_contests(
         self, seeded: None, client: TestClient
@@ -325,14 +326,15 @@ class TestAnythingElseIsAReview:
             for r in client.get("/matching/unmatched", params={"direction": "expected"}).json()
             if r["proposed_posted_id"] == row
         )
-        returned = _live(reopened)
+        reopened_revision = live_revision_id(reopened, role="occurrence")
+        returned = _live(reopened_revision)
         assert returned is not None and returned["review_reason"] == "returned"
 
         second = _entry(client, amount="-21.00", payee="Book Shop", days=0)
         other = _feed(amount="-21.00", payee=BANK_TEXT, days_ago=0)
         for _ in range(2):
             _run(client)
-        kept = _live(reopened)
+        kept = _live(reopened_revision)
         assert kept is not None
         assert (kept["id"], kept["state"], kept["posted_id"]) == (returned["id"], "proposed", row)
         card = _live(second)
@@ -419,7 +421,7 @@ class TestAnythingElseIsAReview:
             row,
             None,
         )
-        assert _detail(client, entry)["status"] == "expected"
+        assert _detail(client, entry)["status"] == "pending"
 
     def test_a_person_can_still_match_any_two_rows(self, seeded: None, client: TestClient) -> None:
         entry = _entry(client, amount="-21.00", payee="Corner Cafe")
@@ -427,7 +429,7 @@ class TestAnythingElseIsAReview:
         assert _run(client)["unmatched"] == 1
         resp = client.post("/matching/match", json={"expected_id": entry, "posted_id": bank})
         assert resp.status_code == 200, resp.text
-        assert _detail(client, entry)["superseded_by"] == bank
+        assert exact_revision(entry)["superseded_by_transaction_id"] == bank
         match = _live(entry)
         assert match is not None and match["variance"] == Decimal("-2.50")
 
@@ -477,7 +479,7 @@ class TestATwoLegBankRow:
         # A person's explicit match still pairs them.
         resp = client.post("/matching/match", json={"expected_id": entry, "posted_id": merged})
         assert resp.status_code == 200, resp.text
-        assert _detail(client, entry)["superseded_by"] == merged
+        assert exact_revision(entry)["superseded_by_transaction_id"] == merged
 
     def test_a_flat_entry_never_matches_a_transfer_typed_by_hand(
         self, seeded: None, client: TestClient
@@ -495,8 +497,11 @@ class TestATwoLegBankRow:
         )
         assert typed.status_code == 201, typed.text
         entry = _entry(client, amount="-200.00", payee="Garden Shop")
-        assert _run(client)["unmatched"] == 1
+        # The pending transfer looks for its own bank transfer; neither
+        # manual transaction can serve as the other's bank candidate.
+        assert _run(client)["unmatched"] == 2
         assert _matches(entry) == []
+        assert _matches(typed.json()["id"]) == []
 
     def test_a_transfer_entry_settles_against_the_merge_of_its_two_accounts(
         self, seeded: None, client: TestClient, migrated_engine: Engine
@@ -504,7 +509,7 @@ class TestATwoLegBankRow:
         merged = self._merged(client, migrated_engine)
         entry = self._transfer_entry(client)
         assert _run(client)["auto_matched"] == 1
-        assert _detail(client, entry)["superseded_by"] == merged
+        assert exact_revision(entry)["superseded_by_transaction_id"] == merged
 
     def test_a_transfer_entry_never_matches_a_transfer_to_another_account(
         self, seeded: None, client: TestClient, migrated_engine: Engine
@@ -527,7 +532,7 @@ class TestATwoLegBankRow:
         entry = self._transfer_entry(client)
         row = _feed(amount="-200.00", payee="ONLINE XFER")
         assert _run(client)["auto_matched"] == 1
-        assert _detail(client, entry)["superseded_by"] == row
+        assert exact_revision(entry)["superseded_by_transaction_id"] == row
 
     def test_a_flat_entry_is_no_rival_for_a_scheduled_transfers_merge(
         self, seeded: None, client: TestClient, migrated_engine: Engine
@@ -542,6 +547,7 @@ class TestATwoLegBankRow:
                 "rrule": "FREQ=MONTHLY",
                 "dtstart": today().isoformat(),
                 "amount": "-200.00",
+                "autopost_policy": "wait_for_match",
                 "memo": "Monthly saving",
             },
         )
@@ -550,11 +556,11 @@ class TestATwoLegBankRow:
         entry = _entry(client, amount="-200.00", payee="Garden Shop", days=-1)
         merged = self._merged(client, migrated_engine)
 
-        stats = _run(client)
-        assert (stats["auto_matched"], stats["proposed"]) == (1, 0), stats
         match = _live(occurrence["transaction_id"])
         assert match is not None
-        assert (match["state"], match["posted_id"]) == ("confirmed", merged)
+        assert (match["state"], match["posted_id"]) == ("confirmed", live_revision_id(merged))
+        stats = _run(client)
+        assert (stats["auto_matched"], stats["proposed"]) == (0, 0), stats
         assert _matches(entry) == []
 
 
@@ -613,7 +619,7 @@ class TestATransferEntryWithAFeedOnOneSide:
         _connect(CHECKING, SAVINGS)
         row = _feed(amount="-60.00", payee="ONLINE XFER")
         assert _run(client)["auto_matched"] == 1
-        assert _detail(client, entry)["superseded_by"] == row
+        assert exact_revision(entry)["superseded_by_transaction_id"] == row
 
     def test_it_still_settles_against_a_transfer_between_its_two_accounts(
         self, seeded: None, client: TestClient, migrated_engine: Engine
@@ -627,7 +633,10 @@ class TestATransferEntryWithAFeedOnOneSide:
         )
         assert resp.status_code == 200, resp.text
         assert _run(client)["auto_matched"] == 1
-        assert _detail(client, entry)["superseded_by"] == resp.json()["merged_transaction_id"]
+        assert (
+            exact_revision(entry)["superseded_by_transaction_id"]
+            == resp.json()["merged_transaction_id"]
+        )
 
     def test_it_is_no_rival_for_a_flat_entrys_row(self, seeded: None, client: TestClient) -> None:
         self._transfer_entry(client)
@@ -635,7 +644,7 @@ class TestATransferEntryWithAFeedOnOneSide:
         purchase = _entry(client, amount="-60.00", payee="Garden Shop")
         row = _feed(amount="-60.00", payee=BANK_TEXT)
         assert _run(client)["auto_matched"] == 1
-        assert _detail(client, purchase)["superseded_by"] == row
+        assert exact_revision(purchase)["superseded_by_transaction_id"] == row
 
 
 class TestTheEntryMatchWindow:
@@ -652,7 +661,7 @@ class TestTheEntryMatchWindow:
         bank = _feed(amount="-21.00", payee=BANK_TEXT, days_ago=0)
         stats = _run(client)
         assert stats["auto_matched"] == (1 if settles else 0)
-        assert _detail(client, entry)["superseded_by"] == (bank if settles else None)
+        assert exact_revision(entry)["superseded_by_transaction_id"] == (bank if settles else None)
 
     def test_the_widest_window_stops_at_14_days(self, seeded: None, client: TestClient) -> None:
         _window(client, 14)
@@ -667,7 +676,7 @@ class TestTheEntryMatchWindow:
         entry = _entry(client, amount="-21.00", payee="Corner Cafe", days=0)
         bank = _feed(amount="-21.00", payee=BANK_TEXT, days_ago=5)
         assert _run(client)["auto_matched"] == 1
-        assert _detail(client, entry)["superseded_by"] == bank
+        assert exact_revision(entry)["superseded_by_transaction_id"] == bank
 
     def test_the_setting_reads_writes_and_resets(self, admin_client: TestClient) -> None:
         assert admin_client.get("/config").json()["values"]["entry_match_days"] == 5
@@ -790,11 +799,11 @@ def test_a_proposal_made_under_the_earlier_score_is_judged_by_the_rule(
     if settles:
         assert stats["auto_matched"] == 1
         assert match["state"] == "confirmed"
-        assert _detail(client, entry)["superseded_by"] == bank
+        assert exact_revision(entry)["superseded_by_transaction_id"] == bank
     else:
         assert (stats["auto_matched"], stats["proposed"]) == (0, 0)
         assert (match["state"], match["review_reason"]) == ("proposed", "payee")
-        assert _detail(client, entry)["status"] == "expected"
+        assert _detail(client, entry)["status"] == "pending"
 
 
 def test_a_proposal_is_never_made_for_a_row_a_person_rejected(
@@ -813,7 +822,7 @@ def test_a_proposal_is_never_made_for_a_row_a_person_rejected(
     assert (stats["proposed"], stats["unmatched"]) == (0, 1)
     assert [m["state"] for m in _matches(entry)] == ["rejected"]
     assert uuid.UUID(entry)  # the entry is still open, for the person to match or delete
-    assert _detail(client, entry)["status"] == "expected"
+    assert _detail(client, entry)["status"] == "pending"
 
 
 # ---------------------------------------------------------------------------

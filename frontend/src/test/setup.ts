@@ -24,8 +24,20 @@ export const DEFAULT_CLOCK = { ledger_today: "2026-11-17", timezone: "UTC" };
 // page offer to send rows to the AI for categorization (#776, #1046): AI
 // categorization is off unless a test routes its own.
 beforeEach(() => {
+  // AppShell connects only in the browser. Tests can drive their own socket.
+  vi.stubGlobal("WebSocket", class {
+    close() {}
+  });
   mockApi({
     "GET /clock": ok(DEFAULT_CLOCK),
+    "GET /agent-requests/summary": ok({
+      queued: 0, claimed: 0, answered_unseen: 0,
+      agent: { state: "never", name: "Agent", icon_url: null, last_heard_at: null, token_name: null },
+    }),
+    "GET /config/agent-ui": ok({
+      agent_ui_enabled: true, agent_ui_name: "", agent_ui_icon: null, agent_ui_expire_days: 7,
+      public_url: "https://purser.example.com",
+    }),
     "GET /attention/summary": ok(attentionSummaryOut()),
     "GET /categorize/status": ok(categorizeStatus()),
   });
@@ -35,6 +47,7 @@ afterEach(() => {
   // Unmount explicitly: Testing Library only auto-cleans when the test
   // runner's globals are enabled, and this config keeps them off.
   cleanup();
+  vi.unstubAllGlobals();
   const missed = resetApiMock();
   if (missed.length > 0) {
     throw new Error(`API calls without a mockApi() route: ${missed.join(", ")}`);

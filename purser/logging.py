@@ -166,6 +166,9 @@ def configure_logging(level: str = "INFO") -> None:
     # write access secrets to the container logs.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
+    # WebSocket transport traces can include Authorization and auth frames.
+    uvicorn_protocol = logging.getLogger("uvicorn.error")
+    uvicorn_protocol.setLevel(max(logging.INFO, uvicorn_protocol.getEffectiveLevel()))
     for handler in logging.getLogger().handlers:
         if not any(isinstance(f, DatabaseErrorFilter) for f in handler.filters):
             handler.addFilter(DatabaseErrorFilter())

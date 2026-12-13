@@ -1617,7 +1617,10 @@ def _apply_history(
     skipped_not_trade_account = 0
     skipped_not_a_transfer = 0
     # The "not a transfer" memory, read once for the whole run (#386 review).
+    from purser import matching
+
     pairs = transfers_service.SuppressedPairs()
+    holds = matching.scheduled_transfer_holds(session) if rule.type == TYPE_CATEGORIZE else {}
     # A text predicate's candidates come from the search text cache; every
     # other live row cannot match it, so it is counted as scanned unread.
     text_candidates = _text_candidates(session, loaded.predicate)
@@ -1633,6 +1636,8 @@ def _apply_history(
         for tx in batch:
             candidate = _candidate_of(tx)
             if candidate is None or not core_rules.matches(loaded.predicate, candidate):
+                continue
+            if tx.id in holds:
                 continue
             if rule.type == TYPE_CATEGORIZE and transfers_service.is_transfer(tx):
                 # A transfer cannot take a category (decision 62's shapes): a
@@ -1672,9 +1677,10 @@ def _apply_history(
             if (
                 rule.type == TYPE_CATEGORIZE
                 and rule.category_id is not None
-                and transfers_service.machine_answer_refused(
+                and transfers_service.machine_answer_refusal(
                     session, tx, rule.category_id, pairs=pairs
                 )
+                is not None
             ):
                 # An '[account]' target whose counterpart for this row is the
                 # other side of a pair a person said is not a transfer: the
@@ -1718,6 +1724,9 @@ def _apply_history(
             counted = "posted" if tx.status == "posted" else "pending"
             if not dry_run and rule.category_id is not None:
                 try:
+                    ledger_service.lock_rows(session, [tx], skip_locked=True)
+                    if matching.scheduled_transfer_holds(session, only=[tx.id]):
+                        continue
                     categorize_service._apply_category(
                         session,
                         tx,
@@ -1738,7 +1747,7 @@ def _apply_history(
                     # transfer (#386 review). Nothing was written for it.
                     result["skipped_not_a_transfer"] += 1
                     continue
-                except ledger_service.RowBusy:
+                except (ledger_service.RowBusy, ledger_service.RowChanged):
                     # The '[account]' conversion met a row another writer
                     # holds (a sale linking it, decision 103): it stays as it
                     # is, and the count says what was applied.

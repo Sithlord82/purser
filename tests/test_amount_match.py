@@ -28,6 +28,7 @@ from sqlalchemy.exc import IntegrityError
 
 from purser.core import matching as core
 from tests.conftest import today
+from tests.revision_rows import live_revision_id
 from tests.test_matching import _imported
 from tests.test_mcp import LiveServer, _mcp_call
 
@@ -68,6 +69,7 @@ def _schedule(client: TestClient, rrule: str = "FREQ=MONTHLY", **fields: Any) ->
         "amount_type": "estimated",
         "estimate_basis": "last",
         "amount": "-180.00",
+        "autopost_policy": "wait_for_match",
         "payee": PAYEE,
         **fields,
     }
@@ -322,7 +324,8 @@ class TestTheMatcher:
         proposal = _match_row(migrated_engine, bank)
         resp = client.patch(f"/transactions/{bank}", json={"category": "expenses.utilities"})
         assert resp.status_code == 200, resp.text
-        replacement = resp.json()["id"]
+        assert resp.json()["id"] == bank
+        replacement = live_revision_id(bank)
         other = client.post(
             "/transactions",
             json={
@@ -473,7 +476,8 @@ class TestBackToReview:
         assert _decide(client, card["id"], "reject").status_code == 200
         resp = client.patch(f"/transactions/{bank}", json={"category": "expenses.utilities"})
         assert resp.status_code == 200, resp.text
-        replacement = resp.json()["id"]
+        assert resp.json()["id"] == bank
+        replacement = live_revision_id(bank)
         assert replacement != bank
         other = client.post(
             "/transactions",

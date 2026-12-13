@@ -44,12 +44,13 @@ def _frontmatter(path: Path) -> tuple[dict[str, Any], str]:
     return data, text[match.end() :]
 
 
-def test_the_seven_skills_are_served() -> None:
+def test_the_eight_skills_are_served() -> None:
     assert SERVED_NAMES == [
         "bills-and-card-statements",
         "brokerage-holdings",
         "budgets",
         "hand-valued-assets",
+        "purser-ui",
         "splits-and-paychecks",
         "watch-for-events",
         "weekly-review",

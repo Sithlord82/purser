@@ -304,17 +304,15 @@ class TestTransfers:
 
 class TestPassInvariants:
     @pytest.mark.parametrize("option", ["recommend", "when_certain"])
-    def test_a_pass_never_moves_a_real_balance(
+    def test_a_pass_counts_confirmed_pairs_once(
         self,
         seeded: None,  # noqa: F811
         client: TestClient,
         migrated_engine: Engine,
         option: str,
     ) -> None:
-        """Matching settles what was expected against what the bank sent: it
-        never moves a real account's balance, whatever the option. Under
-        Recommend it confirms nothing on its own; a second pass changes
-        nothing."""
+        """Confirmation leaves only the bank amount. Recommend leaves both
+        rows open. A second pass preserves the first pass's balance."""
         if option == "recommend":
             _recommend(client)
         # Three unlike bills (payee and amount), so no bank row is as likely
@@ -332,12 +330,15 @@ class TestPassInvariants:
 
         stats = _run(client)
 
-        assert _balances(migrated_engine) == before
+        after = _balances(migrated_engine)
+        assert after == (
+            before if option == "recommend" else {"assets.checking": Decimal("-317.75")}
+        )
         settled = stats["rule_confirmed"] + stats["auto_matched"]
         assert settled == (0 if option == "recommend" else 3), stats
         again = _run(client)
         assert again["rule_confirmed"] + again["auto_matched"] + again["proposed"] == 0, again
-        assert _balances(migrated_engine) == before
+        assert _balances(migrated_engine) == after
 
 
 # --------------------------------------------------------------------------
@@ -445,7 +446,7 @@ def test_migration_maps_the_old_setting_once(
 
 
 class TestMachineAccountAnswers:
-    """A categorize rule or an AI answer naming a real account converts the
+    """A categorize rule naming a real account converts the
     row to a transfer; under "Recommend" one that would merge it with
     another bank row counts as no answer, and the pair waits as its card."""
 
@@ -496,40 +497,6 @@ class TestMachineAccountAnswers:
         assert _categorize_pass()["rule"] == 1
         merged = _merged_into(migrated_engine, in_id)
         assert merged is not None and _merged_into(migrated_engine, out_id) is not None
-
-    def test_an_ai_answer_naming_the_card_is_refused_and_says_why(
-        self,
-        accounts: None,
-        client: TestClient,
-        migrated_engine: Engine,
-    ) -> None:
-        import uuid
-
-        from purser import appsettings, categorize, db, transfers
-        from purser.ai_providers import Suggestion
-        from purser.models import Transaction
-
-        out_id, _ = _pair(client, migrated_engine, "250.00", 3, 2)
-        answer = Suggestion(category_path=f"[{CARD}]", confidence=0.99, model="synthetic")
-        with db.get_sessionmaker()() as session:
-            row = session.get(Transaction, uuid.UUID(out_id))
-            assert row is not None
-            settings = appsettings.effective()
-            assert (
-                categorize._judge(
-                    session, settings, row, answer, transfers.SuppressedPairs()
-                ).category
-                is not None
-            )
-        _recommend(client)
-        with db.get_sessionmaker()() as session:
-            row = session.get(Transaction, uuid.UUID(out_id))
-            assert row is not None
-            verdict = categorize._judge(
-                session, appsettings.effective(), row, answer, transfers.SuppressedPairs()
-            )
-        assert verdict.category is None
-        assert verdict.reason is not None and "Recommend" in verdict.reason
 
 
 class TestSwitchingBack:

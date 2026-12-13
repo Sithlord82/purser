@@ -122,8 +122,13 @@ export function areaPath(line: string, pts: [number, number][], baseline: number
 
 /** Scales and paths for `points` (already in the plotted sign) inside `box`.
  * `references` (a floor, zero) widen the value range so they stay visible. */
-export function chartGeometry(points: ChartPoint[], box: ChartBox, references: string[] = []): ChartGeometry {
-  const values = [...points.map((p) => p.balance), ...references];
+export function chartGeometry(
+  points: ChartPoint[],
+  box: ChartBox,
+  references: string[] = [],
+  otherPoints: ChartPoint[] = [],
+): ChartGeometry {
+  const values = [...points.map((p) => p.balance), ...otherPoints.map((p) => p.balance), ...references];
   const lo = values.reduce((a, b) => (compareMoney(b, a) < 0 ? b : a), values[0] ?? "0");
   const hi = values.reduce((a, b) => (compareMoney(b, a) > 0 ? b : a), values[0] ?? "0");
   const { width, height, pad } = box;
@@ -139,8 +144,9 @@ export function chartGeometry(points: ChartPoint[], box: ChartBox, references: s
   const y = (value: string) => pad.t + (1 - (plotCoordinate(value) - vMin) / (vMax - vMin)) * innerH;
 
   const days = points.map((p) => dayNumber(p.date));
-  const first = days[0] ?? 0;
-  const last = days[days.length - 1] ?? first;
+  const otherDays = otherPoints.map((p) => dayNumber(p.date));
+  const first = otherDays.reduce((a, b) => Math.min(a, b), days[0] ?? 0);
+  const last = otherDays.reduce((a, b) => Math.max(a, b), days[days.length - 1] ?? first);
   const innerW = width - pad.l - pad.r;
   const xOfDay = (day: number) => pad.l + (last === first ? innerW : ((day - first) / (last - first)) * innerW);
   const xy = points.map((p, i): [number, number] => [xOfDay(days[i]), y(p.balance)]);

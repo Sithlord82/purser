@@ -436,8 +436,10 @@ the other side of a pair you said is not a transfer, a row whose pair is not
 the only candidate of both its sides (the row, or its counterpart or waiting
 transfer, has another candidate inside the transfer window: the pairs wait as
 cards), or, while matching is set to **Recommend**, a row it would link with
-another bank row or join to a transfer, or one whose `[account]` has its own
-bank feed (that pair waits as its card), reported as `skipped_not_a_transfer`. That is the one count where the real run can
+another bank row or join to a transfer. Under either option a row waits
+when the synced `[account]` still needs to supply its own bank row.
+Apply-history reports these skips as `skipped_not_a_transfer` and leaves
+rows held for scheduled transfers out of the run. The transfer skip count can
 differ from its dry run: when an earlier row of the same run takes the
 counterpart a later row would have paired with, the later row is skipped as
 it is applied and counted there instead.
@@ -471,7 +473,7 @@ person's yes the link takes `create_rule=true`.
 
 - [Manage transfers](../../how-to/transfers/) — the bracket sugar and manual linking
 - [Categories](../../explanation/categories/) — why a category is an account
-- [Suggestions inbox](../../how-to/suggestions/) — where a confirm's proposed pair rule waits
+- [Link these automatically from now on](../../how-to/transfers/#link-these-automatically-from-now-on) — the rule a link offers as you make it
 - [`DESIGN.md`](https://github.com/mlamoure/purser/blob/main/DESIGN.md)
   sections 5 (matching), 7.1 (import order) and 11 (optional AI), plus decisions 46,
   66 and 67

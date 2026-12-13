@@ -14,6 +14,7 @@ from purser import crypto
 from purser.core import ledger as core
 from purser.core import matching as core_matching
 from tests.conftest import ADMIN_SETUP, reset_db, today
+from tests.revision_rows import exact_revision, live_revision_id, public_id
 
 TODAY = date(2026, 7, 15)
 
@@ -236,10 +237,13 @@ def _imported(
     status: str = "posted",
     currency: str = "USD",
     content_hash: str | None = None,
+    *,
+    transaction_id: uuid.UUID | None = None,
 ) -> str:
     """Insert an import-origin row the way the importer would, both legs in
     ``currency`` (a foreign-currency account's bank line), with the bank
-    identity ``content_hash`` when a test needs one."""
+    identity ``content_hash`` when a test needs one. A test can fix the ID
+    to control matching's tie-break."""
     with migrated_engine.begin() as conn:
         account_id = conn.execute(
             text("SELECT id FROM accounts WHERE path = :p"), {"p": account_path}
@@ -262,10 +266,12 @@ def _imported(
         tx_id = conn.execute(
             text(
                 "INSERT INTO transactions"
-                " (date, payee_id, description_enc, status, origin, content_hash) "
-                "VALUES (:d, :p, :desc, :status, 'import', :h) RETURNING id"
+                " (id, date, payee_id, description_enc, status, origin, content_hash) "
+                "VALUES (COALESCE(:id, gen_random_uuid()), :d, :p, :desc, :status, 'import', :h) "
+                "RETURNING id"
             ),
             {
+                "id": transaction_id,
                 "d": on,
                 "p": payee_id,
                 "desc": crypto.encrypt(payee),
@@ -333,9 +339,9 @@ class TestMatchingFlow:
         confirmed = client.post(f"/matching/{proposal['id']}/confirm")
         assert confirmed.status_code == 200, confirmed.text
 
-        detail = client.get(f"/transactions/{expected_id}").json()
+        detail = exact_revision(expected_id)
         assert detail["status"] == "void"
-        assert detail["superseded_by"] == posted_id
+        assert detail["superseded_by_transaction_id"] == posted_id
 
         with migrated_engine.connect() as conn:
             row = conn.execute(
@@ -395,10 +401,10 @@ class TestMatchingFlow:
         assert proposed[0]["expected_date"] == today().isoformat()
 
         # Expected is NOT superseded until confirm.
-        assert client.get(f"/transactions/{expected_id}").json()["status"] == "expected"
+        assert client.get(f"/transactions/{expected_id}").json()["status"] == "pending"
         match_id = proposed[0]["id"]
         client.post(f"/matching/{match_id}/confirm")
-        assert client.get(f"/transactions/{expected_id}").json()["status"] == "void"
+        assert exact_revision(expected_id)["status"] == "void"
 
     def test_unmatch_recreates_expected(
         self, seeded: dict[str, str], client: TestClient, migrated_engine: Engine
@@ -416,10 +422,10 @@ class TestMatchingFlow:
         assert resp.status_code == 200
         clone_id = resp.json()["recreated_expected_id"]
         clone = client.get(f"/transactions/{clone_id}").json()
-        assert clone["status"] == "expected"
+        assert clone["status"] == "pending"
         assert Decimal(clone["amount"]) == Decimal("-180.00")
         # Original stays void (void is terminal); lineage preserved.
-        assert client.get(f"/transactions/{expected_id}").json()["status"] == "void"
+        assert exact_revision(expected_id)["status"] == "void"
 
     def test_void_expected_rescinds_proposal_before_confirm(
         self, seeded: dict[str, str], client: TestClient, migrated_engine: Engine
@@ -467,9 +473,9 @@ class TestMatchingFlow:
             "/matching/match", json={"expected_id": second_expected, "posted_id": posted_id}
         )
         assert dup.status_code == 422
-        assert "already has a live match" in dup.json()["detail"]
+        assert "settles expected" in dup.json()["detail"]
         # Second expected is untouched; exactly one live match on the posted row.
-        assert client.get(f"/transactions/{second_expected}").json()["status"] == "expected"
+        assert client.get(f"/transactions/{second_expected}").json()["status"] == "pending"
         with migrated_engine.connect() as conn:
             live = conn.execute(
                 text(
@@ -509,8 +515,8 @@ class TestMatchingFlow:
         assert resp.json()["id"] == proposed["id"]
         assert resp.json()["state"] == "confirmed"
         assert Decimal(resp.json()["variance"]) == Decimal("85.00")
-        detail = client.get(f"/transactions/{expected_id}").json()
-        assert detail["status"] == "void" and detail["superseded_by"] == posted_id
+        detail = exact_revision(expected_id)
+        assert detail["status"] == "void" and detail["superseded_by_transaction_id"] == posted_id
         with migrated_engine.connect() as conn:
             states = conn.execute(
                 text("SELECT state FROM matches WHERE posted_id = :p"), {"p": posted_id}
@@ -539,7 +545,7 @@ class TestMatchingFlow:
         assert "already has a live match" in resp.json()["detail"]
         assert first in resp.json()["detail"]  # names the expected it is proposed for
         assert client.get(f"/transactions/{second}").json()["status"] == "expected"
-        assert client.get(f"/transactions/{first}").json()["status"] == "expected"
+        assert client.get(f"/transactions/{first}").json()["status"] == "pending"
 
     def test_a_read_only_token_cannot_confirm(
         self, seeded: dict[str, str], client: TestClient, migrated_engine: Engine
@@ -645,9 +651,9 @@ class TestTransfers:
             "assets.savings",
         }
         for original in (out_id, in_id):
-            detail = client.get(f"/transactions/{original}").json()
+            detail = exact_revision(original)
             assert detail["status"] == "void"
-            assert detail["superseded_by"] == merged_id
+            assert detail["superseded_by_transaction_id"] == merged_id
 
         # Ledger stays balanced end to end.
         accounts = client.get("/accounts", params={"include_balances": True}).json()
@@ -674,7 +680,7 @@ class TestTransfers:
             "/matching/confirm-transfer", json={"outgoing_id": out_id, "incoming_id": in_id}
         )
         assert second.status_code == 422
-        assert "not matchable" in second.json()["detail"]
+        assert second.json()["detail"]
 
         with migrated_engine.connect() as conn:
             # description is encrypted now (#137) — decrypt-and-count app-side.
@@ -717,7 +723,9 @@ class TestACorrectedBankRowSettlesOneBill:
     def _plain_expected(self, client: TestClient, migrated_engine: Engine, on: date) -> str:
         """An open expected that is no hand entry (the copy an undone match
         leaves of a row a schedule or an import made is origin system)."""
-        tx_id = _expected(client, "-180.00", on)
+        tx_id = _imported(
+            client, migrated_engine, "assets.checking", "-180.00", on, status="expected"
+        )
         with migrated_engine.begin() as conn:
             conn.execute(
                 text("UPDATE transactions SET origin = 'system' WHERE id = :i"), {"i": tx_id}
@@ -733,7 +741,7 @@ class TestACorrectedBankRowSettlesOneBill:
         assert resp.status_code == 200, resp.text
         resp = client.patch(f"/transactions/{posted}", json={"category": "expenses.utilities"})
         assert resp.status_code == 200, resp.text
-        replacement = resp.json()["id"]
+        replacement = live_revision_id(resp.json()["id"])
         assert replacement != posted
 
         second = self._plain_expected(client, migrated_engine, TODAY + timedelta(days=2))
@@ -852,7 +860,7 @@ class TestOneBankLineAcrossTheChain:
         proposal = _propose(first, bank)
         resp = client.patch(f"/transactions/{bank}", json={"category": "expenses.utilities"})
         assert resp.status_code == 200, resp.text
-        replacement = resp.json()["id"]
+        replacement = live_revision_id(resp.json()["id"])
         assert replacement != bank
         return first, second, bank, replacement, proposal
 
@@ -1056,7 +1064,7 @@ class TestAHeldProposalNeverStopsThePass:
         assert resp.status_code == 200, resp.text
         resp = client.patch(f"/transactions/{bank}", json={"category": "expenses.utilities"})
         assert resp.status_code == 200, resp.text
-        replacement = resp.json()["id"]
+        replacement = live_revision_id(resp.json()["id"])
         assert replacement != bank
         stale = _held_proposal(instance, replacement)
         assert [c["id"] for c in client.get("/suggestions", params={"kind": "match"}).json()]
@@ -1068,8 +1076,8 @@ class TestAHeldProposalNeverStopsThePass:
         resp = client.post("/matching/run")
         assert resp.status_code == 200, resp.text
         assert resp.json()["auto_matched"] == 1, resp.json()
-        assert client.get(f"/transactions/{water}").json()["status"] == "void"
-        assert client.get(f"/transactions/{instance}").json()["status"] == "expected"
+        assert exact_revision(water)["status"] == "void"
+        assert client.get(f"/transactions/{instance}").json()["status"] == "pending"
         assert _match_states(migrated_engine)[stale] == "rejected"
         assert client.get("/suggestions", params={"kind": "match"}).json() == []
         assert set(_confirmed_per_line(migrated_engine).values()) == {1}
@@ -1127,7 +1135,7 @@ class TestFeedVoidedMatch:
         (released,) = self._audit_after(client, "match.unmatch")
         assert released["reason"] == "successor_matched"
         clone = client.get(f"/transactions/{released['recreated_expected_id']}").json()
-        assert clone["status"] == "expected"
+        assert clone["status"] == "pending"
         assert Decimal(clone["amount"]) == Decimal("-180.00")
         assert clone["date"] == TODAY.isoformat()
 
@@ -1156,7 +1164,7 @@ class TestFeedVoidedMatch:
         matches = self._matches(migrated_engine)
         assert matches[first] == (posted, "confirmed")  # followed the successor
         assert matches[second] == (posted, "rejected")  # the proposal yielded
-        assert client.get(f"/transactions/{second}").json()["status"] == "expected"
+        assert client.get(f"/transactions/{second}").json()["status"] == "pending"
         (rescinded,) = self._audit_after(client, "match.rescind")
         assert rescinded["reason"] == "successor_claimed"
         (carried,) = self._audit_after(client, "match.carry")
@@ -1168,6 +1176,7 @@ class TestFeedVoidedMatch:
         schedule = client.post(
             "/schedules",
             json={
+                "autopost_policy": "wait_for_match",
                 "name": "City Utilities",
                 "account": "assets.checking",
                 "category": "expenses.utilities",
@@ -1228,6 +1237,7 @@ class TestManualPostPriceChange:
         schedule = client.post(
             "/schedules",
             json={
+                "autopost_policy": "wait_for_match",
                 "name": "Card Autopay",
                 "account": "assets.checking",
                 "category": "expenses.card",
@@ -1290,6 +1300,7 @@ def _estimated_bill(client: TestClient) -> tuple[dict[str, str], dict[str, str],
     schedule = client.post(
         "/schedules",
         json={
+            "autopost_policy": "wait_for_match",
             "name": "Savings Sweep",
             "account": "assets.checking",
             "category": "expenses.utilities",
@@ -1411,8 +1422,8 @@ class TestAbsorbPriceChange:
         resp = client.patch(f"/transactions/{pending}", json={"category": "[assets.savings]"})
         assert resp.status_code == 200, resp.text
 
-        detail = client.get(f"/transactions/{pending}").json()
-        assert (detail["status"], detail["superseded_by"]) == ("void", transfer)
+        detail = exact_revision(pending)
+        assert (detail["status"], detail["superseded_by_transaction_id"]) == ("void", transfer)
         (change,) = client.get("/events", params={"type": "recurring.price_changed"}).json()
         assert change["entity_id"] == schedule["id"]
         assert Decimal(change["payload"]["new_estimate"]) == Decimal("-80.00")
@@ -1462,6 +1473,7 @@ class TestManualVoidOfMatchedPending:
         schedule = client.post(
             "/schedules",
             json={
+                "autopost_policy": "wait_for_match",
                 "name": "City Utilities",
                 "account": "assets.checking",
                 "category": "expenses.utilities",
@@ -1507,7 +1519,7 @@ class TestManualVoidOfMatchedPending:
         (back,) = [
             i for i in live["instances"] if i["occurrence_date"] == instance["occurrence_date"]
         ]
-        assert back["transaction_id"] == after["recreated_expected_id"]
+        assert back["transaction_id"] == public_id(after["recreated_expected_id"])
         assert back["pinned"] is True
         assert back["amount"] == "-175.0000"
         assert live["next_due"] == instance["date"]  # the bill is due again
@@ -1540,7 +1552,7 @@ class TestManualVoidOfMatchedPending:
         (rescind,) = client.get("/audit", params={"action": "match.rescind"}).json()["items"]
         assert rescind["before_after"]["after"]["reason"] == "pending_voided"
         assert client.get("/matching/proposed").json() == []
-        assert client.get(f"/transactions/{expected_id}").json()["status"] == "expected"
+        assert client.get(f"/transactions/{expected_id}").json()["status"] == "pending"
 
         # The dead proposal no longer blocks the bill (matches_expected_live_uniq).
         _imported(

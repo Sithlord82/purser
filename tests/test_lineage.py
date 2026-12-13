@@ -20,6 +20,7 @@ import purser.db
 from purser import lineage
 from purser.models import Transaction
 from tests.conftest import today
+from tests.revision_rows import live_revision_id
 from tests.test_matching import _imported
 from tests.test_transfer_pair_suggestions import (  # noqa: F401 (fixture re-export)
     CHECKING,
@@ -57,7 +58,7 @@ def _edit(client: TestClient, tx_id: str, payee: str) -> str:
     """A register edit of a posted row: reversal + replacement (origin human)."""
     resp = client.patch(f"/transactions/{tx_id}", json={"payee": payee})
     assert resp.status_code == 200, resp.text
-    return str(resp.json()["id"])
+    return live_revision_id(resp.json()["id"])
 
 
 def test_a_correction_chain_and_a_posted_succession(

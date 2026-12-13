@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from purser import audit, clock
+from purser import audit, clock, due_entries
 from purser.admin import security
 from purser.core import certainty
 from purser.ledger import LedgerError
@@ -470,8 +470,14 @@ def update(
     from purser import ledger, schedules
 
     _validate(change, token)
+    candidate = ledger.get_transaction(session, tx_id)
+    new_date = change.date.value if change.date else None
+    if due_entries.is_plan(candidate) and candidate.schedule_id is not None:
+        if new_date is not None:
+            due_entries.lock_entry_accounts(session, candidate)
+        due_entries.lock_schedule(session, candidate.schedule_id)
     tx = ledger.lock_transaction(session, tx_id)
-    if tx.schedule_id is None or tx.status != "expected" or tx.superseded_by is not None:
+    if tx.schedule_id is None or not due_entries.is_plan(tx):
         raise LedgerError("not a live schedule occurrence")
     schedule = schedules.get_schedule(session, tx.schedule_id)
     before = describe(session, tx)
@@ -490,8 +496,9 @@ def update(
             tx_id=tx.id,
             token=token,
             amount=change.amount.value if change.amount else None,
-            date=change.date.value if change.date else None,
+            date=new_date,
             account_ref=str(schedule.account_id),
+            enter_due=False,
         )
         tx.schedule_pinned_at = old_pin  # dimension protection replaces a new blanket pin
     if change.amount and change.amount.value is not None and change.amount.value != old_amount:
@@ -517,6 +524,8 @@ def update(
         before=before,
         after=after,
     )
+    if new_date is not None:
+        due_entries.enter_edited_occurrence(session, tx, schedule, token)
     return after
 
 
@@ -540,7 +549,7 @@ def slot_holder(session: Session, schedule_id: uuid.UUID, slot: date) -> Transac
         select(Transaction)
         .where(Transaction.schedule_id == schedule_id, Transaction.occurrence_date == slot)
         .order_by(
-            (Transaction.status == "expected").desc(),
+            due_entries.open_clause().desc(),
             Transaction.superseded_by.is_(None).desc(),
             Transaction.created_at.desc(),
         )
@@ -660,7 +669,7 @@ def update_slot(
     from purser import schedules
 
     _validate(change, token)
-    schedule = schedules.get_schedule(session, schedule_id)
+    schedule = schedules.get_schedule(session, schedule_id, lock=True)
     tx = slot_holder(session, schedule.id, slot)
     if tx is None:
         lock_slots(session, schedule_id)
@@ -668,7 +677,7 @@ def update_slot(
         session.refresh(schedule)
         tx = slot_holder(session, schedule.id, slot)
     if tx is not None:
-        if tx.status != "expected" or tx.superseded_by is not None:
+        if not due_entries.is_plan(tx):
             raise LedgerError(
                 f"slot {slot} is settled or skipped (transaction {tx.id}); "
                 "read it with its transaction_id"

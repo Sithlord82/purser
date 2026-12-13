@@ -438,13 +438,13 @@ class TestLinks:
         assert summary["matches_released"] == 1 and summary["transactions_deleted"] == 1
         assert summary["lineage_nulled"] == 1
         with get_sessionmaker()() as session:
-            # The bill the retired row settled is expected again.
+            # The due manual transaction that the retired row settled counts again.
             recreated = session.execute(
                 select(Transaction)
                 .join(Posting, Posting.transaction_id == Transaction.id)
                 .where(
                     Posting.account_id == ledger.account_by_path(session, CARD).id,
-                    Transaction.status == "expected",
+                    Transaction.status == "pending",
                 )
             ).scalar_one()
             assert recreated.description == "synthetic bill"
@@ -495,14 +495,14 @@ class TestLinks:
         summary = _purge([retired_at], unlink=True, include_corrections=True)
         assert summary["correction_rows"] == 2 and summary["transactions_deleted"] == 3
         assert _status(row) is None
-        assert _live_balance(CARD) == before + Decimal("30.00")
+        assert _live_balance(CARD) == before
         with get_sessionmaker()() as session:
             reopened = session.scalars(
                 select(Transaction).where(
-                    Transaction.status == "expected", Transaction.date == ANCHOR
+                    Transaction.status == "pending", Transaction.date == ANCHOR
                 )
             ).all()
-            # The bill comes back as a fresh expected copy, still a hand entry.
+            # The manual transaction comes back as a new pending revision.
             assert [t.created_by for t in reopened] == [token_id]
             assert all(hand_entries.is_hand_entry(t) for t in reopened)
 

@@ -1,3 +1,4 @@
+import { usePickable } from "../../agent-ui/Pickable";
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -125,8 +126,12 @@ export function NetWorthCard() {
 
   const noHistory = data != null && data.history_start == null;
 
+  const chart = usePickable<HTMLDivElement>(
+    { kind: "chart", chart: "net_worth", range: shown, series: ["net worth"] },
+    `Chart · Net worth · ${shown}`,
+  );
   return (
-    <Card role="region" aria-label="Net worth" className="space-y-4">
+    <Card {...chart.props} role="region" aria-label="Net worth" className="space-y-4">
       {networth.error && <ErrorText>{networth.error.message}</ErrorText>}
       <TrendChart
         points={points}

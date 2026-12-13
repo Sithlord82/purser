@@ -4,9 +4,10 @@ description: Create schedules, let Purser materialize and match expected instanc
 ---
 
 A scheduled transaction (a *schedule* in the API and MCP tools) is a recurring expectation — the $60.00 gym membership on the 1st,
-the paycheck every other Friday. Purser materializes each schedule into
-`expected` transactions, matches them against what actually clears, and tells
-you when a bill is late or its price changed.
+the paycheck every other Friday. By default Purser enters each occurrence on
+its due date at the fixed or estimated amount. It counts as pending in the
+register. Before entry an occurrence is planned. A late planned bill stays
+in Needs attention.
 
 ## Create a schedule
 
@@ -117,7 +118,9 @@ sides arrive and link into one transfer, the [matcher](../../explanation/matchin
 settles the expectation against that merged row (no double count). The
 schedule is itself what links those rows when their descriptors say nothing
 about a transfer, and the two sides may post on different days — see
-[Scheduled transfers](../../how-to/transfers/#scheduled-transfers). The
+[Scheduled transfers](../../how-to/transfers/#scheduled-transfers). An
+entered occurrence can still match that bank transfer. Undo reopens its
+pending transaction. The
 `counterparty_balance` basis sizes each instance from the counterparty's
 reported balance: "pay the card in full". For a card that is the **current**
 balance, charges since the statement closed included, so record the
@@ -248,7 +251,7 @@ Instances are yours to edit; the rule never overrides what you touched:
   date (its slot), name, payee and current estimate again, and a recorded
   card statement is removed. If the rule no longer has that slot, or
   estimates nothing, the instance is dropped instead.
-- **Skip** an occurrence (`POST /transactions/{id}/void`, MCP `skip_instance`).
+- **Skip** an occurrence (`POST /expected/{transaction_id}/skip`, MCP `skip_instance`).
   The slot stays filled, so the occurrence does not come back.
 - **Mark paid** by matching the instance to a posted row (`POST
   /matching/match`, MCP `match`). When the matcher already proposed that very
@@ -291,6 +294,24 @@ explains the ranges and their defaults.
 
 ## Expected instances and matching
 
+**Enter automatically on the due date** is on by default. Turn it off to
+keep the occurrence in **Upcoming** until it matches a bank row or you
+choose **Enter** in **Upcoming** or **Bills & income**. Use
+`autopost_policy: wait_for_match` over REST or MCP to turn it off, and
+`auto_post` to turn it on. Over REST, call
+`POST /expected/{transaction_id}/enter`. Over MCP, call `enter_instance`.
+
+Enter keeps the same transaction and records it as pending. If a match
+proposal is already open, the occurrence stays planned and the proposal
+stays open. The Purser UI shows that the proposed match is waiting for
+review. REST and MCP return `expected` in that case. The scheduled
+matching job and `POST /matching/run` match arrived bank rows before
+booking due occurrences. Use Edit or Void once the transaction counts.
+Skip, Reset, Override and Mark paid apply while it is planned.
+A scheduled transfer counts on both accounts. Each bank row clears its own
+side, and the first one that fits sets the amount on both sides. A side on
+an account without a feed stays entered.
+
 The [matcher](../../explanation/matching/) reconciles each instance against the real
 posted or pending row when it arrives. **The posted amount always wins** — the
 expectation is replaced by reality, and the difference is recorded as a
@@ -312,17 +333,17 @@ again.
 A match to a **pending** row follows that row. When the bank posts it, the
 match moves to the posted row and the bill stays paid (a proposed match is
 decided again against the posted row). If the bank drops the
-pending instead, the match is released and the instance comes back as
-expected, in the same slot and with any override you made, so it can go late
-or match the charge the bank really posts. Voiding the pending yourself
+pending instead, the match is released and the instance reopens in the same
+slot with any override you made. An entered bill reopens as pending and can
+match the charge the bank really posts. Voiding the pending yourself
 (`POST /transactions/{id}/void`) does the same: a confirmed match is released
 the same way, and a proposed match is withdrawn so the bill can be matched
 again.
 
-While a match is only **proposed**, the bank row is already in the balance, so
-the [forecast](../../explanation/forecasting/) and the `whats_new` week of upcoming
-bills treat the instance as paid, pending your confirmation, and the forecast's
-coverage counts it in `matches_pending`. Estimates only learn from posted
+While a match is **proposed**, the bank row is already in the balance. The
+[forecast](../../explanation/forecasting/) counts a due pending occurrence as
+well until you confirm the match. For a still-expected occurrence, the forecast
+omits its event and counts the proposal in `matches_pending`. Estimates only learn from posted
 amounts: a pending amount can still change, so it moves the estimate (and
 raises a `recurring.price_changed` event) only once the posted row lands —
 whether the bank posts it, you post the pending yourself
@@ -333,8 +354,9 @@ of a pending transfer arrives and posts the whole transfer.
 
 A paycheck or a loan payment arrives as one bank row but is several things:
 gross pay, taxes, insurance and a transfer to savings. Give its schedule
-**lines**, and each bank row it settles is split into them as if you had
-split it yourself. Lines are written as a
+**lines**, and each occurrence is that split: entered, it is split into them
+as if you had split it yourself, and its bank row takes the split when it
+settles. Lines are written as a
 [split](../../how-to/split-transactions/)'s are: a category or an `[Account]`, an
 amount in the schedule's sign, an optional memo. In the schedule form open
 **Split into lines…**, or **Use a transaction's lines…** to copy one of the
@@ -349,25 +371,62 @@ removes the lines); an agent does it in one `update_schedule` call.
     { "category": "[assets.savings]", "amount": "-600.00" } ] }
 ```
 
-The occurrence itself stays one expected row in the schedule's category, so
-the forecast and budgets are unchanged. On a fixed schedule sent lines and no
-amount, the amount becomes their total. A pending bank row takes the
-schedule's category and is split when the bank posts it. A row you or an
-agent already categorized or split is left as it is. Undoing the match
-removes the split, first undoing any merge that settled one of its account
-lines; a split you made from the schedule's card is yours and stays.
+While an occurrence is planned, its account's forecast shows the whole amount
+and every account an `[Account]` line names shows that line on the same day:
+the savings account above forecasts +600.00 on each payday. A match the
+bank row on the schedule's account is waiting for does not take the line out
+of the other account's forecast. When the occurrence enters (on its due
+date, with **Enter**, or with **Mark paid**), it becomes the split: the
+savings account's register gets a pending +600.00 that counts in its
+balance, and the savings account's own bank row settles it as it settles any
+split line. If an account a line names was closed since, entry leaves that
+line out and puts its amount on an uncategorized line, which flags the bank
+row for review once it settles.
+
+On a fixed schedule sent lines and no amount, the amount becomes their
+total. A planned occurrence matched before entry splits the bank row it
+settles, pending or posted. A row you or an agent already categorized or
+split is left as it is. Undoing the match puts an entered occurrence back as
+it was, its account lines and their settlement included; for a planned
+occurrence it removes the split, first undoing any merge that settled one of
+its account lines. A split you made from the schedule's card is yours and
+stays.
 
 **When the amount differs** from the lines' total (`on_difference`):
 
 | Choice | What happens |
 | --- | --- |
-| Add it to a line (`line`, default) | The difference goes onto the line `difference_target` names, else the largest line in the row's direction (gross pay on a paycheck). |
+| Add it to a line (`line`, default) | The category line marked **Takes any difference** receives it. By default it goes to the largest category line in the row's direction. |
 | Put it in its own category (`category`) | The lines stay as written and one more line carries the difference to the category `difference_target` names. |
-| Ask me (`ask`) | Nothing is split on its own: the row gets a split card with the lines and the difference, to accept or edit. With the exact amount it is split. |
+| Ask me (`ask`) | An entered occurrence: the difference goes on one more uncategorized line, and the row is flagged for review while **Review uncategorized** is on; edit the split to put it where it belongs. A planned occurrence's bank row is not split on its own: it gets a split card with the lines and the difference, to accept or edit. With the exact amount it is split. |
 
-A difference applied on its own shows in the row's history ("3.12 added to
+Account lines keep their amounts and their settlement. When an entered
+occurrence's split has no category line to take a difference (a loan's zero
+interest line is not written, for example), the schedule's lines still
+decide: it goes on one more line to the category the line rule would pick
+from them. Only a schedule with no category line at all puts it on one more
+uncategorized line, flagged for review the same way; a planned occurrence
+with only account lines gets a split card instead. A difference applied on its own shows in the row's history ("3.12 added to
 Salary"). A line whose category or account was deleted, closed or changed
 currency since, also gives the split card instead.
+
+### Loan payment lines from terms
+
+For a [loan with terms](../../how-to/track-a-loan/), mark **From the loan's
+terms** on the loan account line and its designated interest category line.
+Enter amounts for both lines that together equal the payment toward the
+loan. Keep escrow, insurance and other charges on their own lines.
+
+When the occurrence enters, Purser uses the loan's balance dated that day
+and its terms to divide the combined payment into principal and interest.
+The bank row takes those saved amounts when it settles, with any difference
+handled by your existing setting. A planned occurrence matched before
+entry uses the amounts in the schedule. **Mark paid** enters the occurrence
+first, so it captures the same allocation. If a loan's terms are removed or
+its interest category changes, entry uses the configured line amounts.
+
+Over REST or in `create_schedule` and `update_schedule`, send
+`"from_loan_terms": true` on the two lines.
 
 ## How much the amount may differ
 
@@ -387,9 +446,9 @@ The form shows the option for both kinds, and switching a schedule between
 fixed and estimated (or turning statement sizing on or off) moves it to the new
 kind's default unless you choose another. A bank row whose payee and date are
 certain but whose amount the option does not allow waits as a card in **Needs
-attention** that says the amount changed (a transaction you entered by hand
+attention** that says the amount changed (a manual transaction
 has no such option or card: it matches a bank row of exactly its amount, see
-[How a manual entry finds its bank row](../../explanation/matching/#how-a-manual-entry-finds-its-bank-row)).
+[How a manual transaction finds its bank row](../../explanation/matching/#how-a-manual-transaction-finds-its-bank-row)).
 With **Any amount**, a different charge from the same
 payee that arrives inside the date window before the real one can settle the
 bill: for a payee that also sends other amounts (an employer that pays a bonus,
@@ -533,18 +592,14 @@ each item.
 
 ## Low-balance warnings
 
-To be warned before an account runs low, give it a floor: in the Purser UI,
-**Account options -> Set minimum balance…** on the account's register page;
-over REST, `PATCH /accounts/{id}`
-with `{"min_balance": "500.00"}`; or have your agent call
-`update_account(account, min_balance="500.00")`. Each night Purser projects the
-next 30 days of every account with a floor, schedules included, and emits a
-`forecast.shortfall` event when the projection drops below it. The account's
-page shows the same projection: its Balance card draws the floor as a line and
-names the first day below it. Clear the floor
-(`null`, or `""` in `update_account`) to stop the warnings. See
-[Shortfalls](../../explanation/forecasting/#shortfalls) for the sign rules and
-which account types take a floor.
+In the Purser UI, open **Account options** and choose **Set minimum balance…**
+for a checking, savings or cash account, or **Set credit limit…** for a card.
+The balance chart draws the threshold as a dotted line. The lowest balance
+or most owed shows how far it goes below the minimum or above the limit.
+Each night Purser checks the point forecast and sends `forecast.shortfall`
+for the first breach in the next 30 days. Use **Clear** in the same settings
+panel to stop the warning. See [Shortfalls](../../explanation/forecasting/#shortfalls)
+for REST and MCP settings.
 
 ## Detected schedules
 

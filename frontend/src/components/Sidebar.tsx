@@ -1,3 +1,6 @@
+import { AgentProvider } from "../agent-ui/AgentProvider";
+import { agentUiClient } from "../agent-ui/client";
+import { useIsAdmin } from "../lib/useIsAdmin";
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
@@ -376,6 +379,7 @@ function Drawer({ id, onClose, children }: { id: string; onClose: () => void; ch
  * (carrying the Needs attention count) opens the sidebar as a drawer. The
  * accounts are read once here, for both. */
 export function AppShell({ children }: { children: ReactNode }) {
+  const isAdmin = useIsAdmin();
   const accounts = useAccounts();
   const [collapsed, toggleGroup] = useCollapsedGroups(SIDEBAR_COLLAPSED_GROUPS_KEY);
   const [open, setOpen] = useState(false);
@@ -452,7 +456,9 @@ export function AppShell({ children }: { children: ReactNode }) {
       )}
 
       <div inert={open || undefined} className="lg:pl-68">
-        <main className="min-w-0 max-w-6xl p-6 lg:p-8">{children}</main>
+        <main className="min-w-0 max-w-6xl p-6 lg:p-8">
+          <AgentProvider client={agentUiClient} isAdmin={isAdmin} live>{children}</AgentProvider>
+        </main>
         <SourceFooter />
       </div>
     </div>

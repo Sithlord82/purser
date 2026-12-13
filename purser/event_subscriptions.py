@@ -72,7 +72,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import jsonschema
@@ -356,6 +356,16 @@ def unreadable_entry(event: Event) -> dict[str, Any]:
     }
 
 
+def _public_data(session: Session, event: Event, data: dict[str, Any]) -> dict[str, Any]:
+    from purser import events, webhook_data
+
+    if event.type == "transaction.posted":
+        correction = webhook_data.event_correction(session, event)
+        if correction is not None:
+            data = {**data, "correction": correction}
+    return cast(dict[str, Any], events.public_event(session, event, data)["data"])
+
+
 def occurrence(
     session: Session, event_type: event_catalog.EventType, event: Event, withheld: set[str]
 ) -> dict[str, Any]:
@@ -364,7 +374,7 @@ def occurrence(
         "eventId": str(event.id),
         "name": event.type,
         "timestamp": event.at.astimezone(UTC).isoformat().replace("+00:00", "Z"),
-        "data": event_catalog.disclose(event_type, data, withheld),
+        "data": event_catalog.disclose(event_type, _public_data(session, event, data), withheld),
     }
 
 
@@ -489,7 +499,9 @@ def poll(
                     "eventId": str(event.id),
                     "name": event.type,
                     "timestamp": _iso(event.at),
-                    "data": event_catalog.disclose(sub.event_type, data, sub.withheld),
+                    "data": event_catalog.disclose(
+                        sub.event_type, _public_data(session, event, data), sub.withheld
+                    ),
                 }
             )
         # A skipped entry takes a place in the answer like an event.

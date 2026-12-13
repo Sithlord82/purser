@@ -959,18 +959,6 @@ class TestAuditParity:
 # -- 5. the admin webhooks hold no transaction across their requests -----------
 
 
-def _open_transactions(engine: Engine) -> int:
-    with engine.connect() as conn:
-        return int(
-            conn.execute(
-                text(
-                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
-                    " AND pid <> pg_backend_pid() AND xact_start IS NOT NULL"
-                )
-            ).scalar_one()
-        )
-
-
 class TestAdminPassHoldsNoTransaction:
     def _hook(self, world: TestClient, monkeypatch: pytest.MonkeyPatch, handler: Any) -> None:  # noqa: F811
         resp = world.post("/webhooks", json={"url": ADMIN_URL, "event_types": ["*"]})
@@ -988,19 +976,30 @@ class TestAdminPassHoldsNoTransaction:
         a poll made meanwhile sees every committed event."""
         caller = _token(world)
         start = _poll(caller, None)["cursor"]
-        seen: list[tuple[int, int]] = []
+        seen: list[tuple[bool, int]] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
             polled = _poll(caller, start)  # what an agent polling right now gets
-            seen.append((_open_transactions(migrated_engine), len(polled["events"])))
+            with migrated_engine.connect() as probe:
+                transaction_open = probe.execute(
+                    text("SELECT xact_start IS NOT NULL FROM pg_stat_activity WHERE pid = :pid"),
+                    {"pid": delivery_pid},
+                ).scalar_one()
+            seen.append((transaction_open, len(polled["events"])))
             return httpx.Response(200)
 
         self._hook(world, monkeypatch, handler)
         for i in range(3):
             _spend(world, f"-{i + 1}.00")
-        stats = _cycle()
+
+        # Pin the delivery session to one Postgres connection for the receiver's check.
+        with migrated_engine.connect() as delivery:
+            delivery_pid = delivery.execute(text("SELECT pg_backend_pid()")).scalar_one()
+            delivery.commit()
+            with purser.db.get_sessionmaker()(bind=delivery) as session:
+                stats = webhooks.run_cycle(session)
         assert stats["delivered"] == 3
-        assert seen == [(0, 3)] * 3
+        assert seen == [(False, 3)] * 3
 
     def test_each_delivery_commits_on_its_own(
         self,

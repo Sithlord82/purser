@@ -45,6 +45,55 @@ def _late_items(url: str, token: str, kind: str = "late_bills") -> list[dict[str
     return items
 
 
+def test_enter_instance_respects_the_schedule_switch_and_scope(
+    seeded: TestClient,  # noqa: F811
+    tokens: dict[str, str],
+    live_server: LiveServer,  # noqa: F811
+) -> None:
+    (created,) = _mcp_call(
+        live_server.url,
+        tokens["my-agent"],
+        [
+            (
+                "create_schedule",
+                {
+                    "account": WALLET,
+                    "memo": "Example membership",
+                    "once": True,
+                    "dtstart": today().isoformat(),
+                    "amount": "-25.00",
+                    "autopost_policy": "wait_for_match",
+                    "propose": False,
+                },
+            )
+        ],
+    )
+    assert created["autopost_policy"] == "wait_for_match"
+    (occurrence,) = _ok(seeded.get(f"/schedules/{created['id']}"))["instances"]
+    tx_id = occurrence["transaction_id"]
+    assert occurrence["status"] == "expected"
+    (denied,) = _mcp_call(
+        live_server.url,
+        tokens["my-reader"],
+        [
+            ("enter_instance", {"transaction_id": tx_id}),
+        ],
+    )
+    assert "error" in denied
+    entered, skipped, reset = _mcp_call(
+        live_server.url,
+        tokens["my-agent"],
+        [
+            ("enter_instance", {"transaction_id": tx_id}),
+            ("skip_instance", {"transaction_id": tx_id}),
+            ("reset_instance", {"transaction_id": tx_id}),
+        ],
+    )
+    assert entered == {"transaction_id": tx_id, "status": "pending"}
+    assert "error" in skipped and "error" in reset
+    assert _row(tx_id).status == "pending"
+
+
 def test_an_agent_finds_the_payment_and_matches_it(
     seeded: TestClient,  # noqa: F811
     tokens: dict[str, str],

@@ -309,6 +309,26 @@ Unvested units appear in these places, always outside net worth:
 award's vest schedule, continue with `next_cursor`. The per-symbol summary
 comes on the first page.
 
+## View lots and vesting
+
+In the Purser UI, open **Investments** or the account's **Holdings** card and
+select the symbol of a position entered in Purser. **Lots** lists open lots
+oldest first, with shares left, basis, value and term. Turn on **Show closed
+lots** to see fully disposed lots, including those from an earlier position
+in the same symbol. Select an acquisition date to see how the lot opened,
+what sales or transfers drew on it, and the register link for a sale that
+moved cash. The Lots card shows the date of the last broker lot capture.
+Shares outside every lot have no lot basis. For the year of a sale, the
+card shows known realized gains by term and identifies partial totals.
+
+When an account has equity awards, **Unvested** shows units and their
+approximate value outside the account total. **Vesting schedule** opens
+the holding even before the first vest. The holding's **Vesting** card
+shows the next vest and separates delivered shares from units withheld for
+tax. A recorded vest can link to its lot. On a fully vested award with vest
+rows, select **Show schedule** to expand it. **Edit positions** opens the
+account's Positions tab.
+
 ## Read it back
 
 - **Lots:** `GET /positions/{id}/lots` (MCP `list_lots`) returns the lots in

@@ -2,12 +2,9 @@
  * can have a tag until matched. Having this included in the filter makes
  * sense, to find it quickly."
  *
- * On an account a bank feed fills, the entry is saved as `expected`: it stays
- * out of the balance, tagged "Manual entry", until a bank row with exactly
- * its amount arrives within the household's entry match window and settles
- * it (DESIGN §5, decision 222). On an account with no feed there is no bank
- * row to wait for, so it is saved as `posted`. The payee is optional either
- * way: it plays no part in the match.
+ * A manual transaction counts from its date. A bank row with the same amount
+ * within the household's entry match window takes its place (DESIGN §5).
+ * The payee is optional and plays no part in the match.
  *
  * Choosing an account in the category picker makes it a transfer (POST
  * /transactions/transfer). With a feed on both accounts it waits for the
@@ -106,7 +103,7 @@ export function AddTransaction({
   account: AccountOut;
   /** Saved: `waiting` says whether it waits for the bank's row, `ahead`
    * whether it is dated after today (a plan, listed under Upcoming). */
-  onDone: (waiting: boolean, ahead: boolean) => void;
+  onDone: (waiting: boolean, ahead: boolean, transfer: boolean) => void;
   onCancel: () => void;
 }) {
   const qc = useQueryClient();
@@ -147,7 +144,7 @@ export function AddTransaction({
 
   const save = useMutation({
     mutationFn: async () => {
-      const status = SAVED_AS[mode ?? "posts"];
+      const status = transferTo ? SAVED_AS[mode ?? "posts"] : date > today ? "expected" : "pending";
       const text = {
         ...(payee.trim() ? { payee: payee.trim() } : {}),
         ...(description.trim() ? { description: description.trim() } : {}),
@@ -186,7 +183,7 @@ export function AddTransaction({
       // Everything a new row can move (the forecast, budgets, net worth,
       // proposed matches, the sidebar's attention count...), as a row action does.
       qc.invalidateQueries();
-      onDone(waiting, date > today);
+      onDone(waiting, date > today, !!transferTo);
     },
     onError: (e) => setError(e.message),
   });
@@ -251,14 +248,14 @@ export function AddTransaction({
       <p className="text-xs text-muted-foreground">
         {mode === "waits" &&
           (transferTo
-            ? "Both accounts have a bank feed, so the transfer waits for the banks: tagged “Manual entry”, it stays out of both balances until their rows arrive and match it."
-            : "A bank feed fills this account, so the entry waits for the bank: tagged “Manual entry”, it stays out of the balance until a bank row with the same amount arrives within the match window and settles it.")}
+            ? "Both accounts have a bank feed, so the transfer waits for both bank rows before it counts."
+            : "The manual transaction counts from its date. When the bank’s row matches, it takes the entry’s place.")}
         {mode === "one-side" &&
           `Only ${fedName} has a bank feed, so the transfer counts on both accounts now; ${fedName}'s bank row joins it when it arrives.`}
         {mode === "posts" &&
           (transferTo
             ? "Neither account has a bank feed, so the transfer is posted and counts in both balances now."
-            : "No bank feed fills this account, so the entry is posted and counts in the balance now.")}
+            : "The manual transaction counts from its date.")}
         {trimmed !== "" && !AMOUNT.test(trimmed) && " Enter an amount such as 25.00, without a sign."}
       </p>
       {error && <ErrorText>{error}</ErrorText>}

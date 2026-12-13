@@ -94,6 +94,7 @@ class PostingSpec:
     amount: Decimal
     currency: str
     memo: str | None = None
+    takes_difference: bool = False
 
 
 def quantize(amount: Decimal) -> Decimal:
@@ -212,6 +213,7 @@ class SplitLine:
     amount: Decimal
     memo: str | None = None
     is_account: bool = False
+    takes_difference: bool = False
 
 
 def expand_split(
@@ -221,6 +223,7 @@ def expand_split(
     lines: Sequence[SplitLine],
     currency: str,
     memo: str | None = None,
+    carried: bool = False,
 ) -> list[PostingSpec]:
     """A split transaction is the split account's one real leg plus one leg
     per line (DESIGN §3.3, decisions 87 and 118): the real leg carries
@@ -236,7 +239,7 @@ def expand_split(
     amt = quantize(amount)
     if amt == 0:
         raise ValueError("a split's amount must be nonzero")
-    if len(lines) < 2:
+    if len(lines) < 2 and not (carried and len(lines) == 1 and lines[0].is_account):
         raise ValueError("a split needs at least two lines; one line is a flat row")
     shares = [quantize(line.amount) for line in lines]
     if any(share == 0 for share in shares):
@@ -250,7 +253,11 @@ def expand_split(
         PostingSpec(account_id=account_id, amount=amt, currency=currency, memo=memo),
         *(
             PostingSpec(
-                account_id=line.category_id, amount=-share, currency=currency, memo=line.memo
+                account_id=line.category_id,
+                amount=-share,
+                currency=currency,
+                memo=line.memo,
+                takes_difference=line.takes_difference,
             )
             for line, share in zip(lines, shares, strict=True)
         ),
@@ -328,6 +335,7 @@ def reversal_postings(postings: list[PostingSpec]) -> list[PostingSpec]:
             amount=-p.amount,
             currency=p.currency,
             memo=p.memo,
+            takes_difference=p.takes_difference,
         )
         for p in postings
     ]

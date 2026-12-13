@@ -21,7 +21,7 @@ from mcp.types import CallToolResult
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from purser import clock
+from purser import clock, transaction_identity
 from purser.mcp import presentation
 from purser.mcp._registry import _principal, _run, _token_row, audited_tool
 from purser.mcp.toolschemas import (
@@ -646,7 +646,9 @@ async def record_sale(
         if figure is None or per_share is None:
             raise ValueError("quantity and price are required")
         try:
-            link = uuid.UUID(transaction_id) if transaction_id else None
+            link = transaction_identity.resolve_reference(
+                session, uuid.UUID(transaction_id) if transaction_id else None
+            )
         except ValueError as exc:
             raise ValueError(f"transaction_id must be a UUID, got {transaction_id!r}") from exc
         allocation = None
@@ -917,7 +919,9 @@ async def record_buy(
         if figure is None or per_share is None:
             raise ValueError("quantity and price are required")
         try:
-            link = uuid.UUID(transaction_id) if transaction_id else None
+            link = transaction_identity.resolve_reference(
+                session, uuid.UUID(transaction_id) if transaction_id else None
+            )
         except ValueError as exc:
             raise ValueError(f"transaction_id must be a UUID, got {transaction_id!r}") from exc
         opened_on = date_type.fromisoformat(acquired_on) if acquired_on else None
@@ -1144,7 +1148,9 @@ async def record_split(
         principal = _principal()
         numerator, denominator = holdings_service.parse_ratio(ratio)
         try:
-            link = uuid.UUID(transaction_id) if transaction_id else None
+            link = transaction_identity.resolve_reference(
+                session, uuid.UUID(transaction_id) if transaction_id else None
+            )
         except ValueError as exc:
             raise ValueError(f"transaction_id must be a UUID, got {transaction_id!r}") from exc
         acct = ledger_service_resolve(session, account)

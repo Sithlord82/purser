@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 
 from tests.conftest import PinnedClock, today
+from tests.revision_rows import exact_revision, live_revision_id
 from tests.test_matching import _imported
 
 
@@ -66,7 +67,7 @@ def _flat(
     return tx_id
 
 
-def _schedule_instance(client: TestClient) -> str:
+def _schedule_instance(client: TestClient, *, policy: str = "auto_post") -> str:
     schedule = client.post(
         "/schedules",
         json={
@@ -75,6 +76,7 @@ def _schedule_instance(client: TestClient) -> str:
             "category": "expenses.utilities",
             "rrule": "FREQ=MONTHLY",
             "amount": "-40.00",
+            "autopost_policy": policy,
             "payee": "Water Bill",
         },
     )
@@ -118,17 +120,22 @@ class TestHandEnteredFilter:
         entered = _flat(client, "-55.00", "expected", "Book Shop", days=1)
         instance = _schedule_instance(client)
 
-        # The default register leaves every expected row out.
-        assert _ids(client, None) == {posted, pending}
-        # The register with its hand entries: schedule instances stay out.
-        assert _ids(client, ["pending", "posted", "hand_entered"]) == {posted, pending, entered}
-        # The hand entries alone.
-        assert _ids(client, ["hand_entered"]) == {entered}
-        # "Expected (upcoming)" keeps its meaning: every open expected row.
-        assert {entered, instance} <= _ids(client, ["expected"])
-        assert _ids(client, ["expected", "hand_entered"]) == _ids(client, ["expected"])
+        # The default register includes the due occurrence.
+        assert _ids(client, None) == {posted, pending, instance}
+        assert _ids(client, ["pending", "posted", "hand_entered"]) == {
+            posted,
+            pending,
+            entered,
+            instance,
+        }
+        assert _ids(client, ["hand_entered"]) == {entered, pending}
+        expected = _ids(client, ["expected"])
+        assert entered in expected and instance not in expected
+        assert _ids(client, ["expected", "hand_entered"]) == expected
 
-    def test_hand_entry_has_no_balance(self, seeded: None, client: TestClient) -> None:
+    def test_due_manual_transaction_has_a_running_balance(
+        self, seeded: None, client: TestClient
+    ) -> None:
         _flat(client, "-12.00", "posted", "Corner Cafe")
         entered = _flat(client, "-55.00", "expected", "Book Shop")
         rows = client.get(
@@ -136,9 +143,10 @@ class TestHandEnteredFilter:
             params={"account": "assets.checking", "status": ["posted", "hand_entered"]},
         ).json()["items"]
         row = next(r for r in rows if r["id"] == entered)
-        assert row["status"] == "expected"
+        assert row["status"] == "pending"
         assert row["schedule_id"] is None
-        assert row["balance"] is None
+        assert row["balance"] is not None
+        assert _balances(client)["assets.checking"] == Decimal("-67.00")
         assert row["needs_review"] is False
 
     def test_a_matched_hand_entry_leaves_the_filter(
@@ -154,14 +162,15 @@ class TestHandEnteredFilter:
 
         stats = client.post("/matching/run").json()
         assert stats["auto_matched"] == 1
-        detail = client.get(f"/transactions/{entered}").json()
+        detail = exact_revision(entered)
         assert detail["status"] == "void"
-        assert detail["superseded_by"] == bank
+        assert detail["superseded_by_transaction_id"] == bank
         assert _ids(client, ["hand_entered"]) == set()
         # The posted bank row took the entry's category through a correction
         # (decision 177): the register lists the replacement that carries it.
         (row,) = _ids(client, ["pending", "posted", "hand_entered"])
-        head = client.get(f"/transactions/{row}").json()
+        assert row == bank
+        head = exact_revision(live_revision_id(row))
         assert head["category_path"] == "expenses.utilities"
         assert head["reverses_id"] is not None
 
@@ -221,7 +230,7 @@ class TestExpectedTransfer:
             client, migrated_engine, "assets.checking", "-80.00", today(), "TRANSFER TO SAVINGS"
         )
         client.post("/matching/run")
-        assert client.get(f"/transactions/{entered}").json()["status"] == "void"
+        assert exact_revision(entered)["status"] == "void"
         assert _ids(client, ["hand_entered"]) == set()
         # The bank row on the fed side is all the ledger has: Savings, which has
         # no feed, never gets its side. This is why the register refuses a
@@ -290,7 +299,7 @@ class TestExpectedTransfer:
             _auto_link()
             client.post("/matching/run")
 
-        detail = client.get(f"/transactions/{entered}").json()
+        detail = exact_revision(entered)
         assert detail["status"] == "void"
         assert _ids(client, ["hand_entered"]) == set()
         assert _ids(client, ["hand_entered"], account="assets.savings") == set()
@@ -321,9 +330,9 @@ class TestExpectedTransfer:
         assert resp.json()["payee"] is None
 
 
-def _match_id(client: TestClient, expected_id: str) -> str:
-    detail = client.get(f"/transactions/{expected_id}").json()
-    assert detail["status"] == "void", detail
+def _match_id(expected_id: str) -> str:
+    expected_revision = live_revision_id(expected_id, role="occurrence")
+    assert exact_revision(expected_revision)["status"] == "void"
     from sqlalchemy import text
 
     from purser import db
@@ -332,7 +341,7 @@ def _match_id(client: TestClient, expected_id: str) -> str:
         return str(
             session.execute(
                 text("SELECT id FROM matches WHERE expected_id = :e AND state = 'confirmed'"),
-                {"e": expected_id},
+                {"e": expected_revision},
             ).scalar_one()
         )
 
@@ -358,7 +367,8 @@ class TestOnlyPeopleAndAgentsEnterByHand:
             status="expected",
         )
         assert _ids(client, ["hand_entered"]) == {entered}
-        assert {entered, uncleared} <= _ids(client, ["expected"])
+        assert entered in _ids(client, ["pending"])
+        assert uncleared in _ids(client, ["expected"])
         assert uncleared not in _ids(client, ["pending", "posted", "hand_entered"])
 
     @pytest.mark.parametrize("by", ["human", "agent"])
@@ -369,7 +379,7 @@ class TestOnlyPeopleAndAgentsEnterByHand:
         entered = _flat(client, "-55.00", "expected", "Book Shop", headers=headers)
         _imported(client, migrated_engine, "assets.checking", "-55.00", today(), payee="BOOK SHOP")
         assert client.post("/matching/run").json()["auto_matched"] == 1
-        resp = client.post(f"/matching/{_match_id(client, entered)}/unmatch")
+        resp = client.post(f"/matching/{_match_id(entered)}/unmatch")
         assert resp.status_code == 200, resp.text
         copy = client.get(f"/transactions/{resp.json()['recreated_expected_id']}").json()
         assert copy["origin"] == by
@@ -400,7 +410,7 @@ class TestOnlyPeopleAndAgentsEnterByHand:
         )
         resp = client.post("/matching/match", json={"expected_id": uncleared, "posted_id": bank})
         assert resp.status_code == 200, resp.text
-        resp = client.post(f"/matching/{_match_id(client, uncleared)}/unmatch")
+        resp = client.post(f"/matching/{_match_id(uncleared)}/unmatch")
         assert resp.status_code == 200, resp.text
         copy = client.get(f"/transactions/{resp.json()['recreated_expected_id']}").json()
         assert copy["origin"] == "system"
@@ -546,7 +556,7 @@ class TestAHandEntryWaitsForTheBank:
         entered = _flat(client, "-55.00", "expected", "Book Shop", days=-2)
         _imported(client, migrated_engine, "assets.checking", "-55.00", today(), payee="BOOK SHOP")
         assert client.post("/matching/run").json()["auto_matched"] == 1
-        resp = client.post(f"/matching/{_match_id(client, entered)}/unmatch")
+        resp = client.post(f"/matching/{_match_id(entered)}/unmatch")
         copy = resp.json()["recreated_expected_id"]
         assert _ids(client, ["hand_entered"]) == {copy}
         listed, count, items = _late_ids(client)
@@ -558,7 +568,7 @@ class TestAHandEntryWaitsForTheBank:
     ) -> None:
         """A schedule's instance keeps today's rule: late once its date has
         passed, with no grace."""
-        instance = _schedule_instance(client)
+        instance = _schedule_instance(client, policy="wait_for_match")
         detail = client.get(f"/transactions/{instance}").json()
         due = date_type.fromisoformat(detail["date"])
         listed, count, _ = _late_ids(client)
@@ -596,7 +606,7 @@ class TestWhatTheMatcherDoesWithAHandEntry:
         )
         stats = client.post("/matching/run").json()
         assert stats["auto_matched"] == 1 and stats["proposed"] == 0
-        assert client.get(f"/transactions/{entered}").json()["superseded_by"] == bank
+        assert exact_revision(entered)["superseded_by_transaction_id"] == bank
 
     def test_with_the_bank_s_own_name_it_settles_on_its_own_after_a_lag(
         self, seeded: None, client: TestClient, migrated_engine: Engine
@@ -606,7 +616,7 @@ class TestWhatTheMatcherDoesWithAHandEntry:
             client, migrated_engine, "assets.checking", "-55.00", today(), payee="BOOK SHOP"
         )
         assert client.post("/matching/run").json()["auto_matched"] == 1
-        assert client.get(f"/transactions/{entered}").json()["superseded_by"] == bank
+        assert exact_revision(entered)["superseded_by_transaction_id"] == bank
 
     def _no_payee(self, client: TestClient, days: int) -> str:
         resp = client.post(
@@ -633,7 +643,7 @@ class TestWhatTheMatcherDoesWithAHandEntry:
         )
         stats = client.post("/matching/run").json()
         assert stats["auto_matched"] == 1 and stats["proposed"] == 0
-        assert client.get(f"/transactions/{entered}").json()["superseded_by"] == bank
+        assert exact_revision(entered)["superseded_by_transaction_id"] == bank
 
     def test_under_recommend_it_waits_as_a_proposal_to_accept(
         self, seeded: None, client: TestClient, migrated_engine: Engine
@@ -651,7 +661,7 @@ class TestWhatTheMatcherDoesWithAHandEntry:
         # Accepting the proposal settles the entry under the bank row.
         resp = client.post(f"/matching/{row['proposal_id']}/confirm")
         assert resp.status_code == 200, resp.text
-        assert client.get(f"/transactions/{entered}").json()["superseded_by"] == bank
+        assert exact_revision(entered)["superseded_by_transaction_id"] == bank
 
     def test_another_amount_finds_nothing(
         self, seeded: None, client: TestClient, migrated_engine: Engine
@@ -661,7 +671,7 @@ class TestWhatTheMatcherDoesWithAHandEntry:
         stats = client.post("/matching/run").json()
         assert stats["auto_matched"] == 0 and stats["proposed"] == 0
         assert self._unmatched(client, entered)["has_proposed_match"] is False
-        assert client.get(f"/transactions/{entered}").json()["status"] == "expected"
+        assert client.get(f"/transactions/{entered}").json()["status"] == "pending"
 
 
 # The prose that states the late wait in numbers (docs, served skills, MCP

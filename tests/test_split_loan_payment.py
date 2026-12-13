@@ -19,6 +19,7 @@ from hypothesis import strategies as st
 from sqlalchemy import Engine, text
 
 from purser import crypto
+from tests.revision_rows import exact_revision, live_revision_id
 from tests.test_matching import _imported
 
 ON = date(2026, 7, 15)
@@ -130,6 +131,7 @@ class TestConfirmSplit:
         result = _confirm(client, out_id, in_id)
         assert result["status"] == 200, result
         merged_id = result["merged_transaction_id"]
+        merged_revision = live_revision_id(merged_id)
         assert Decimal(result["remainder"]) == INTEREST
         assert result["remainder_category"] == INTEREST_CATEGORY
 
@@ -139,13 +141,13 @@ class TestConfirmSplit:
         # loan's principal leg, and the interest — no full-payment loan leg.
         assert len(detail["postings"]) == 3
         assert postings == {CHECKING: CASH, LOAN: PRINCIPAL, INTEREST_CATEGORY: INTEREST}
-        assert _postings_sum(migrated_engine, merged_id) == 0
+        assert _postings_sum(migrated_engine, merged_revision) == 0
         assert detail["status"] == "posted"
         assert detail["date"] == ON.isoformat()  # min of the two bank dates
         for original in (out_id, in_id):
-            row = client.get(f"/transactions/{original}").json()
+            row = exact_revision(original)
             assert row["status"] == "void"
-            assert row["superseded_by"] == merged_id
+            assert row["superseded_by_transaction_id"] == merged_id
 
         # Audited and evented, with the split's numbers on both records.
         with migrated_engine.connect() as conn:
@@ -154,14 +156,14 @@ class TestConfirmSplit:
                     "SELECT before_after_enc FROM audit_log "
                     "WHERE action = 'transfer.confirm' AND entity_id = :id"
                 ),
-                {"id": merged_id},
+                {"id": merged_revision},
             ).scalar_one()
             event_enc = conn.execute(
                 text(
                     "SELECT payload_enc FROM events "
                     "WHERE type = 'transfer.confirmed' AND entity_id = :id"
                 ),
-                {"id": merged_id},
+                {"id": merged_revision},
             ).scalar_one()
         after = crypto.decrypt_json(bytes(audit_enc))["after"]
         assert Decimal(after["amount"]) == -CASH
@@ -219,9 +221,9 @@ class TestConfirmSplit:
         assert message in result["detail"]
         # Nothing was written: both bank rows stay live and one-sided.
         for original in (out_id, in_id):
-            row = client.get(f"/transactions/{original}").json()
+            row = exact_revision(original)
             assert row["status"] == "posted"
-            assert row["superseded_by"] is None
+            assert row["superseded_by_transaction_id"] is None
         assert _event_count(migrated_engine, "transfer.confirmed") == 0
 
     def test_unequal_legs_without_remainder_name_the_split_path(
@@ -341,6 +343,7 @@ class TestUnlink:
         out_id, in_id = _pair(client, migrated_engine)
         originals = {i: client.get(f"/transactions/{i}").json() for i in (out_id, in_id)}
         merged_id = _confirm(client, out_id, in_id)["merged_transaction_id"]
+        merged_revision = live_revision_id(merged_id)
 
         resp = client.post(f"/transactions/{merged_id}/unlink-transfer")
         assert resp.status_code == 200, resp.text
@@ -359,9 +362,9 @@ class TestUnlink:
                 assert clone[field] == original[field], field
             assert clone["is_transfer"] is False
             assert clone["remainder_amount"] is None
-            assert _postings_sum(migrated_engine, clone["id"]) == 0
+            assert _postings_sum(migrated_engine, live_revision_id(clone["id"])) == 0
 
-        merged = client.get(f"/transactions/{merged_id}").json()
+        merged = exact_revision(merged_revision)
         assert merged["status"] == "void"
         # The interest posting went with it: nothing live books to the category.
         interest = client.get("/transactions", params={"category": INTEREST_CATEGORY}).json()
@@ -470,9 +473,9 @@ class TestMatcherSeesTheSplit:
 
         stats = client.post("/matching/run").json()
         assert stats["auto_matched"] == 1
-        expected = client.get(f"/transactions/{expected_id}").json()
+        expected = exact_revision(expected_id)
         assert expected["status"] == "void"
-        assert expected["superseded_by"] == merged_id
+        assert expected["superseded_by_transaction_id"] == merged_id
         with migrated_engine.connect() as conn:
             variance = conn.execute(
                 text("SELECT variance FROM matches WHERE expected_id = :e"), {"e": expected_id}

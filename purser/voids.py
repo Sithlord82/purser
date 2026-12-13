@@ -408,7 +408,8 @@ def _posted_refusal(session: Session, tx: Transaction) -> str | None:
     from purser.feed import trueup
     from purser.holdings import cash as trade_cash
 
-    if transfers.is_transfer(tx):
+    local_transfer = tx.id in transfers.hand_made_unbacked(session, [tx])
+    if transfers.is_transfer(tx) and not local_transfer:
         return (
             "a transfer is not voided: "
             + transfers.posted_edit_refusal(session, tx)
@@ -454,7 +455,7 @@ def _posted_refusal(session: Session, tx: Transaction) -> str | None:
     # decision 198): voided and restored the same way. Voiding it is how a
     # reconciliation is taken back (decision 215).
     real = _real_legs(tx)
-    if len(tx.postings) != 2 or len(real) != 1:
+    if len(tx.postings) != 2 or (len(real) != 1 and not local_transfer):
         return "only a row with one real leg and one category leg can be voided"
     match = trade_cash.live_match_on_chain(session, tx)
     if match is not None:
@@ -551,6 +552,7 @@ def void(
     duplicate_of: uuid.UUID | None = None,
     note: str | None = None,
     dry_run: bool = False,
+    addressed_as: uuid.UUID | None = None,
 ) -> VoidOutcome:
     """Void a row (write scope, checked by the caller's route or tool).
 
@@ -559,12 +561,15 @@ def void(
     - ``posted``: a correction to zero (the reason is required), refused on a
       row that is not a bank row of its own, with the remedy in the message.
     """
-    from purser import ledger, lineage, locks
+    from purser import due_entries, ledger, lineage, locks, transaction_identity
     from purser.core import ledger as core
     from purser.ledger import LedgerError
 
     tx = ledger.get_transaction(session, tx_id)
-    if tx.status == core.Status.EXPECTED.value:
+    if tx.status == core.Status.EXPECTED.value or (
+        tx.entry_terms is None and tx.id in due_entries.waiting_for_bank(session, [tx])
+    ):
+        prior = tx.status
         if reason is not None or duplicate_of is not None or note is not None:
             raise LedgerError(
                 "an expected row is skipped, not voided with a reason: leave reason, "
@@ -572,13 +577,17 @@ def void(
             )
         if not dry_run:
             tx = ledger.transition_status(
-                session, tx_id=tx.id, new_status=core.Status.VOID, token=token
+                session,
+                tx_id=tx.id,
+                new_status=core.Status.VOID,
+                token=token,
+                addressed_as=addressed_as,
             )
         return VoidOutcome(
             original_id=tx.id,
             voided_id=None if dry_run else tx.id,
             void_id=None,
-            prior_status=core.Status.EXPECTED.value,
+            prior_status=prior,
             reason=None,
             duplicate_of=None,
             dry_run=dry_run,
@@ -596,6 +605,8 @@ def void(
     matching.lock_bank_line(session, tx.id)
     ledger.lock_rows(session, [tx])  # held already: read afresh
     tx = ledger.get_transaction(session, tx.id)
+    if addressed_as is not None:
+        transaction_identity.confirm_target(session, addressed_as, tx.id)
     # Checked again on the locked row: a void that committed while this one
     # waited is refused in words, not as a stale status.
     _refuse_voided(session, tx)
@@ -619,9 +630,8 @@ def void(
             # catches a reversal leg as well as a corrected original.
             if _is_reversal_leg(session, tx):
                 raise LedgerError(f"transaction {tx.id} is a reversal leg, not a row to void")
-            current = lineage.current_rows(session, [tx.id])[tx.id]
             raise LedgerError(
-                f"transaction {tx.id} was corrected; void the row that stands for it now, {current}"
+                f"transaction {tx.stable_id} was corrected while the void was being checked"
             )
         refusal = _posted_refusal(session, tx)
         if refusal is not None:
@@ -663,9 +673,10 @@ def void(
         # What the starting balance counted for this line (decision 123),
         # decided before anything is written: where Purser cannot tell, the
         # void is refused with the remedy rather than adjusted by a guess.
-        from purser import starting_balance
+        from purser import starting_balance, transfers
 
-        counted = starting_balance.counted_for_line(session, leg.account_id, tx)
+        if not transfers.is_transfer_shaped(tx):
+            counted = starting_balance.counted_for_line(session, leg.account_id, tx)
     if dry_run:
         if not posted:
             from purser import splits
@@ -753,17 +764,14 @@ def _correct_to_zero(
     from purser import ledger
     from purser.core import ledger as core
 
-    real = next(p for p in tx.postings if not p.account.is_virtual)
-    category = next(p for p in tx.postings if p.account.is_virtual)
     nothing = Decimal(0).quantize(core.QUANT)
-    currency = real.currency.strip()
     return ledger.reverse_and_replace_with_specs(
         session,
         tx=tx,
         token=token,
         replacement_specs=[
-            core.PostingSpec(account_id=real.account_id, amount=nothing, currency=currency),
-            core.PostingSpec(account_id=category.account_id, amount=nothing, currency=currency),
+            core.PostingSpec(account_id=p.account_id, amount=nothing, currency=p.currency.strip())
+            for p in tx.postings
         ],
         description=f"{tx.description or 'Transaction'}{VOIDED_SUFFIX}",
         origin=None if token is not None else core.Origin.SYSTEM,
@@ -794,8 +802,13 @@ def _take_back(session: Session, record: TransactionVoid, restored: Transaction)
     before the void; set while the line was voided, they never counted it, so
     they take the restored row (decision 123, DESIGN §7.5). Recorded on the
     void, which ``starting_balance.counted_for_line`` reads."""
-    from purser import starting_balance
+    from purser import starting_balance, transfers
 
+    # Void only accepts a posted transfer after its bank backing is removed.
+    # Restoring this local transfer adds to the register, leaving the bank's
+    # starting-balance sums alone on both accounts.
+    if transfers.is_transfer_shaped(restored):
+        return
     sb = starting_balance.get(session, record.account_id)
     if sb is None:
         return
@@ -888,26 +901,37 @@ def restore(
         if current != tx_id:
             record = live_record(session, current)
     if record is None:
+        current_row = ledger.get_transaction(session, tx_id)
+        related = select(Transaction.id).where(Transaction.stable_id == current_row.stable_id)
         posted = session.execute(
-            select(TransactionVoid.posted_id).where(
-                or_(*(c == tx_id for c in _ROW_COLUMNS)), TransactionVoid.posted_id.is_not(None)
+            select(TransactionVoid.posted_id)
+            .where(
+                or_(*(c.in_(related) for c in _ROW_COLUMNS), TransactionVoid.posted_id == tx_id),
+                TransactionVoid.posted_id.is_not(None),
             )
+            .order_by(TransactionVoid.created_at.desc())
+            .limit(1)
         ).first()
         if posted is not None:
+            successor = ledger.get_transaction(session, posted.posted_id)
             raise LedgerError(
-                f"the bank posted this charge as transaction {posted.posted_id}, which counts "
+                f"the bank posted this charge as transaction {successor.stable_id}, which counts "
                 "now; if it should not, void that row (as a duplicate of the other posted row, "
                 "if it is one)"
             )
         restored = session.execute(
-            select(TransactionVoid.id).where(
-                or_(*(c == tx_id for c in _ROW_COLUMNS)),
+            select(TransactionVoid.id)
+            .where(
+                or_(*(c.in_(related) for c in _ROW_COLUMNS)),
                 TransactionVoid.restored_at.is_not(None),
             )
+            .limit(1)
         ).first()
         if restored is not None:
-            raise LedgerError(f"transaction {tx_id} was already restored")
-        raise LedgerError(f"transaction {tx_id} is not voided; there is nothing to restore")
+            raise LedgerError(f"transaction {current_row.stable_id} was already restored")
+        raise LedgerError(
+            f"transaction {current_row.stable_id} is not voided; there is nothing to restore"
+        )
     from purser.models import HistoricalEditFragment
 
     fragment = session.get(HistoricalEditFragment, record.id)
@@ -1084,6 +1108,22 @@ def kept_count(session: Session, doomed: Collection[uuid.UUID]) -> int:
     )
 
 
+def orphaned_feed_void(
+    session: Session, account_id: uuid.UUID, content_hash: str
+) -> TransactionVoid | None:
+    return session.execute(
+        select(TransactionVoid)
+        .where(
+            TransactionVoid.account_id == account_id,
+            TransactionVoid.content_hash == content_hash,
+            TransactionVoid.original_id.is_(None),
+            TransactionVoid.restored_at.is_(None),
+        )
+        .order_by(TransactionVoid.created_at, TransactionVoid.id)
+        .limit(1)
+    ).scalar_one_or_none()
+
+
 def reapply_on_import(session: Session, tx: Transaction, account: Account) -> bool:
     """The replay re-landed ``tx``: when an orphaned live void holds its hash
     on ``account``, void it again in the same transaction (system actor,
@@ -1096,17 +1136,7 @@ def reapply_on_import(session: Session, tx: Transaction, account: Account) -> bo
 
     if tx.content_hash is None:
         return False
-    record = session.execute(
-        select(TransactionVoid)
-        .where(
-            TransactionVoid.account_id == account.id,
-            TransactionVoid.content_hash == tx.content_hash,
-            TransactionVoid.original_id.is_(None),
-            TransactionVoid.restored_at.is_(None),
-        )
-        .order_by(TransactionVoid.created_at, TransactionVoid.id)
-        .limit(1)
-    ).scalar_one_or_none()
+    record = orphaned_feed_void(session, account.id, tx.content_hash)
     if record is None or record.prior_status != tx.status:
         return False
     if tx.status == core.Status.POSTED.value:

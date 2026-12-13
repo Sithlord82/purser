@@ -465,6 +465,9 @@ async def forecast_balance(
 
         horizon = service.validate_horizon(days)
         threshold = _materiality(materiality)
+        from purser.feed.sync_window import start_forecast_snapshot
+
+        start_forecast_snapshot(session)
         result = service.forecast_account(session, account_ref=account, horizon_days=horizon)
         fc = result["forecast"]
         path = result["account_path"]
@@ -524,6 +527,7 @@ async def forecast_balance(
         low_index = next(
             (i for i in range(len(events) - 1, -1, -1) if events[i]["date"] == low_date), None
         )
+        is_card = result["account_type"] == "credit_card"
         floor = fc.min_balance if fc.min_balance is not None else Decimal(0)
         coverage = dict(result["coverage"])
         if "matches_pending_net" in coverage:
@@ -535,6 +539,7 @@ async def forecast_balance(
             "start_balance": _cents(fc.start_balance),
             "end_balance": _cents(fc.days[-1].balance),
             "min_balance": _cents(fc.min_balance),
+            **({"is_credit_card": True} if is_card else {}),
             "low": {"date": low_date, "balance": _cents(minimum.balance)},
             "coverage": coverage,
             "events": [],
@@ -584,7 +589,11 @@ async def forecast_balance(
                     "decision (list_suggestions)."
                 )
             return presentation.three_tier(headline + notes, payload, widget="forecast")
-        if minimum.balance < floor:
+        if is_card:
+            headline = (
+                f"{path} is projected to owe the most on {low_date}: {_cents(-minimum.balance)}."
+            )
+        elif minimum.balance < floor:
             headline = (
                 f"{path} is projected to hit {payload['low']['balance']} "
                 f"on {payload['low']['date']}"
@@ -761,8 +770,15 @@ async def whats_new(
         for change in payload["price_changes"]:
             parts.append(f"{change['payee']} price change {change['delta']}")
         for flag in payload["forecast_flags"]:
-            low = f" (low {flag['low']})" if flag.get("low") else ""
-            parts.append(f"{flag['account']} projected shortfall on {flag['date']}{low}")
+            if flag.get("threshold_kind") == "credit_limit":
+                peak = f" (peak owed {_cents(-Decimal(flag['low']))})" if flag.get("low") else ""
+                parts.append(
+                    f"{flag['account']} first projected over its credit limit on "
+                    f"{flag['date']}{peak}"
+                )
+            else:
+                low = f" (low {flag['low']})" if flag.get("low") else ""
+                parts.append(f"{flag['account']} projected shortfall on {flag['date']}{low}")
         for drifted in payload["balance_drifts"]:
             basis = drifted.get("basis")
             pin = ", pinned" if drifted.get("pinned") else ""

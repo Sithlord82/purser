@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { balanceHistoryOut } from "../test/fixtures";
 import { forecastOut } from "../test/overview";
-import { chartDefaults, invalidateBalanceChart, joinSeries, lowestAhead, readRanges, writeRanges } from "./accountChart";
+import { chartDefaults, invalidateBalanceChart, joinSeries, lowIndex, readRanges, writeRanges } from "./accountChart";
 
 const checking = { type: "checking", closed_at: null };
 const brokerage = { type: "brokerage", closed_at: null };
@@ -120,7 +120,7 @@ describe("joinSeries (#1144)", () => {
   });
 });
 
-describe("lowestAhead", () => {
+describe("lowIndex", () => {
   it("is the first day at the lowest balance, by exact decimal comparison", () => {
     const forecast = forecastOut("a-1", "10.00", [
       ["2026-11-17", "10.00"],
@@ -128,7 +128,8 @@ describe("lowestAhead", () => {
       ["2026-11-19", "-0.0100"],
       ["2026-11-20", "5.00"],
     ]);
-    expect(lowestAhead(forecast)?.date).toBe("2026-11-18");
+    const { points } = joinSeries(null, forecast, false);
+    expect(points[lowIndex(points, false)].date).toBe("2026-11-18");
   });
 });
 

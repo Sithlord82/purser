@@ -1,3 +1,5 @@
+import type { Filters } from "../../agent-ui/types";
+import { useTransactionPins } from "../../agent-ui/TransactionPins";
 /* The register's table (#824), shared by the account register and the
  * Transactions page (#825): six columns — Date, Payee, Category, Amount,
  * Balance (or Account, in a list across every account) and the row menu —
@@ -7,10 +9,11 @@
 
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { Check } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "../../api/schema";
 import { api, errorDetail } from "../../lib/api";
-import { categorizeStatusQuery, type AskResult } from "../../lib/categorize";
+import { categorizeStatusQuery } from "../../lib/categorize";
 import { formatMoney } from "../../lib/money";
 import { accountNamesQuery } from "../../lib/names";
 import { Button, ErrorText, Table, Th } from "../ui";
@@ -22,9 +25,12 @@ type TransactionOut = components["schemas"]["TransactionOut"];
 export function RegisterTable({
   items,
   accountPath,
+  registerAccountId,
+  agentFilters,
   currency,
   brokerageFeed = false,
   noFeed = false,
+  showClearing,
   editing = null,
   prepare,
 }: {
@@ -34,6 +40,8 @@ export function RegisterTable({
    * seen from its own `account_path` and the fifth column names that
    * account, linking to its register. */
   accountPath?: string;
+  registerAccountId?: string;
+  agentFilters?: Filters;
   /** The register account's currency (USD when unknown). */
   currency?: string | null;
   /** A brokerage register whose holdings come from the feed (#591). */
@@ -42,6 +50,7 @@ export function RegisterTable({
    * row as entered (#1186). In a list across every account each row's own
    * account says it. */
   noFeed?: boolean;
+  showClearing?: boolean;
   /** The row whose own edit form is open when the list is first shown: a
    * link's `&transaction=<id>&edit=1` (an unmatched entry's "Edit entry",
    * #1188). Only a row that offers that form opens it. */
@@ -53,6 +62,7 @@ export function RegisterTable({
   prepare?: (t: TransactionOut) => TransactionOut;
 }) {
   const qc = useQueryClient();
+  const pins = useTransactionPins(items.length > 0);
   const [lastEdit, setLastEdit] = useState<EditReceipt>();
   const undo = useMutation({
     mutationFn: async (id: string) => {
@@ -64,12 +74,7 @@ export function RegisterTable({
     onSuccess: () => { setLastEdit(undefined); qc.invalidateQueries(); },
   });
   const acrossAccounts = accountPath === undefined;
-  // Posted rows recategorized here: replacement id -> the category cell
-  // value it replaced, for the row's "Changed from X · Undo" (#541).
-  const [corrections, setCorrections] = useState<Record<string, string>>({});
-  // What the AI answered about rows asked here (#776), by the id of the row
-  // that carries the answer now: a posted row's answer shows on its replacement.
-  const [aiResults, setAiResults] = useState<Record<string, AskResult>>({});
+  const clearing = showClearing ?? acrossAccounts;
   // Sending rows to the AI for categorization is offered only when a
   // provider is configured (#776, #1046).
   const aiStatus = useQuery(categorizeStatusQuery);
@@ -92,10 +97,17 @@ export function RegisterTable({
         onClick={() => undo.mutate(lastEdit.edit_id)}>Undo edit</Button>
       {undo.error && <ErrorText>{undo.error.message}</ErrorText>}
     </div>}
+    <div className="@container">
     <Table className="min-w-[48rem]">
       <thead>
         <tr className="text-xs">
-          <Th scope="col" className="w-20 pl-4 sm:pl-6">
+          {clearing && (
+            <Th scope="col" className="w-12 pl-4 pr-0 sm:pl-6">
+              <Check aria-hidden size={14} className="text-muted-foreground" />
+              <span className="sr-only">Cleared</span>
+            </Th>
+          )}
+          <Th scope="col" className={clearing ? "w-20" : "w-20 pl-4 sm:pl-6"}>
             Date
           </Th>
           <Th scope="col">Payee</Th>
@@ -122,20 +134,19 @@ export function RegisterTable({
             <RegisterRow
               key={t.id}
               t={t}
+              showClearing={clearing}
               accountPath={seenFrom}
+              registerAccountId={registerAccountId}
+              threadPin={pins?.get(t.id)?.id}
+              agentFilters={agentFilters}
               brokerageFeed={brokerageFeed}
               noFeed={acrossAccounts ? !!account && !account.connection_id : noFeed}
               startEditing={editing === t.id}
               currency={acrossAccounts ? (account?.currency ?? currency) : currency}
               candidates={candidates.data ?? []}
               proposed={proposed.data ?? []}
-              correctedFrom={corrections[t.id]}
               aiConfigured={aiStatus.data?.configured ?? false}
-              aiResult={aiResults[t.id]}
-              onAiResult={(id, result) => setAiResults((r) => ({ ...r, [id]: result }))}
               onEditApplied={(receipt) => { undo.reset(); setLastEdit(receipt); }}
-              onCorrected={(id, previous) => setCorrections((c) => ({ ...c, [id]: previous }))}
-              onUndone={(id) => setCorrections(({ [id]: _undone, ...rest }) => rest)}
               fifth={
                 acrossAccounts ? (
                   account ? (
@@ -154,6 +165,7 @@ export function RegisterTable({
         })}
       </tbody>
     </Table>
+    </div>
     </>
   );
 }

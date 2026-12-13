@@ -38,17 +38,32 @@ const DAY_CARD_WIDTH = 300;
  * beside the ring, below the point on the side away from the nearer edge
  * (the lowest point has no line under it), in the destructive colour when the
  * point is projected and below a reference. */
-export type TrendMark = { index: number; label: string; direct?: boolean };
+export type TrendMark = { index: number; label: string; direct?: boolean; above?: boolean; warning?: boolean };
 
 /** A dashed warning line at a value (an account's floor), labelled at the
  * right. `id` names it for tests: `data-testid="chart-<id>"`. Projected days
  * (from `dashFrom`) below it are shaded down to the line in the destructive
  * colour (`data-testid="chart-shortfall"`), unless `shade` is false: on a
  * chart of what is owed, below the line is good news (#1144). */
-export type TrendReference = { id: string; value: string; label: string; shade?: boolean };
+export type TrendReference = { id: string; value: string; label: string; valueLabel?: string; shade?: boolean };
 
 /** A point's range, pessimistic to optimistic (a forecast's estimate band). */
 export type TrendBand = { low: string; high: string };
+
+/** A line with its own dates, plotted on the same axes as the main series. */
+export type TrendLine = {
+  id: string;
+  points: ChartPoint[];
+  color: string;
+  dash?: string;
+  endDot?: boolean;
+  stepped?: boolean;
+  redraw?: boolean;
+};
+
+const NO_LINES: readonly TrendLine[] = [];
+const NO_REFERENCES: TrendReference[] = [];
+const NO_DOTS: number[] = [];
 
 /** "Nov 3" for a short window, "Nov 2025" for a long one: the axis' fallback
  * when the window holds no month tick. */
@@ -107,14 +122,19 @@ export function TrendChart<R extends string = string>({
   error = null,
   empty = null,
   marks = [],
-  references = [],
-  dots = [],
+  references = NO_REFERENCES,
+  dots = NO_DOTS,
   band = null,
+  additionalLines = NO_LINES,
+  additionalDrawKey,
+  lineColor = "var(--color-primary)",
+  fill = true,
   dashFrom,
   nowIndex,
   todayLine = false,
   spanDays,
   title,
+  summary,
   header,
   dayCard,
   range,
@@ -147,6 +167,13 @@ export function TrendChart<R extends string = string>({
    * points from there on (a forecast after its history, #1144), in steps
    * when they are all in the dashed part. */
   band?: (TrendBand | null)[] | null;
+  /** Extra lines share the axes and initial reveal. Later dates are also
+   * reachable with the pointer and keyboard. */
+  additionalLines?: readonly TrendLine[];
+  /** Replay the reveal for extra lines marked redraw. */
+  additionalDrawKey?: number;
+  lineColor?: string;
+  fill?: boolean;
   /** From this point on the line is dashed steps without fill: not happened
    * yet (a forecast from today, index 0). */
   dashFrom?: number;
@@ -163,6 +190,7 @@ export function TrendChart<R extends string = string>({
   title?: ReactNode;
   /** The live row: given the hovered point, or null at rest. One fixed-height
    * line; see above. */
+  summary?: ReactNode;
   header?: (hovered: ChartPoint | null) => ReactNode;
   /** The active day's card content, or null for none. */
   dayCard?: (point: ChartPoint, index: number) => ReactNode;
@@ -172,17 +200,20 @@ export function TrendChart<R extends string = string>({
    * wide it is always 180. */
   height?: number;
 }) {
-  const [active, setActive] = useState<number | null>(null);
+  const [active, setActive] = useState<number | string | null>(null);
   const [containerRef, width] = useWidth<HTMLDivElement>();
   const gradientId = useId().replace(/:/g, "");
   const reveal = `${gradientId}-reveal`;
   const revealUrl = `url(#${reveal})`;
+  const additionalReveal = `${gradientId}-additional-reveal`;
+  const additionalRevealUrl = `url(#${additionalReveal})`;
   const narrow = width < NARROW;
   const height = narrow ? 180 : (fixedHeight ?? 220);
   const money = (v: string | null | undefined) => formatMoney(v, { currency });
 
   const view = useMemo(() => {
-    if (!points || points.length < 2) return null;
+    const otherPoints = additionalLines.flatMap((line) => line.points);
+    if (!points?.length || points.length + otherPoints.length < 2) return null;
     // The band's points: every one from the first with a range (none
     // missing after it), else no band.
     const bandFrom = band && band.length === points.length ? band.findIndex((b) => b != null) : -1;
@@ -192,6 +223,7 @@ export function TrendChart<R extends string = string>({
       points,
       { width, height, pad: PAD },
       [...references.map((r) => r.value), ...(banded ?? []).flatMap((b) => [b.low, b.high])],
+      otherPoints,
     );
     const { xy, baseline } = geometry;
     // What has happened is the smooth line over its fill; from dashFrom on,
@@ -232,8 +264,8 @@ export function TrendChart<R extends string = string>({
       references.some((r) => r.shade !== false && compareMoney(points[i].balance, r.value) < 0);
     // Zero gets a line only when the series actually crosses it.
     const crossesZero = moneySign(geometry.lo) < 0 && moneySign(geometry.hi) > 0;
-    const first = points[0].date;
-    const last = points[points.length - 1].date;
+    const first = otherPoints.reduce((date, p) => p.date < date ? p.date : date, points[0].date);
+    const last = otherPoints.reduce((date, p) => p.date > date ? p.date : date, points[points.length - 1].date);
     const span = spanDays ?? dayNumber(last) - dayNumber(first);
     const now = nowIndex != null && nowIndex >= 0 && nowIndex < points.length ? nowIndex : points.length - 1;
     const ticks = monthTicks(first, last, width - PAD.l - PAD.r).map((t) => {
@@ -256,43 +288,62 @@ export function TrendChart<R extends string = string>({
       dayNumber(last) - dayNumber(first) > DOTS_MAX_SPAN
         ? []
         : dots.filter((i) => i >= 0 && i < points.length && i !== now);
-    return { points, geometry, line, area, projected, shortfall, below, crossesZero, span, bandPath, now, ticks, startLabel, shownDots };
-  }, [points, references, band, dashFrom, nowIndex, spanDays, dots, width, height]);
+    const lines = additionalLines.map((other) => {
+      const positions = other.points.map((p): [number, number] => [geometry.x(p.date), geometry.y(p.balance)]);
+      return {
+        ...other,
+        path: other.stepped ? stepPath(positions) : monotonePath(positions),
+        end: positions.at(-1),
+      };
+    });
+    const mainEnd = points[points.length - 1].date;
+    const future = [...new Map(otherPoints.filter((p) => p.date > mainEnd).map((p) => [p.date, p])).values()]
+      .sort((a, b) => a.date.localeCompare(b.date));
+    const targets = [...points, ...future];
+    const targetXY = [...xy, ...future.map((p): [number, number] => [geometry.x(p.date), geometry.y(p.balance)])];
+    return { points, geometry, line, lines, area, projected, shortfall, below, crossesZero, first, last, span, bandPath, now, ticks, startLabel, shownDots, targets, targetXY };
+  }, [points, references, band, dashFrom, nowIndex, spanDays, dots, width, height, additionalLines]);
 
   const rangeValue = range?.value;
-  useEffect(() => setActive(null), [rangeValue]);
+  useEffect(() => setActive(null), [rangeValue, drawKey]);
 
+  const activeIndex = typeof active === "string"
+    ? view?.targets.findIndex((point) => point.date === active) ?? -1
+    : active ?? -1;
+  const select = (index: number) => setActive(additionalLines.length ? view?.targets[index]?.date ?? null : index);
   const move = (event: PointerEvent<SVGSVGElement>) => {
     if (!view || stale) return;
     const box = event.currentTarget.getBoundingClientRect();
     const px = ((event.clientX - box.left) / (box.width || width)) * width;
-    setActive(nearestIndex(view.geometry.xy, px));
+    const xy = view.targetXY;
+    if (additionalLines.length && (px < xy[0][0] || px > xy[xy.length - 1][0])) setActive(null);
+    else select(nearestIndex(xy, px));
   };
   const keys = (event: KeyboardEvent<SVGSVGElement>) => {
     if (!view || stale) return;
-    const last = view.points.length - 1;
-    const current = active ?? last;
+    const last = view.targets.length - 1;
+    const current = activeIndex >= 0 ? activeIndex : last;
     const step = event.shiftKey ? 7 : 1;
-    if (event.key === "ArrowLeft") setActive(Math.max(0, current - step));
-    else if (event.key === "ArrowRight") setActive(Math.min(last, current + step));
-    else if (event.key === "Home") setActive(0);
-    else if (event.key === "End") setActive(last);
-    else if (event.key === "Enter" && active != null) onPick?.(view.points[active].date);
+    if (event.key === "ArrowLeft") select(Math.max(0, current - step));
+    else if (event.key === "ArrowRight") select(Math.min(last, current + step));
+    else if (event.key === "Home") select(0);
+    else if (event.key === "End") select(last);
+    else if (event.key === "Enter" && view.targets[activeIndex]) onPick?.(view.targets[activeIndex].date);
     else if (event.key === "Escape") setActive(null);
     else return;
     event.preventDefault();
   };
 
   // A stale chart answers no hover: its days are the previous range's.
-  const hovered = view && active != null && !stale ? view.points[active] : null;
-  const hoveredXY = view && active != null && !stale ? view.geometry.xy[active] : null;
+  const hovered = !stale ? view?.targets[activeIndex] ?? null : null;
+  const hoveredXY = !stale ? view?.targetXY[activeIndex] ?? null : null;
   // The active day's card: the caller's figures, then the day's mark words.
   const markWords = (m: TrendMark, p: ChartPoint, date: string) => `${m.label} ${money(p.balance)} · ${date}`;
   const cardMarks =
-    view && hovered && active != null
-      ? marks.filter((m) => m.index === active && m.index !== view.now).map((m) => markWords(m, hovered, formatDate(hovered.date)))
+    view && hovered
+      ? marks.filter((m) => m.index === activeIndex && (m.direct || m.index !== view.now)).map((m) => markWords(m, hovered, formatDate(hovered.date)))
       : [];
-  const cardBody = hovered && active != null ? (dayCard?.(hovered, active) ?? null) : null;
+  const cardBody = hovered ? (dayCard?.(hovered, activeIndex) ?? null) : null;
   const cardWidth = Math.min(DAY_CARD_WIDTH, width);
   const cardLeft = hoveredXY ? Math.round(Math.min(Math.max(hoveredXY[0] - cardWidth / 2, 0), width - cardWidth)) : 0;
 
@@ -310,6 +361,7 @@ export function TrendChart<R extends string = string>({
           {rangeOnTop && rangeSwitch}
         </div>
       )}
+      {summary != null && <div className={stale ? "opacity-50" : undefined}>{summary}</div>}
       {header && (
         <div className={`flex items-center gap-3${title != null || rangeOnTop ? " mt-1" : ""}`}>
           <div
@@ -342,7 +394,12 @@ export function TrendChart<R extends string = string>({
             className={`block cursor-crosshair touch-pan-y rounded-lg outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-ring${stale ? " opacity-50" : ""}`}
             onPointerMove={move}
             onPointerDown={move}
-            onPointerLeave={() => setActive(null)}
+            onPointerLeave={(event) => {
+              // A released touch leaves the SVG before its click. Keep that
+              // date selected so the card remains visible and can be picked.
+              if (event.pointerType !== "touch") setActive(null);
+            }}
+            onPointerCancel={() => setActive(null)}
             onClick={() => hovered && onPick?.(hovered.date)}
             onKeyDown={keys}
             onBlur={() => setActive(null)}
@@ -357,6 +414,11 @@ export function TrendChart<R extends string = string>({
               <clipPath id={reveal}>
                 <rect className="chart-reveal" x={0} y={0} width={width} height={height} />
               </clipPath>
+              {additionalDrawKey != null && (
+                <clipPath key={additionalDrawKey} id={additionalReveal}>
+                  <rect className="chart-reveal" x={0} y={0} width={width} height={height} />
+                </clipPath>
+              )}
             </defs>
 
             {/* Gridlines at the window's high and low, labelled with those
@@ -421,7 +483,7 @@ export function TrendChart<R extends string = string>({
                   y1={view.geometry.y(ref.value)}
                   y2={view.geometry.y(ref.value)}
                   stroke="var(--color-warning)"
-                  strokeDasharray="4 4"
+                  strokeDasharray={ref.valueLabel == null ? "4 4" : "2 4"}
                 />
                 <text
                   x={width - PAD.r}
@@ -430,7 +492,7 @@ export function TrendChart<R extends string = string>({
                   textAnchor="end"
                   fill="var(--color-warning)"
                 >
-                  {ref.label} {formatMoneyCompact(ref.value, { currency })}
+                  {ref.label} {ref.valueLabel ?? formatMoneyCompact(ref.value, { currency })}
                 </text>
               </g>
             ))}
@@ -438,13 +500,27 @@ export function TrendChart<R extends string = string>({
             {/* Over them: the fill, the solid line, the dashed part, the
                 Today divider and the marks' words. */}
             <g clipPath={revealUrl} data-testid="chart-reveal-over">
-              {view.area && <path data-testid="chart-area" d={view.area} fill={`url(#${gradientId})`} />}
+              {fill && view.area && <path data-testid="chart-area" d={view.area} fill={`url(#${gradientId})`} />}
+              {view.lines.map((other) => (
+                <path
+                  key={other.id}
+                  data-testid={`chart-line-${other.id}`}
+                  d={other.path}
+                  fill="none"
+                  stroke={other.color}
+                  strokeWidth={1.8}
+                  strokeDasharray={other.dash}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  clipPath={other.redraw && additionalDrawKey != null ? additionalRevealUrl : undefined}
+                />
+              ))}
               {view.line && (
                 <path
                   data-testid="chart-line"
                   d={view.line}
                   fill="none"
-                  stroke="var(--color-primary)"
+                  stroke={lineColor}
                   strokeWidth={2.25}
                   strokeLinecap="round"
                   strokeLinejoin="round"
@@ -491,7 +567,7 @@ export function TrendChart<R extends string = string>({
               )}
               {marks.map((mark) => {
                 const { index, direct } = mark;
-                if (!direct || index < 0 || index >= view.points.length || index === view.now) return null;
+                if (!direct || index < 0 || index >= view.points.length) return null;
                 const [cx, cy] = view.geometry.xy[index];
                 const right = cx < width / 2;
                 return (
@@ -499,11 +575,11 @@ export function TrendChart<R extends string = string>({
                     key={mark.label}
                     data-testid="chart-mark-label"
                     x={right ? cx + 8 : cx - 8}
-                    y={Math.min(cy + 16, height - 20)}
+                    y={mark.above ? Math.max(cy - 8, 12) : Math.min(cy + 16, height - 20)}
                     textAnchor={right ? "start" : "end"}
                     fontSize={11}
                     fontWeight={600}
-                    fill={view.below(index) ? "var(--color-destructive)" : "var(--color-foreground)"}
+                    fill={mark.warning || view.below(index) ? "var(--color-destructive)" : "var(--color-foreground)"}
                     stroke="var(--color-card)"
                     strokeWidth={3}
                     paintOrder="stroke"
@@ -513,6 +589,21 @@ export function TrendChart<R extends string = string>({
                 );
               })}
             </g>
+
+            {view.lines.map(({ id, endDot, end, color, redraw }) => endDot && end && (
+              <circle
+                key={id}
+                data-testid={`chart-end-${id}`}
+                className={redraw ? undefined : "chart-pop"}
+                cx={end[0]}
+                cy={end[1]}
+                r={4}
+                fill={color}
+                stroke="var(--color-card)"
+                strokeWidth={1.5}
+                clipPath={redraw && additionalDrawKey != null ? additionalRevealUrl : undefined}
+              />
+            ))}
 
             {view.shownDots.map((index) => (
               <circle
@@ -530,7 +621,7 @@ export function TrendChart<R extends string = string>({
 
             {/* Marks' rings on any point but today's, which has its own dot;
                 they pop, like the event dots, when the reveal ends. */}
-            {marks.map(({ index, label: markLabel }) => {
+            {marks.map(({ index, label: markLabel, warning }) => {
               if (index < 0 || index >= view.points.length || index === view.now) return null;
               const [cx, cy] = view.geometry.xy[index];
               return (
@@ -541,7 +632,7 @@ export function TrendChart<R extends string = string>({
                   cy={cy}
                   r={3.5}
                   fill="var(--color-card)"
-                  stroke={view.below(index) ? "var(--color-destructive)" : "var(--color-primary)"}
+                  stroke={warning || view.below(index) ? "var(--color-destructive)" : "var(--color-primary)"}
                   strokeWidth={1.75}
                 />
               );
@@ -552,8 +643,8 @@ export function TrendChart<R extends string = string>({
               const [cx, cy] = view.geometry.xy[view.now];
               return (
                 <g>
-                  <circle className="chart-pulse" cx={cx} cy={cy} r={4} fill="var(--color-primary)" />
-                  <circle className="chart-pop" cx={cx} cy={cy} r={4} fill="var(--color-primary)" stroke="var(--color-card)" strokeWidth={2} />
+                  <circle className="chart-pulse" cx={cx} cy={cy} r={4} fill={lineColor} />
+                  <circle className="chart-pop" cx={cx} cy={cy} r={4} fill={lineColor} stroke="var(--color-card)" strokeWidth={2} />
                 </g>
               );
             })()}
@@ -569,7 +660,9 @@ export function TrendChart<R extends string = string>({
                   strokeOpacity={0.6}
                   strokeDasharray="3 3"
                 />
-                <circle cx={hoveredXY[0]} cy={hoveredXY[1]} r={5} fill="var(--color-primary)" stroke="var(--color-card)" strokeWidth={2} />
+                {activeIndex < view.points.length && (
+                  <circle cx={hoveredXY[0]} cy={hoveredXY[1]} r={5} fill={lineColor} stroke="var(--color-card)" strokeWidth={2} />
+                )}
               </g>
             )}
 
@@ -605,10 +698,10 @@ export function TrendChart<R extends string = string>({
               ) : (
                 <>
                   <text x={PAD.l} y={height - 8}>
-                    {axisDate(view.points[0].date, view.span)}
+                    {axisDate(view.first, view.span)}
                   </text>
                   <text x={width - PAD.r} y={height - 8} textAnchor="end">
-                    {axisDate(view.points[view.points.length - 1].date, view.span)}
+                    {axisDate(view.last, view.span)}
                   </text>
                 </>
               )}

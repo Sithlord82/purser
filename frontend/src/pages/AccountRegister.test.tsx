@@ -8,7 +8,7 @@ import { accountOut, linkPreview, transferCandidate, balanceHistoryOut, holdings
 import { renderWithProviders } from "../test/render";
 import AccountRegister, { RegisterRow } from "./AccountRegister";
 import { savedCandidates } from "../components/register/AddTransaction";
-import { forecastOut } from "../test/overview";
+import { connectionOut, forecastOut } from "../test/overview";
 
 /** A checking account's Balance card reads its forecast too (#1144): flat, nothing scheduled. */
 const flatForecast = forecastOut("a-1", "200.0000", [
@@ -238,7 +238,6 @@ describe("RegisterRow split rows (#274, #590)", () => {
   it("hides Split… on rows the server would refuse", async () => {
     names();
     for (const row of [
-      splitRow({ id: "a", split_lines: 0, status: "pending", origin: "import" }),
       splitRow({ id: "b", split_lines: 0, is_transfer: true, has_linked_originals: true }),
       splitRow({ id: "c", split_lines: 0, status: "expected" }),
       splitRow({ id: "d", split_lines: 0, securities_trade: true }),
@@ -577,14 +576,13 @@ describe("AccountRegister minimum balance (#466)", () => {
   });
 
   it("keeps Save disabled for a value that is not an amount", async () => {
-    registerRoutes(accountOut({ type: "credit_card", path: "liabilities.card" }));
+    registerRoutes(accountOut());
     const { user } = render();
     await chooseAccountOption(user, "Set minimum balance…");
     const input = screen.getByLabelText("Minimum balance");
     await user.type(input, "five hundred");
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
     expect(screen.getByText(/Enter an amount such as 500.00/)).toBeInTheDocument();
-    expect(screen.getByText(/A card is negative when owed/)).toBeInTheDocument();
     await user.clear(input);
     await user.type(input, "-4500.12345");
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
@@ -593,6 +591,7 @@ describe("AccountRegister minimum balance (#466)", () => {
 
   it("offers no floor on an account type it does not apply to", async () => {
     registerRoutes(accountOut({ type: "loan", path: "liabilities.mortgage" }));
+    mockApi({ "GET /accounts/{account_id}/loan-terms": ok(null) });
     const { user } = render();
     expect(await screen.findByPlaceholderText("Search payee, description, memo…")).toBeInTheDocument();
     expect(screen.queryByText(/minimum balance/)).not.toBeInTheDocument();
@@ -1093,8 +1092,7 @@ describe("Account register: correcting a posted row (#541)", () => {
     });
 
   it("recategorizes without a confirm, then offers Undo on the corrected row", async () => {
-    // The register lists the original until the correction lands, then its
-    // replacement (a new id); after the undo, a second replacement.
+    // The category changes in the same register row and keeps its undo state.
     let rows = [posted()];
     const confirm = vi.spyOn(window, "confirm");
     mockApi({
@@ -1110,7 +1108,7 @@ describe("Account register: correcting a posted row (#541)", () => {
       "PATCH /transactions/{tx_id}": (init) => {
         const id = init.params?.path?.tx_id;
         const category = (init.body as { category: string }).category;
-        const next = posted({ id: id === "tx-orig" ? "tx-fix" : "tx-undo", category_path: category });
+        const next = posted({ id: String(id), category_path: category });
         rows = [next];
         return ok(next);
       },
@@ -1136,7 +1134,7 @@ describe("Account register: correcting a posted row (#541)", () => {
 
     await user.click(undo);
     expect(apiMock.PATCH).toHaveBeenLastCalledWith("/transactions/{tx_id}", {
-      params: { path: { tx_id: "tx-fix" } },
+      params: { path: { tx_id: "tx-orig" } },
       body: { category: "expenses.groceries", account: "assets.checking" },
     });
     await waitFor(() => expect(screen.queryByText(/Changed from/)).not.toBeInTheDocument());
@@ -1190,8 +1188,8 @@ describe("Account register: correcting a posted row (#541)", () => {
       "GET /matching/transfer-candidates": ok([]),
       "GET /matching/proposed": ok([]),
       "PATCH /transactions/{tx_id}": (init) => {
-        if (init.params?.path?.tx_id === "tx-fix") return fail(422, "transaction is already corrected");
-        rows = [posted({ id: "tx-fix", category_path: "expenses.dining" })];
+        if ((init.body as { category: string }).category === "expenses.groceries") return fail(422, "The account is closed.");
+        rows = [posted({ id: "tx-orig", category_path: "expenses.dining" })];
         return ok(rows[0]);
       },
     });
@@ -1205,7 +1203,7 @@ describe("Account register: correcting a posted row (#541)", () => {
     await within(picker).findByRole("option", { name: "Dining out" });
     await user.selectOptions(picker, "Dining out");
     await user.click(await screen.findByRole("button", { name: "Undo: back to Groceries" }));
-    expect(await screen.findByText("transaction is already corrected")).toBeInTheDocument();
+    expect(await screen.findByText("The account is closed.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Undo: back to Groceries" })).toBeInTheDocument();
   });
 });
@@ -1514,21 +1512,20 @@ describe("Account register: sending a row to the AI (#776, #1046)", () => {
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(text));
   });
 
-  it("words a transfer answer from the row's side", async () => {
+  it("shows the transfer outcome without a new category", async () => {
     mockApi({
       "POST /categorize/ask": answer({
-        outcome: "changed",
-        old_category: "expenses.dining",
-        new_category: "[assets.savings]",
+        outcome: "transfer",
+        category: "expenses.dining",
+        suggested_category: "transfer",
         confidence: 0.93,
-        current_id: "tx-flat",
       }),
     });
     const { user } = renderRow(flat());
     await recategorize(user);
     await waitFor(() =>
       expect(screen.getByRole("status")).toHaveTextContent(
-        "AI chose Transfer to Reserve (93% sure). It was Dining out.",
+        "AI identified a possible transfer. Category unchanged.",
       ),
     );
   });
@@ -1569,8 +1566,7 @@ describe("Account register: sending a row to the AI (#776, #1046)", () => {
   });
 
   it("offers it on the register when a provider is configured, and Undo after a posted row changed", async () => {
-    // The register lists the posted original until the model's answer lands,
-    // then its replacement (a new id), which carries the answer and Undo.
+    // The same row carries the model's answer and Undo.
     let rows = [flat({ id: "tx-orig", status: "posted" })];
     mockApi({
       "GET /categorize/status": ok({
@@ -1593,7 +1589,7 @@ describe("Account register: sending a row to the AI (#776, #1046)", () => {
       "GET /matching/transfer-candidates": ok([]),
       "GET /matching/proposed": ok([]),
       "POST /categorize/ask": () => {
-        rows = [flat({ id: "tx-fix", status: "posted", category_path: "expenses.groceries" })];
+        rows = [flat({ id: "tx-orig", status: "posted", category_path: "expenses.groceries" })];
         return ok({
           provider: "local",
           model: "example-model",
@@ -1607,12 +1603,12 @@ describe("Account register: sending a row to the AI (#776, #1046)", () => {
               old_category: "expenses.dining",
               new_category: "expenses.groceries",
               confidence: 0.88,
-              current_id: "tx-fix",
+              current_id: "tx-orig",
             },
           ],
         });
       },
-      "PATCH /transactions/{tx_id}": ok(flat({ id: "tx-undo", status: "posted" })),
+      "PATCH /transactions/{tx_id}": ok(flat({ id: "tx-orig", status: "posted" })),
     });
     const { user } = renderWithProviders(
       <Routes>
@@ -1635,7 +1631,7 @@ describe("Account register: sending a row to the AI (#776, #1046)", () => {
     );
     await user.click(await screen.findByRole("button", { name: "Undo: back to Dining out" }));
     expect(apiMock.PATCH).toHaveBeenCalledWith("/transactions/{tx_id}", {
-      params: { path: { tx_id: "tx-fix" } },
+      params: { path: { tx_id: "tx-orig" } },
       body: { category: "expenses.dining", account: "assets.checking" },
     });
   });
@@ -1675,7 +1671,7 @@ describe("Account register: adding a transaction by hand (#824)", () => {
     id: "tx-hand",
     payee: "Book Shop",
     description: null,
-    status: "expected",
+    status: "pending",
     origin: "human",
     schedule_id: null,
     amount: "-55.0000",
@@ -1730,10 +1726,10 @@ describe("Account register: adding a transaction by hand (#824)", () => {
     return form;
   }
 
-  it("saves an entry on a fed account as expected, to wait for the bank's row", async () => {
+  it("saves a due entry on a fed account as pending, to wait for the bank's row", async () => {
     const { user } = register(accountOut({ connection_id: "conn-9" }));
     const form = await fill(user, { payee: "Book Shop", category: "Groceries", amount: "55.00" });
-    expect(form).toHaveTextContent(/waits for the bank/);
+    expect(form).toHaveTextContent(/counts from its date/);
     await user.click(within(form).getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(apiMock.POST).toHaveBeenCalledWith("/transactions", {
@@ -1742,12 +1738,12 @@ describe("Account register: adding a transaction by hand (#824)", () => {
           category: "expenses.groceries",
           amount: "-55.00",
           date: "2026-11-17",
-          status: "expected",
+          status: "pending",
           payee: "Book Shop",
         },
       }),
     );
-    expect(await screen.findByRole("status")).toHaveTextContent(/Manual entry/);
+    expect(await screen.findByRole("status")).toHaveTextContent(/counts from its date/);
     expect(screen.queryByRole("form", { name: "Add transaction" })).not.toBeInTheDocument();
   });
 
@@ -1793,7 +1789,7 @@ describe("Account register: adding a transaction by hand (#824)", () => {
       ...handEntry,
       id: "tx-wallet",
       payee: "Cash",
-      status: "posted",
+      status: "pending",
       amount: "50.00",
       date: "2026-11-17",
       transfer_candidates: [
@@ -1842,10 +1838,10 @@ describe("Account register: adding a transaction by hand (#824)", () => {
     );
   });
 
-  it("posts an entry on an account with no feed", async () => {
+  it("books a due entry on an account with no feed", async () => {
     const { user } = register(accountOut({ id: "a-3", name: "Wallet", path: "assets.wallet", type: "cash" }));
     const form = await fill(user, { payee: "Refund", category: "Groceries", amount: "12.5", direction: "Money in" });
-    expect(form).toHaveTextContent(/posted and counts in the balance now/);
+    expect(form).toHaveTextContent(/counts from its date/);
     await user.click(within(form).getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(apiMock.POST).toHaveBeenCalledWith("/transactions", {
@@ -1854,7 +1850,7 @@ describe("Account register: adding a transaction by hand (#824)", () => {
           category: "expenses.groceries",
           amount: "12.5",
           date: "2026-11-17",
-          status: "posted",
+          status: "pending",
           payee: "Refund",
         },
       }),
@@ -1952,7 +1948,7 @@ describe("Account register: adding a transaction by hand (#824)", () => {
     expect(within(form).getByLabelText("Payee (optional)")).not.toBeRequired();
     // What settles it is the amount inside the match window, not the payee.
     expect(form).toHaveTextContent(
-      "stays out of the balance until a bank row with the same amount arrives within the match window and settles it",
+      "The manual transaction counts from its date.",
     );
     expect(form).not.toHaveTextContent(/by its payee/);
     await user.click(within(form).getByRole("button", { name: "Save" }));
@@ -1963,7 +1959,7 @@ describe("Account register: adding a transaction by hand (#824)", () => {
           category: "expenses.groceries",
           amount: "-55.00",
           date: "2026-11-17",
-          status: "expected",
+          status: "pending",
         },
       }),
     );
@@ -2011,7 +2007,7 @@ describe("Account register: adding a transaction by hand (#824)", () => {
 
   it("lists hand entries in All activity", async () => {
     register(accountOut({ connection_id: "conn-9" }), [handEntry]);
-    expect(await screen.findByText("Manual entry")).toBeInTheDocument();
+    expect(await screen.findByText("Book Shop")).toBeInTheDocument();
     expect(pageQueries()[0]).toMatchObject({ status: ["pending", "posted", "unmatched"] });
   });
 });
@@ -2084,10 +2080,10 @@ describe("Account register: the three views (#1186, decision 229)", () => {
     expect(lastStatus()).toEqual(["pending", "posted", "unmatched"]);
     expect(screen.queryByLabelText("Transaction status")).not.toBeInTheDocument();
 
-    await user.click(tab("Unmatched"));
+    await user.click(tab("Not cleared"));
     await waitFor(() => expect(lastStatus()).toEqual(["unmatched"]));
-    expect(selected()).toEqual(["Unmatched"]);
-    // An empty Unmatched view says nothing is waiting.
+    expect(selected()).toEqual(["Not cleared"]);
+    // An empty Not cleared view says nothing is waiting.
     expect(await screen.findByText("Nothing is waiting for the bank on this account.")).toBeInTheDocument();
     expect(screen.getByTestId("search")).toHaveTextContent("?status=unmatched");
 
@@ -2099,6 +2095,78 @@ describe("Account register: the three views (#1186, decision 229)", () => {
     await waitFor(() => expect(lastStatus()).toEqual(["pending", "posted", "unmatched"]));
     // All activity is the address with no status.
     expect(screen.getByTestId("search")).toBeEmptyDOMElement();
+  });
+
+  it.each([
+    ["checking", "/accounts/a-1?status=pending"],
+    ["brokerage", "/accounts/a-1?tab=positions&status=unmatched"],
+  ])("keeps the %s balance shortcut on Not cleared and names the feed once", async (type, route) => {
+    const fetchedAt = new Date(Date.now() - 2 * 3_600_000).toISOString();
+    const account = {
+      ...FED,
+      type,
+      ...(type === "brokerage" ? { holdings_source: "manual" as const, feed_balance_is_cash: true } : {}),
+      bank_snapshot: {
+        status: "ok",
+        kind: "latest",
+        available_balance_status: "reported",
+        time_precision: "date",
+        source: "simplefin",
+        fetched_at: fetchedAt,
+        balance: "205.00",
+        balance_date: "2026-11-10",
+        freshness: "fresh",
+        comparison: {
+          ledger_cutoff: "today",
+          purser_balance: "150.00",
+          cleared_balance: "205.00",
+          posted_balance: "205.00",
+          pending_inclusive_balance: "150.00",
+          ledger_balance: "150.00",
+          basis: "pending_inclusive",
+          basis_learned: "pending_inclusive",
+          basis_pinned: false,
+          matches_either_basis: false,
+          difference: "-55.00",
+          unexplained_difference: "0",
+          not_cleared_count: 1,
+          not_cleared_total: "-55.00",
+          uncleared_count: 1,
+          uncleared_total: "-55.00",
+          pending_at_bank_count: 0,
+          pending_at_bank_total: "0",
+        },
+      } satisfies components["schemas"]["BankSnapshot"],
+    };
+    const { user } = register(account, [row({ unmatched: "hand_entry" })], route, {
+      "GET /connections": ok([connectionOut({ id: "conn-9", last_fetch_at: fetchedAt })]),
+      "GET /accounts/{account_id}/holdings/summary": ok(holdingsSummaryOut()),
+      "GET /accounts/{account_id}/positions": ok([]),
+    });
+    const shortcut = await screen.findByRole("link", { name: "1 not cleared · -$55.00" });
+    if (type === "brokerage") {
+      expect(screen.getByRole("tab", { name: "Positions" })).toHaveAttribute("aria-selected", "true");
+      expect(shortcut).not.toHaveAttribute("aria-current");
+    }
+    expect(shortcut).toHaveAttribute("href", "/accounts/a-1?status=unmatched");
+    expect(await screen.findByText(/Transactions: SimpleFIN, synced 2 hours ago/)).toBeVisible();
+    expect(screen.getAllByText(/SimpleFIN/)).toHaveLength(1);
+    expect(screen.getAllByText(/2 hours ago/)).toHaveLength(1);
+
+    await user.click(shortcut);
+    await waitFor(() => expect(lastStatus()).toEqual(["unmatched"]));
+    const notCleared = screen.getByRole("tab", { name: /Not cleared/ });
+    expect(notCleared).toHaveAttribute("aria-selected", "true");
+    expect(shortcut).toHaveAttribute("href", "/accounts/a-1?status=unmatched");
+    expect(shortcut).toHaveAttribute("aria-current", "true");
+    await user.click(shortcut);
+    expect(notCleared).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("search")).toHaveTextContent("?status=unmatched");
+    expect(lastStatus()).toEqual(["unmatched"]);
+
+    await user.click(tab("All activity"));
+    await waitFor(() => expect(lastStatus()).toEqual(["pending", "posted", "unmatched"]));
+    expect(selected()).toEqual(["All activity"]);
   });
 
   it("narrows All activity to pending or posted with its secondary filter", async () => {
@@ -2124,8 +2192,8 @@ describe("Account register: the three views (#1186, decision 229)", () => {
   it.each([
     ["expected", "Upcoming", ["upcoming"], null],
     ["upcoming", "Upcoming", ["upcoming"], null],
-    ["hand_entered", "Unmatched", ["unmatched"], null],
-    ["unmatched", "Unmatched", ["unmatched"], null],
+    ["hand_entered", "Not cleared", ["unmatched"], null],
+    ["unmatched", "Not cleared", ["unmatched"], null],
     ["pending", "All activity", ["pending"], "Pending"],
     ["posted", "All activity", ["posted"], "Posted"],
   ])("opens ?status=%s on %s", async (param, view, status, pressed) => {
@@ -2191,7 +2259,7 @@ describe("Account register: the three views (#1186, decision 229)", () => {
     expect(screen.queryByRole("form", { name: "Edit this entry" })).not.toBeInTheDocument();
   });
 
-  it("says why each row of Unmatched is waiting", async () => {
+  it("says why each row of Not cleared is waiting", async () => {
     const rows = [
       row({ unmatched: "hand_entry" }),
       row({
@@ -2219,7 +2287,7 @@ describe("Account register: the three views (#1186, decision 229)", () => {
     ];
     const { user } = register(FED, rows, "/accounts/a-1?status=unmatched");
     // A hand entry keeps its tag and its actions.
-    expect(await screen.findByText("Manual entry")).toBeInTheDocument();
+    expect(await screen.findByText("Book Shop")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "More actions for Book Shop" }));
     expect((await screen.findAllByRole("menuitem")).map((i) => i.textContent)).toEqual(["Edit", "Mark paid", "Delete"]);
     await user.keyboard("{Escape}");
@@ -2227,8 +2295,7 @@ describe("Account register: the three views (#1186, decision 229)", () => {
     // A pending transfer whose side here the bank has not shown: a Hint says the row joins it.
     const transfer = document.getElementById("transaction-tx-atm")!;
     expect(within(transfer).getByText("Transfer to Wallet", { selector: "span" })).toBeInTheDocument();
-    const tag = within(transfer).getByText("waiting for its bank row");
-    expect(tag).toHaveTextContent("The bank's row joins it when it arrives");
+    expect(within(transfer).queryByText("waiting for its bank row")).not.toBeInTheDocument();
     // A waiting split entry is tagged by its own state.
     const split = document.getElementById("transaction-tx-split")!;
     expect(within(split).getByText("waiting for its bank row")).toHaveTextContent(/settles the entry/);
@@ -2245,7 +2312,7 @@ describe("Account register: the three views (#1186, decision 229)", () => {
       await user.keyboard("{Escape}");
       return items;
     };
-    expect(await menu("Example Water Co")).toEqual(["Override", "Mark paid", "Skip"]);
+    expect(await menu("Example Water Co")).toEqual(["Enter", "Override", "Mark paid", "Skip"]);
     expect(await menu("Book Shop")).toEqual(["Edit", "Mark paid", "Delete"]);
     expect(await menu("Example Check")).toEqual(["Mark paid", "Delete"]);
   });
@@ -2283,7 +2350,7 @@ describe("Account register: the three views (#1186, decision 229)", () => {
     expect(screen.queryByRole("button", { name: "Paid" })).not.toBeInTheDocument();
   });
 
-  it("lists the entries no bank row fits under Account reconciliation, in Unmatched only, with Keep", async () => {
+  it("lists the entries no bank row fits under Account reconciliation, in Not cleared only, with Keep", async () => {
     const group = splitEntriesOut({
       account_id: "a-1",
       account: "assets.checking",
@@ -2301,7 +2368,7 @@ describe("Account register: the three views (#1186, decision 229)", () => {
     await screen.findByText("No transactions match.");
     expect(screen.queryByRole("region", { name: "Account reconciliation" })).not.toBeInTheDocument();
 
-    await user.click(tab("Unmatched"));
+    await user.click(tab("Not cleared"));
     const block = await screen.findByRole("region", { name: "Account reconciliation" });
     expect(block).toHaveTextContent(
       "These are older split entries no bank row fits. Keep leaves an entry as recorded and stops waiting for a row; Unmerge in the split editor takes a Keep back.",

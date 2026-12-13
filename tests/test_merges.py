@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 import purser.db
 from purser.models import AuditLog, Event
-from tests.conftest import now
+from tests.conftest import now, today
 from tests.test_feed import FeedHarness, account_of, multi_payload_of
 from tests.test_migration_merges import Ledger
 from tests.test_splits_feed import CHECKING, PAYROLL, _live, _row
@@ -432,6 +432,44 @@ class TestCertainty:
 class TestWaiting:
     """A3: waiting entries, the true-up's hold, Keep, the drift check."""
 
+    def test_true_up_holds_an_edited_file_split_until_kept(
+        self, harness: FeedHarness, migrated_engine: Engine
+    ) -> None:
+        cid = _connect(harness, [])
+        client = harness.client
+        pay_day = today() - timedelta(days=20)
+        imported = client.post(
+            "/import/qif",
+            json={
+                "content": (
+                    "!Account\nNFile Checking\nTBank\n^\n!Type:Bank\n"
+                    f"D{pay_day:%m/%d/%Y}\nT700.00\nCX\nPExample File Deposit\n^\n"
+                ),
+                "account_map": {"File Checking": CHECKING},
+            },
+        )
+        assert imported.status_code == 200, imported.text
+        (pay,) = _live(client, CHECKING)
+        split_id = _split(client, pay["id"], "-100.00")
+        assert _balance(client) == D("100.00")
+
+        harness.use_payload(_payload([], [], "100.00"))
+        (adjusted,) = harness.sync(cid)["balance_true_ups"]
+        assert D(adjusted["amount"]) == D("100.00")
+        assert _balance(client) == D("200.00")
+        (group,) = client.get("/merges", params={"account": PLAN}).json()
+        (entry,) = group["entries"]
+        assert entry["transaction_id"] == split_id and entry["no_counterpart"] is True
+
+        kept = client.post("/merges/keep", json={"entries": [{"transaction_id": split_id}]})
+        assert kept.status_code == 200, kept.text
+        assert client.get("/merges", params={"account": PLAN}).json() == []
+        (adjusted,) = harness.sync(cid)["balance_true_ups"]
+        assert D(adjusted["amount"]) == D("-100.00")
+        assert _balance(client) == D("100.00")
+        assert harness.sync(cid).get("balance_true_ups", []) == []
+        assert _true_ups(migrated_engine) == 2
+
     def test_keep_ends_the_hold_and_the_true_up_corrects_it(
         self, harness: FeedHarness, migrated_engine: Engine
     ) -> None:
@@ -539,8 +577,9 @@ class TestWaiting:
             ).scalar_one()
             block = row.before_after["after"]["balance_drift"]
             drifts = session.execute(select(Event).where(Event.type == "balance.drift")).all()
-        explained = [o for o in block.values() if o.get("explained_by")]
-        assert explained and explained[0]["split_entries_waiting"]["count"] == 1
+        (explained,) = [o for o in block.values() if "bank_pending" in o]
+        assert D(explained["pending"]) - D(explained["bank_pending"]) == D("600.00")
+        assert explained.get("delta") is None
         assert drifts == []
 
 
@@ -610,7 +649,7 @@ class TestRecords:
             book.backed_split(pay, 8, [(book.plan, plan, []), (book.hsa, hsa, [])])
             for pay, plan, hsa in [("700", "-100", "-20"), ("1400", "-200", "-40")]
         ]
-        source_ids = [str(tx.id) for tx in splits]
+        source_ids = [str(tx.stable_id) for tx in splits]
         destinations = [
             [str(book.row(account, amount, 2).id) for amount in amounts]
             for account, amounts in [(book.plan, ("120", "180")), (book.hsa, ("25", "35"))]
@@ -628,7 +667,7 @@ class TestRecords:
             made = result.json()
             read = client.get(f"/merges/{made['merge_id']}").json()
             after = {e["transaction_id"] for e in made["entries"]}
-            assert len(after) == 2 and after.isdisjoint(current_ids)
+            assert len(after) == 2 and after == current_ids
             assert after == {e["transaction_id"] for e in read["entries"]}
             assert {r["transaction_id"] for r in made["rows"]} == {
                 r["transaction_id"] for r in read["rows"]

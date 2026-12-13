@@ -204,6 +204,11 @@ def correction(session: Session, tx_id: uuid.UUID | None) -> dict[str, str] | No
     return None
 
 
+def event_correction(session: Session, event: Event) -> dict[str, str] | None:
+    stored = (event.transaction_refs or {}).get("correction")
+    return stored if isinstance(stored, dict) else correction(session, event.entity_id)
+
+
 def correction_is_news(
     session: Session,
     *,
@@ -308,7 +313,7 @@ def build(session: Session, event: Event, *, marked: Any = _UNSET) -> dict[str, 
             if data.get(key) is None:
                 data[key] = value
     if event.type == "transaction.posted":
-        data["correction"] = correction(session, event.entity_id) if marked is _UNSET else marked
+        data["correction"] = event_correction(session, event) if marked is _UNSET else marked
     return data
 
 

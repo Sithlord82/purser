@@ -99,7 +99,7 @@ describe("RegisterTable (#824)", () => {
         prepare={(t) => (t.payee === "Interest" ? { ...t, payee: "Interest paid" } : t)}
       />,
     );
-    expect(screen.getAllByRole("columnheader")[4]).toHaveTextContent("Account");
+    expect(screen.getByRole("columnheader", { name: "Account" })).toBeInTheDocument();
     expect(await screen.findByRole("link", { name: "Savings" })).toHaveAttribute("href", "/accounts/a-2");
     expect(screen.getByRole("link", { name: "Checking" })).toHaveAttribute("href", "/accounts/a-1");
     // `prepare` shapes a row before it is shown.

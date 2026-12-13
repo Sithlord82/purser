@@ -26,6 +26,7 @@ from hypothesis import strategies as st
 from sqlalchemy import Engine, text
 
 from tests.conftest import today
+from tests.revision_rows import public_id
 from tests.test_mcp import (  # noqa: F401 (fixture re-export)
     LiveServer,
     _mcp_call,
@@ -80,6 +81,7 @@ def _card_schedule(
         "/schedules",
         json={
             "name": name,
+            "autopost_policy": "wait_for_match",
             "account": "assets.checking",
             "counterparty_account": card,
             "rrule": rrule,
@@ -204,6 +206,8 @@ class TestRecordStatement:
     def test_refusals(self, with_card: None, client: TestClient) -> None:
         _card_purchase(client, "-340.00")
         sid = _pay_the_card(client)
+        updated = client.patch(f"/schedules/{sid}", json={"autopost_policy": "wait_for_match"})
+        assert updated.status_code == 200, updated.text
         first, second = _instances(client, sid)[:2]
         tid = first["transaction_id"]
         client.post(
@@ -212,6 +216,7 @@ class TestRecordStatement:
         loan_payment = client.post(
             "/schedules",
             json={
+                "autopost_policy": "wait_for_match",
                 "name": "Car loan",
                 "account": "assets.checking",
                 "counterparty_account": "liabilities.carloan",
@@ -222,6 +227,7 @@ class TestRecordStatement:
         bill = client.post(
             "/schedules",
             json={
+                "autopost_policy": "wait_for_match",
                 "name": "Rent",
                 "account": "assets.checking",
                 "category": "expenses.housing",
@@ -398,7 +404,7 @@ class TestRecordStatement:
             assert matching.settle_voided_pending(session, live, successor=None) == "released"
             session.commit()
         clone = {i["occurrence_date"]: i for i in _instances(client, sid)}[slot]
-        assert clone["transaction_id"] != tid
+        assert clone["transaction_id"] == tid
         assert (clone["amount"], clone["pinned"], clone["basis"]) == (
             "-300.0000",
             True,
@@ -440,22 +446,19 @@ class TestRecordStatement:
 
 
 @pytest.mark.parametrize("record", [False, True])
-def test_the_exact_statement_lets_the_card_payment_vouch_for_its_bank_pair(
+def test_an_estimated_card_payment_settles_at_the_bank_amount(
     clean_db: None,
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
     migrated_engine: Engine,
     record: bool,
 ) -> None:
-    """Decision 65 vouches only for an instance's exact amount, so a payment
-    estimated from the card's current balance links nothing; recording the
-    statement it actually pays is what lets the schedule link the two bank
-    rows (opaque descriptors: no transfer keyword, no account name) and
-    settle the instance."""
+    """Under decision 244, two posted bank rows settle the estimated payment
+    at their amount, with or without a recorded statement."""
     from purser import ledger as ledger_service
     from purser.core import ledger as core
     from purser.db import get_sessionmaker
-    from tests.test_schedule_transfer_signal import _auto_links, _row
+    from tests.test_schedule_transfer_signal import _auto_links, _matches, _row
     from tests.test_transfers import SETUP_TOKEN, Harness, _epoch, two_account_payload
 
     harness = Harness(client, monkeypatch)
@@ -521,14 +524,20 @@ def test_the_exact_statement_lets_the_card_payment_vouch_for_its_bank_pair(
     harness.use_payload(two_account_payload([out_row], [in_row]))
     harness.sync(connection_id)
 
-    if not record:
-        assert _auto_links(migrated_engine) == []
-        assert _row(migrated_engine, instance_id).superseded_by is None
-        return
     (link,) = _auto_links(migrated_engine)
     assert link["signal"] == f"schedule:{schedule_id}"
-    assert _row(migrated_engine, instance_id).status == "void"
-    assert _row(migrated_engine, instance_id).superseded_by is not None
+    ((_, match_state, bank_transfer_id),) = [
+        match
+        for match in _matches(migrated_engine, instance_id)
+        if match[1] in {"proposed", "confirmed"}
+    ]
+    (payment,) = client.get("/transactions", params={"account": CARD}).json()["items"]
+    assert payment["id"] == public_id(bank_transfer_id)
+    assert client.get(f"/transactions/{instance_id}").json()["id"] == payment["id"]
+    assert payment["is_transfer"] and Decimal(payment["amount"]) == Decimal("275.00")
+    expected = _row(migrated_engine, instance_id)
+    assert match_state == "confirmed"
+    assert (expected.status, expected.superseded_by) == ("void", bank_transfer_id)
 
 
 class TestForecastBasis:

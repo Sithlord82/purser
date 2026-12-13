@@ -712,7 +712,7 @@ class TestDetectionV2:
                 account_path="assets.checking",
                 amount="2242.96",
                 on=_month_day(months_ago, 6),
-                payee="ACCENTURE PAYROLL",
+                payee="EXAMPLE CORP PAYROLL",
             )
         # Adding the card is the trigger: its payments already sit on checking.
         created = admin_client.post(

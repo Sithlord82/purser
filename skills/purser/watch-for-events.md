@@ -29,8 +29,10 @@ payload; the docs page "Have your agent watch for events" lists them too.
 
 Two need a setting first, or they never fire:
 
-- `forecast.shortfall` needs the account's floor:
-  `update_account(account, min_balance="500.00")`.
+- `forecast.shortfall` needs a cash account minimum
+  (`update_account(account, min_balance="500.00")`) or a card limit
+  (`update_account(account, credit_limit="10000.00")`). For a card, the
+  event marks the first projected date above the limit.
 - `asset.stale` needs a revalue interval:
   `update_account(account, revalue_after_days=35)`.
 

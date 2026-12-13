@@ -27,7 +27,7 @@ import calendar
 import dataclasses
 import re
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -315,34 +315,37 @@ def _read_quoted(q: str, i: int) -> tuple[str, int]:
     return q[i + 1 : end], end + 1
 
 
-def parse(q: str) -> Query:
-    """Read a query; raises ``QueryError`` with the fix in its message."""
-    if len(q) > MAX_QUERY_CHARS:
-        raise QueryError(
-            f"the search is {len(q)} characters long; write it in {MAX_QUERY_CHARS} or fewer"
-        )
-    out = _Builder()
+@dataclass(frozen=True, slots=True)
+class _Clause:
+    start: int
+    end: int
+    field: str | None
+    value: str
+    negated: bool
+    quoted: bool = False
+    unknown_field: str | None = None
+
+
+def _clauses(q: str) -> Iterator[_Clause]:
+    """Read term boundaries without validating values or requiring a complete search."""
     i, n = 0, len(q)
-    terms = 0
     while i < n:
         if q[i].isspace():
             i += 1
             continue
-        terms += 1
-        if terms > MAX_TERMS:
-            raise QueryError(f"the search has more than {MAX_TERMS} terms; use fewer")
-        negated = False
-        if q[i] == "-" and i + 1 < n and not q[i + 1].isspace():
-            negated = True
+        start = i
+        negated = q[i] == "-" and i + 1 < n and not q[i + 1].isspace()
+        if negated:
             i += 1
         if q[i] == '"':
             phrase, i = _read_quoted(q, i)
-            _add_text(out, "any", phrase, negated, quoted=True)
+            yield _Clause(start, i, None, phrase, negated, quoted=True)
             continue
-        start = i
+        word_start = i
         while i < n and not q[i].isspace() and q[i] != ":":
             i += 1
-        name = q[start:i].lower()
+        name = q[word_start:i].lower()
+        unknown = None
         if i < n and q[i] == ":" and name.isalpha():
             known = ALIASES.get(name, name)
             if known in FIELDS:
@@ -355,22 +358,49 @@ def parse(q: str) -> Query:
                     while i < n and not q[i].isspace():
                         i += 1
                     value = q[value_start:i]
-                if value.strip():
-                    _apply(out, known, value, negated, quoted)
+                yield _Clause(start, i, known, value, negated, quoted=quoted)
                 continue
-            near = _near_field(name)
-            if near is not None:
-                raise QueryError(
-                    f'unknown field "{name}:" (did you mean {near}:?); the fields are '
-                    f"{_field_list()}; put it in quotes to search the text itself"
-                )
+            unknown = name
         while i < n and not q[i].isspace():
             i += 1
-        word = q[start:i]
-        if PAYEE_REF_RE.fullmatch(word):
-            out.payee_refs.append((word, negated))
+        yield _Clause(start, i, None, q[word_start:i], negated, unknown_field=unknown)
+
+
+def redact_amount_terms(q: str, replacement: str) -> str:
+    """Replace complete amount clauses in saved search text, even while it is incomplete."""
+    parts: list[str] = []
+    copied = 0
+    for term in _clauses(q):
+        if term.field == "amount":
+            parts.extend((q[copied : term.start], replacement))
+            copied = term.end
+    parts.append(q[copied:])
+    return "".join(parts)
+
+
+def parse(q: str) -> Query:
+    """Read a query; raises ``QueryError`` with the fix in its message."""
+    if len(q) > MAX_QUERY_CHARS:
+        raise QueryError(
+            f"the search is {len(q)} characters long; write it in {MAX_QUERY_CHARS} or fewer"
+        )
+    out = _Builder()
+    for terms, term in enumerate(_clauses(q), 1):
+        if terms > MAX_TERMS:
+            raise QueryError(f"the search has more than {MAX_TERMS} terms; use fewer")
+        if term.field is not None:
+            if term.value.strip():
+                _apply(out, term.field, term.value, term.negated, term.quoted)
+            continue
+        if term.unknown_field is not None and (near := _near_field(term.unknown_field)) is not None:
+            raise QueryError(
+                f'unknown field "{term.unknown_field}:" (did you mean {near}:?); the fields are '
+                f"{_field_list()}; put it in quotes to search the text itself"
+            )
+        if not term.quoted and PAYEE_REF_RE.fullmatch(term.value):
+            out.payee_refs.append((term.value, term.negated))
         else:
-            _add_text(out, "any", word, negated)
+            _add_text(out, "any", term.value, term.negated, quoted=term.quoted)
     never = out.never
     if out.statuses is not None and not out.statuses:
         never = True

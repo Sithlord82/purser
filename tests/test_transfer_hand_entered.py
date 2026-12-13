@@ -28,6 +28,7 @@ from hypothesis import strategies as st
 from sqlalchemy import Engine, text
 
 import purser.db
+from tests.revision_rows import live_revision_id
 from tests.test_auto_match import _recommend
 from tests.test_hand_entry_settlement import _connect
 from tests.test_matching import _imported
@@ -394,7 +395,7 @@ class TestTransferTo:
         resp = client.patch(f"/transactions/{bank}", json={"category": f"[{SAVINGS}]"})
 
         assert resp.status_code == 200, resp.text
-        assert _row(migrated_engine, entry) == ("void", resp.json()["id"])
+        assert _row(migrated_engine, entry) == ("void", live_revision_id(resp.json()["id"]))
         assert resp.json()["status"] == "pending"
 
     def test_a_machine_answer_never_makes_a_side_beside_a_hand_row(
@@ -588,9 +589,9 @@ class TestLinkingOnItsOwn:
         merged = _merged_into(migrated_engine, bank)
         assert merged is not None
         assert _row(migrated_engine, arrived) == ("void", merged)
-        assert _row(migrated_engine, entry) == ("expected", None)
+        assert _row(migrated_engine, entry) == ("pending", None)
         _rebuild()
-        assert _stored_balance(client, wallet[WALLET]) == Decimal("200.00")
+        assert _stored_balance(client, wallet[WALLET]) == Decimal("400.00")
 
     def test_an_entry_the_matcher_settled_gets_no_card_and_counts_once(
         self, wallet: dict[str, str], client: TestClient, migrated_engine: Engine
@@ -629,8 +630,9 @@ class TestWaitingSides:
         arrived = _bank(client, migrated_engine, SAVINGS, "75.00", 2)
         _pass()
 
-        assert _row(migrated_engine, arrived) == ("void", transfer)
-        assert _row(migrated_engine, transfer)[0] == "posted"
+        revision = live_revision_id(transfer)
+        assert _row(migrated_engine, arrived) == ("void", revision)
+        assert _row(migrated_engine, revision)[0] == "posted"
         _rebuild()
         assert _stored_balance(client, wallet[SAVINGS]) == Decimal("75.00")
 
@@ -651,7 +653,7 @@ class TestWaitingSides:
         (card,) = [c for c in _cards(client, "open") if arrived in c["draft"].values()]
         assert _decide(client, card["id"], decision="accept").status_code == 200
 
-        assert _row(migrated_engine, arrived) == ("void", transfer)
+        assert _row(migrated_engine, arrived) == ("void", live_revision_id(transfer))
         _rebuild()
         assert _stored_balance(client, wallet[SAVINGS]) == Decimal("75.00")
 
@@ -704,9 +706,9 @@ class TestUnlinkAndReject:
             (entered,) = conn.execute(
                 text(
                     "SELECT entered_on FROM transactions"
-                    " WHERE id = ANY(:ids) AND status = 'expected'"
+                    " WHERE id = ANY(:ids) AND status = 'pending'"
                 ),
-                {"ids": [uuid.UUID(str(i)) for i in resp.json()["resurrected_ids"]]},
+                {"ids": [uuid.UUID(live_revision_id(i)) for i in resp.json()["resurrected_ids"]]},
             ).scalars()
         assert entered == _ago(4)
 
@@ -791,11 +793,11 @@ class TestTheSaveAnswer:
         resp = client.patch(f"/transactions/{hand}", json={"description": "cash from checking"})
 
         assert resp.status_code == 200, resp.text
-        replacement = resp.json()["id"]
-        assert replacement != hand  # a posted row is corrected
+        current = resp.json()["id"]
+        assert current == hand and live_revision_id(hand) != hand
         assert [
             (c["outgoing_id"], c["incoming_id"]) for c in resp.json()["transfer_candidates"]
-        ] == [(bank, replacement)]
+        ] == [(bank, current)]
 
     def test_the_answer_is_the_list_s_pairs_for_the_row(
         self, wallet: dict[str, str], client: TestClient, migrated_engine: Engine
@@ -911,16 +913,18 @@ class TestConfirmAndUnlinkProperty:
 
         undone = client.post(f"/transactions/{merged}/unlink-transfer")
         assert undone.status_code == 200, undone.text
+        restored = undone.json()["resurrected_ids"]
+        assert set(restored) == {bank, hand}
         _rebuild()
         assert {p: _stored_balance(client, wallet[p]) for p in (CHECKING, SAVINGS)} == apart
         with migrated_engine.connect() as conn:
             statuses = set(
                 conn.execute(
                     text("SELECT status FROM transactions WHERE id = ANY(:ids)"),
-                    {"ids": [uuid.UUID(i) for i in map(str, undone.json()["resurrected_ids"])]},
+                    {"ids": [uuid.UUID(live_revision_id(i)) for i in restored]},
                 ).scalars()
             )
-        assert statuses == {"posted", status}
+        assert statuses == {"posted", "pending" if status == "expected" else status}
         # Clean for the next example: the rows of this one leave the ledger's books.
-        for tx_id in map(str, undone.json()["resurrected_ids"]):
+        for tx_id in restored:
             client.post(f"/transactions/{tx_id}/void", json={"reason": "other", "note": "test"})

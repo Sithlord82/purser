@@ -9,7 +9,7 @@ description: >-
   with a read + write token — the agent acts with the user's authority, and
   can request its own access but can never mint or widen it.
 metadata:
-  version: "1.35.0"
+  version: "1.36.0"
 ---
 <!--
 Source of skills/purser/SKILL.md, which scripts/export_skills.py generates:
@@ -48,7 +48,7 @@ home network is the human's own project. In short:
 
    ```bash
    mkdir purser && cd purser
-   curl -fsSLO https://raw.githubusercontent.com/mlamoure/purser/v2026.12.4/docker-compose.yml
+   curl -fsSLO https://raw.githubusercontent.com/mlamoure/purser/v2026.12.5/docker-compose.yml
    docker compose pull
    ```
 
@@ -169,6 +169,9 @@ included, keep working. Changing a known password is the human's too
   rule when the payee will recur; recategorize or split an adjustment to
   what it was, or `accept_reconciliation_adjustment` when the human says it
   is right as it is. A fixed row leaves the list by itself.
+- When the person wants the configured model's answer, use
+  `recategorize_with_ai(transaction_ids)`. A `transfer` answer leaves the
+  transaction as it is. Use Purser's transfer candidates to find possible links.
 
 A 401 means a missing or wrong token; a 421 means the request's host is not
 `localhost`, the host in `PURSER_PUBLIC_URL` or a name in
@@ -186,18 +189,14 @@ what they agreed to with `map_feed_accounts(accounts=[{"ref": ...}, ...])`,
 passing only the fields they corrected. The type cannot be changed after
 mapping, so never apply a plan the human has not seen.
 
-**After the first bank sync, check the balances against the bank.** The feed
-brings about three months of transactions and no balance from before them, so
-the map form gives each new account a starting balance from what the bank
-reports. For each `checking`, `savings`, `cash` or `credit_card` account call
-`account_balance`: `bank_snapshot.comparison.difference` should be zero. If it
-is not, call `set_starting_balance(account)`. You pass nothing else: Purser
-takes the bank's figure, date, sign and basis. `status` `set` means it is done
-(check the difference again); `unchanged` with a difference left, or a
-refusal, goes to the human with the account and the reason. Never work the
-figure out yourself or use `reconcile_account` for it. Then tell the human the
-`net_worth`. Older history can be imported at any time: Purser lowers the
-starting balance by what the file brings in.
+**After the first bank sync, check the balances against the bank.** Mapping
+gives each checking, savings, cash or credit-card account a starting balance
+by default. Call `set_starting_balance(account)` if one needs to be set or
+verified. Its status confirms whether the entry was set or already existed.
+Report a refusal with its account and reason. `account_balance` compares the
+account for today. Bank pendings and future postings can make that comparison
+differ from the setup calculation. Use the starting-balance operation for
+setup and tell the human the `net_worth`.
 
 **Structural guarantee:** every write you make is recorded in the audit log
 against your token, posted rows are corrected by linked reversals (never

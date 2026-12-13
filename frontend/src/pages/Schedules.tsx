@@ -1,3 +1,7 @@
+import { useAgentPageFilters } from "../agent-ui/AgentProvider";
+import { usePickable } from "../agent-ui/Pickable";
+import { AgentLiveTag, PreviousValue } from "../agent-ui/LiveRow";
+import { useLiveHighlight } from "../agent-ui/useLiveHighlight";
 /** Bills & income page (#236, #535; #1144): the rules behind each account's
  * forecast, which the account's own page draws. Every scheduled transaction is
  * listed under its account (a transfer under both of its accounts), each
@@ -9,12 +13,12 @@
  * the form; the memo is shown in the form only (#1186). The page dogfoods the
  * same REST surface agents use. */
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, errorDetail } from "../lib/api";
 import { overrideBody } from "../lib/utils";
-import { formatMoney, negateMoney } from "../lib/money";
+import { formatEstimate, formatMoney, negateMoney } from "../lib/money";
 import { formatDate } from "../lib/dates";
 import { ATTENTION_PAGE } from "../lib/attention";
 import { amountBasisLabel } from "../lib/labels";
@@ -100,10 +104,23 @@ export function InstancesPanel({
   };
   const skip = useMutation({
     mutationFn: async (txId: string) => {
-      const { error: err } = await api.POST("/transactions/{tx_id}/void", { params: { path: { tx_id: txId } } });
+      const { error: err } = await api.POST("/expected/{transaction_id}/skip", {
+        params: { path: { transaction_id: txId } },
+      });
       if (err) throw new Error(errorDetail(err));
     },
     onSuccess: refresh,
+    onError: (e) => setError(e.message),
+  });
+  const enter = useMutation({
+    mutationFn: async (transaction_id: string) => {
+      const { data, error: err } = await api.POST("/expected/{transaction_id}/enter", {
+        params: { path: { transaction_id } },
+      });
+      if (err) throw new Error(errorDetail(err));
+      return data?.status;
+    },
+    onSuccess: () => qc.invalidateQueries(),
     onError: (e) => setError(e.message),
   });
   const reset = useMutation({
@@ -154,13 +171,14 @@ export function InstancesPanel({
 
   if (detail.data === undefined) return <QueryState query={detail} what="instances" />;
   const currency = detail.data.currency;
+  const scheduleName = detail.data.payee ?? detail.data.name;
   const instances = detail.data.instances ?? [];
   const matched = detail.data.matched_instances ?? [];
   if (instances.length === 0 && matched.length === 0) return <p className="text-sm text-muted-foreground">No live instances.</p>;
   return (
     <div className="mt-2">
       <Table>
-        <thead>
+        <thead className="hidden sm:table-header-group">
           <tr>
             <Th>Due</Th>
             <Th>Slot</Th>
@@ -171,18 +189,45 @@ export function InstancesPanel({
         </thead>
         <tbody>
           {instances.map((i) => (
-            <tr key={i.transaction_id}>
-              <Td className="whitespace-nowrap">{formatDate(i.date)}</Td>
-              <Td className="whitespace-nowrap text-muted-foreground">{formatDate(i.occurrence_date)}</Td>
-              <Td className="text-right">{formatMoney(i.amount, { currency })}</Td>
-              <Td>
+            <LiveScheduleOccurrenceRow
+              key={i.transaction_id}
+              instance={i}
+              scheduleId={scheduleId}
+              scheduleName={scheduleName}
+              currency={currency}
+              className="flex flex-wrap items-start border-b last:border-0 sm:table-row sm:border-0"
+            >
+            {(tag, previous) => <>
+              <Td className="grow whitespace-nowrap">
+                {formatDate(i.date)}
+                <PreviousValue previous={previous?.("date")} current={formatDate(i.date)} />
+                {tag && <div>{tag}</div>}
+                {i.occurrence_date && i.occurrence_date !== i.date && (
+                  <span className="block text-xs text-muted-foreground sm:hidden">Slot {formatDate(i.occurrence_date)}</span>
+                )}
+              </Td>
+              <Td className="hidden whitespace-nowrap text-muted-foreground sm:table-cell">
+                {formatDate(i.occurrence_date)}
+                <PreviousValue previous={previous?.("slot")} current={formatDate(i.occurrence_date)} />
+              </Td>
+              <Td className="text-right">
+                {formatMoney(i.amount, { currency })}
+                <PreviousValue previous={previous?.("amount")} current={formatMoney(i.amount, { currency })} />
+              </Td>
+              <Td className="w-full sm:w-auto">
                 <span className="flex gap-1">
-                  {i.overdue && <Badge variant="red">overdue</Badge>}
+                  {i.status === "pending" ? <Badge>Entered</Badge> : i.overdue && <Badge variant="red">overdue</Badge>}
                   <BasisBadge instance={i} currency={currency} />
                   <OccurrenceCertainty value={i.certainty} />
                 </span>
+                <PreviousValue previous={previous?.("status")} current={occurrenceStatus(i)} />
               </Td>
-              <Td>
+              <Td className="w-full sm:w-auto">{i.status === "expected" && <>
+                {enter.variables === i.transaction_id && enter.data === "expected" && (
+                  <span role="status" className="block text-xs text-muted-foreground">
+                    Waiting for review of the proposed match.
+                  </span>
+                )}
                 <OccurrenceEvidence transactionId={i.transaction_id} onSaved={refresh} />
                 {stating === i.transaction_id ? (
                   <span className="flex flex-wrap items-center gap-1">
@@ -236,7 +281,10 @@ export function InstancesPanel({
                     </Button>
                   </span>
                 ) : (
-                  <span className="flex gap-1">
+                  <span className="flex flex-wrap gap-1">
+                    <Button size="sm" variant="outline" disabled={enter.isPending} onClick={() => enter.mutate(i.transaction_id)}>
+                      Enter
+                    </Button>
                     <Button
                       size="sm"
                       variant="outline"
@@ -281,8 +329,9 @@ export function InstancesPanel({
                     </Hint>
                   </span>
                 )}
-              </Td>
-            </tr>
+              </>}</Td>
+            </>}
+            </LiveScheduleOccurrenceRow>
           ))}
         </tbody>
       </Table>
@@ -296,6 +345,39 @@ export function InstancesPanel({
       {error && <ErrorText>{error}</ErrorText>}
     </div>
   );
+}
+
+function LiveScheduleOccurrenceRow({ instance, scheduleId, scheduleName, currency, children, ...props }: Omit<ComponentProps<"tr">, "children"> & {
+  instance: InstanceOut;
+  scheduleId: string;
+  scheduleName: string;
+  currency?: string | null;
+  children: (tag: ReactNode, previous?: (field: "date" | "amount" | "slot" | "status") => string | null | undefined) => ReactNode;
+}) {
+  const {
+    transaction_id, date, occurrence_date, amount,
+  } = instance;
+  const pickable = usePickable<HTMLTableRowElement>(
+    { kind: "schedule_item", schedule_id: scheduleId, ...(occurrence_date ? { occurrence_date } : {}) },
+    `Scheduled item · ${scheduleName} · ${formatDate(date)}`,
+  );
+  const highlight = useLiveHighlight(
+    "transaction", transaction_id,
+    {
+      date: formatDate(date),
+      amount: formatMoney(amount, { currency }),
+      slot: formatDate(occurrence_date),
+      status: occurrenceStatus(instance),
+    },
+    pickable.element,
+  );
+  return <tr {...props} {...pickable.props} {...highlight?.props}>
+    {children(highlight?.agent ? <AgentLiveTag /> : null, highlight?.previous)}
+  </tr>;
+}
+
+function occurrenceStatus(instance: InstanceOut) {
+  return instance.status === "pending" ? "Entered" : instance.overdue ? "overdue" : null;
 }
 
 /* --------------------------------------------------------------------------
@@ -347,14 +429,22 @@ export default function Schedules() {
   // list is read with every status until the form has opened.
   const [params, setParams] = useSearchParams();
   const editParam = params.get("edit");
+  const linkedSchedule = params.get("schedule");
+  const linkedOccurrence = params.get("occurrence");
   const [statusFilter, setStatusFilter] = useState<"active" | "paused" | "ended" | "all">(
-    editParam ? "all" : "active",
+    editParam || linkedSchedule ? "all" : "active",
   );
+  useAgentPageFilters({ status: statusFilter });
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<ScheduleOut | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!linkedSchedule) return;
+    setStatusFilter("all");
+    if (linkedOccurrence) setExpanded(linkedSchedule);
+  }, [linkedOccurrence, linkedSchedule]);
 
   const accounts = useQuery({
     queryKey: ["accounts", "schedules-page"],
@@ -670,6 +760,7 @@ function rowLabels({ schedule: s, mirror, other }: Row, accountName: string, cat
   ) : (
     formatMoney(amount, { currency: s.currency })
   );
+  const amountLabel = typeof amountText === "string" ? amountText : formatEstimate(amount, { currency: s.currency });
   // Muted, with where the estimate comes from as a Hint: table and phone list.
   const amountClass = `whitespace-nowrap${estimated ? " text-muted-foreground" : ""}`;
   const amountTitle = estimated
@@ -677,7 +768,7 @@ function rowLabels({ schedule: s, mirror, other }: Row, accountName: string, cat
       ? `Estimated from the ${amountBasisLabel(s.estimate_basis)}`
       : "Estimated from history"
     : undefined;
-  return { isTransfer, who, amountText, amountClass, amountTitle };
+  return { isTransfer, who, amountText, amountLabel, amountClass, amountTitle };
 }
 
 function RowActions({
@@ -748,20 +839,32 @@ function RowName({ s, who, onEdit }: { s: ScheduleOut; who: string; onEdit: () =
 /** Phone layout: one stacked item per scheduled transaction. */
 function ScheduleItem({ row, accountName, categoryName, cardPayment, expanded, onToggle, onEdit, onAction }: RowProps) {
   const s = row.schedule;
-  const { who, amountText, amountClass, amountTitle } = rowLabels(row, accountName, categoryName);
+  const { who, amountText, amountLabel, amountClass, amountTitle } = rowLabels(row, accountName, categoryName);
+  const pickable = usePickable<HTMLLIElement>({ kind: "schedule_item", schedule_id: s.id }, `Scheduled item · ${who}`);
+  const cadence = [cadenceLabel(s.rrule, s.dtstart), s.next_due ? `next ${formatDate(s.next_due)}` : null].filter(Boolean).join(" · ");
+  const highlight = useLiveHighlight("schedule", s.id, { who, amountLabel, cadence, status: s.status }, pickable.element);
   return (
-    <li className="py-3 text-sm">
+    <li {...pickable.props} {...highlight?.props} className="py-3 text-sm">
       <div className="flex items-baseline justify-between gap-3">
-        <RowName s={s} who={who} onEdit={onEdit} />
-        <Hint focusable text={amountTitle}>
-          <span className={amountClass}>{amountText}</span>
-        </Hint>
+        <div>
+          <RowName s={s} who={who} onEdit={onEdit} />
+          <PreviousValue previous={highlight?.previous("who")} current={who} />
+          {highlight?.agent && <div><AgentLiveTag /></div>}
+        </div>
+        <div className="text-right">
+          <Hint focusable text={amountTitle}>
+            <span className={amountClass}>{amountText}</span>
+          </Hint>
+          <PreviousValue previous={highlight?.previous("amountLabel")} current={amountLabel} />
+        </div>
       </div>
       <p className="mt-1 text-muted-foreground">
-        {[cadenceLabel(s.rrule, s.dtstart), s.next_due ? `next ${formatDate(s.next_due)}` : null].filter(Boolean).join(" · ")}
+        {cadence}
+        <PreviousValue previous={highlight?.previous("cadence")} current={cadence} />
       </p>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <StatusBadge status={s.status} />
+        <PreviousValue previous={highlight?.previous("status")} current={s.status} />
         <RowActions s={s} who={who} expanded={expanded} onToggle={onToggle} onEdit={onEdit} onAction={onAction} />
       </div>
       {expanded && (
@@ -775,26 +878,43 @@ function ScheduleItem({ row, accountName, categoryName, cardPayment, expanded, o
 
 function ScheduleRow({ row, accountName, categoryName, cardPayment, expanded, onToggle, onEdit, onAction }: RowProps) {
   const s = row.schedule;
-  const { isTransfer, who, amountText, amountClass, amountTitle } = rowLabels(row, accountName, categoryName);
+  const { isTransfer, who, amountText, amountLabel, amountClass, amountTitle } = rowLabels(row, accountName, categoryName);
+  const pickable = usePickable<HTMLTableRowElement>({ kind: "schedule_item", schedule_id: s.id }, `Scheduled item · ${who}`);
+  const fields = {
+    who,
+    amountLabel,
+    cadence: cadenceLabel(s.rrule, s.dtstart),
+    due: formatDate(s.next_due),
+    status: s.status,
+    category: isTransfer ? "Transfer" : categoryName(s.category_path),
+  };
+  const highlight = useLiveHighlight("schedule", s.id, fields, pickable.element);
   return (
     <>
-      <tr>
+      <tr {...pickable.props} {...highlight?.props}>
         <Td>
           <RowName s={s} who={who} onEdit={onEdit} />
+          <PreviousValue previous={highlight?.previous("who")} current={who} />
+          {highlight?.agent && <div><AgentLiveTag /></div>}
         </Td>
         {/* Cut off when long: the Hint shows it whole; the cell's text is whole for a screen reader. */}
         <Hint announced text={isTransfer || !s.category_path ? null : categoryName(s.category_path)}>
-          <Td className="truncate text-muted-foreground">{isTransfer ? "Transfer" : categoryName(s.category_path)}</Td>
+          <Td className="truncate text-muted-foreground">
+            {fields.category}
+            <PreviousValue previous={highlight?.previous("category")} current={fields.category} />
+          </Td>
         </Hint>
-        <Td>{cadenceLabel(s.rrule, s.dtstart)}</Td>
+        <Td>{fields.cadence}<PreviousValue previous={highlight?.previous("cadence")} current={fields.cadence} /></Td>
         <Td className={`${amountClass} text-right`}>
           <Hint focusable text={amountTitle}>
             <span>{amountText}</span>
           </Hint>
+          <PreviousValue previous={highlight?.previous("amountLabel")} current={amountLabel} />
         </Td>
-        <Td className="whitespace-nowrap">{formatDate(s.next_due)}</Td>
+        <Td className="whitespace-nowrap">{fields.due}<PreviousValue previous={highlight?.previous("due")} current={fields.due} /></Td>
         <Td>
           <StatusBadge status={s.status} />
+          <PreviousValue previous={highlight?.previous("status")} current={fields.status} />
         </Td>
         <Td>
           <RowActions s={s} who={who} expanded={expanded} onToggle={onToggle} onEdit={onEdit} onAction={onAction} />

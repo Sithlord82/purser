@@ -347,10 +347,9 @@ class TestUpcoming:
         _flat(client, "-12.00", "posted")
 
         upcoming = _ids(client, ["upcoming"], CHECKING)
-        assert {instance, uncleared, ahead} <= upcoming and actual not in upcoming
+        assert {uncleared, ahead} <= upcoming and not {actual, instance} & upcoming
         assert _ids(client, ["unmatched"], CHECKING) == {actual}
-        # Together they are every open expected row.
-        assert upcoming | {actual} == _ids(client, ["expected"], CHECKING)
+        assert upcoming == _ids(client, ["expected"], CHECKING)
         assert _ids(client, ["upcoming", "unmatched"], CHECKING) == upcoming | {actual}
         assert _ids(client, ["expected", "upcoming", "unmatched"], CHECKING) == upcoming | {actual}
 
@@ -377,17 +376,23 @@ class TestAllActivity:
         to_wallet = _transfer(client, CASH)
 
         everything = _ids(client, ["pending", "posted", "unmatched"], CHECKING)
-        assert everything == {posted, pending, actual, to_wallet}
-        assert everything == _ids(client, ["pending", "posted"], CHECKING) | {actual}
-        assert not {ahead, instance} & everything
+        assert everything == {posted, pending, actual, instance, to_wallet}
+        assert everything == _ids(client, ["pending", "posted"], CHECKING)
+        assert ahead not in everything
         # The secondary filter: All, Pending, Posted.
-        assert _ids(client, ["pending", "unmatched"], CHECKING) == {pending, actual, to_wallet}
+        assert _ids(client, ["pending", "unmatched"], CHECKING) == {
+            pending,
+            actual,
+            instance,
+            to_wallet,
+        }
         assert _ids(client, ["posted"], CHECKING) == {posted}
         # Each row carries its tag in the All activity view too.
         assert _why(client, ["pending", "posted", "unmatched"], CHECKING) == {
             posted: None,
-            pending: None,
+            pending: "hand_entry",
             actual: "hand_entry",
+            instance: None,
             to_wallet: "transfer_side",
         }
 
@@ -412,10 +417,10 @@ class TestAllActivity:
         assert (found["total"], [r["id"] for r in found["items"]]) == (1, [entries[2]])
         assert _page(client, ["unmatched"], CHECKING, q="status:posted")["total"] == 0
 
-    def test_the_default_listing_is_unchanged(self, client: TestClient) -> None:
+    def test_the_default_listing_includes_due_entries(self, client: TestClient) -> None:
         posted = _flat(client, "-12.00", "posted")
-        _flat(client, "-55.00", "expected", payee="Book Shop")
-        assert _ids(client, None, CHECKING) == {posted}
+        entry = _flat(client, "-55.00", "expected", payee="Book Shop")
+        assert _ids(client, None, CHECKING) == {posted, entry}
 
 
 class TestMcp:

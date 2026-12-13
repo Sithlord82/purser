@@ -57,8 +57,30 @@ def write(title: str, *, destructive: bool, idempotent: bool, open_world: bool) 
 
 
 TOOLS: dict[str, ToolMeta] = {
+    # tools_agent_requests.py
+    "list_agent_requests": read("List agent requests", open_world=False),
+    "claim_agent_request": write(
+        "Claim an agent request", destructive=False, idempotent=True, open_world=False
+    ),
+    "post_agent_activity": write(
+        "Post agent activity", destructive=False, idempotent=False, open_world=False
+    ),
+    "answer_agent_request": write(
+        "Answer an agent request", destructive=False, idempotent=True, open_world=False
+    ),
+    "release_agent_request": write(
+        "Release an agent request", destructive=False, idempotent=True, open_world=False
+    ),
+    "agent_request_changes": read("Inspect agent request changes", open_world=False),
     # resources.py
     "read_series": read("Read a series", open_world=False),
+    # tools_loans.py
+    "set_loan_terms": write("Set loan terms", destructive=True, idempotent=True, open_world=False),
+    "record_rate_change": write(
+        "Record a loan rate change", destructive=True, idempotent=True, open_world=False
+    ),
+    "loan_payoff": read("Compare loan payoff plans", open_world=False),
+    "account_equity": read("Read property equity and what built it", open_world=False),
     # tools_read.py
     "describe": read("Describe Purser", open_world=False),
     "list_accounts": read("List accounts", open_world=False),
@@ -274,6 +296,9 @@ TOOLS: dict[str, ToolMeta] = {
     # is refused or finds the schedule already in that state.
     "end_schedule": write(
         "Pause, resume or end a schedule", destructive=True, idempotent=True, open_world=False
+    ),
+    "enter_instance": write(
+        "Enter a scheduled transaction", destructive=False, idempotent=True, open_world=False
     ),
     # destructive: voids the occurrence. idempotent: a repeat is refused (not live).
     "skip_instance": write(

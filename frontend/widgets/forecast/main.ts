@@ -122,7 +122,7 @@ function render(data: ForecastResult, host: WidgetHost): void {
 
   const floorAmount = data.min_balance ?? "0";
   const floor = num(floorAmount); // the reference line's position only
-  const shortfall = compareMoney(data.low.balance, floorAmount) < 0;
+  const shortfall = !data.is_credit_card && compareMoney(data.low.balance, floorAmount) < 0;
 
   /* header ---------------------------------------------------------------- */
   const pills = HORIZONS.map((days) =>
@@ -176,7 +176,7 @@ function render(data: ForecastResult, host: WidgetHost): void {
       xDomain: [0, data.horizon_days],
       xTicks,
       xLabel: (day) => shortDate(addDays(data.as_of, day)),
-      reference: { value: floor, label: `min balance ${money(floorAmount)}`, color: CHART.floor },
+      reference: data.is_credit_card ? undefined : { value: floor, label: `min balance ${money(floorAmount)}`, color: CHART.floor },
       step: true,
       band,
       ariaLabel: `Balance forecast for ${pathLabel(data.account)}`,
@@ -243,6 +243,12 @@ function render(data: ForecastResult, host: WidgetHost): void {
               ? ` ${coverage.suggestions_open} suggestion${coverage.suggestions_open === 1 ? "" : "s"} await a decision.`
               : ""),
         ),
+      )
+    : data.is_credit_card
+    ? h(
+        "div",
+        { class: "banner banner-muted" },
+        h("span", {}, `Most owed ${money(negateMoney(data.low.balance))} on ${shortDate(data.low.date)}.`),
       )
     : shortfall
     ? h(

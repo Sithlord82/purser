@@ -21,10 +21,11 @@ from datetime import date as date_type
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from purser import ledger, merges
+from purser import ledger, merges, transaction_identity
+from purser.admin import security
 from purser.admin.auth import ReadToken, WriteToken
 from purser.api.disclosure import Emits, disclose
 from purser.api.matching import (
@@ -202,8 +203,31 @@ _MERGE_EMITS = Emits(
 )
 
 
-@router.post("")
-def create_merge(body: MergeIn, token: WriteToken, session: DbSession) -> MergeOut:
+def _merge_readback(token: WriteToken, *, dry_run: bool) -> bool:
+    can_read = security.can_read(token.scopes)
+    if dry_run and not can_read:
+        raise HTTPException(403, "Previewing a merge requires read scope")
+    return can_read
+
+
+def _write_error(exc: ledger.LedgerError, can_read: bool) -> HTTPException:
+    error = _handle(exc)
+    return (
+        error if can_read else HTTPException(error.status_code, "Could not apply the merge change")
+    )
+
+
+def _receipt(merge_id: uuid.UUID | str) -> Response:
+    return Response(status_code=204, headers={"Location": f"/merges/{merge_id}"})
+
+
+_MERGE_RECEIPT: dict[int | str, dict[str, Any]] = {
+    204: {"description": "Merge change recorded by a write-only token."}
+}
+
+
+@router.post("", response_model=MergeOut, responses=_MERGE_RECEIPT)
+def create_merge(body: MergeIn, token: WriteToken, session: DbSession) -> MergeOut | Response:
     """Settle split entries with the destination's bank rows (decision 185):
     the rows become the record in the destination's register, on the
     bank's dates; the entries leave it and are listed on the record. The
@@ -215,11 +239,15 @@ def create_merge(body: MergeIn, token: WriteToken, session: DbSession) -> MergeO
     like these on its own from now on (decision 241)."""
     from purser import link_rules
 
+    can_read = _merge_readback(token, dry_run=body.dry_run)
     try:
         result, outcome = link_rules.merge(
             session,
-            entries=[merges.EntryRef(e.transaction_id, e.line) for e in body.entries],
-            row_ids=list(body.row_ids),
+            entries=[
+                merges.EntryRef(transaction_identity.resolve(session, e.transaction_id), e.line)
+                for e in body.entries
+            ],
+            row_ids=[transaction_identity.resolve(session, row) for row in body.row_ids],
             account_ref=body.account,
             token=token,
             dry_run=body.dry_run,
@@ -228,37 +256,45 @@ def create_merge(body: MergeIn, token: WriteToken, session: DbSession) -> MergeO
             confirm_links=body.confirm_links,
         )
     except ledger.LedgerError as exc:
-        raise _handle(exc) from exc
+        raise _write_error(exc, can_read) from exc
     if body.dry_run:
         session.rollback()
     else:
         session.commit()
+    if not can_read:
+        return _receipt(result["merge_id"])
     out = _out(result)
     if outcome is not None:
         out.link_rule = LinkRuleOutcomeOut(**outcome.fields(session))
     return out
 
 
-@router.post("/keep")
-def keep_entries(body: KeepIn, token: WriteToken, session: DbSession) -> MergeOut:
+@router.post("/keep", response_model=MergeOut, responses=_MERGE_RECEIPT)
+def keep_entries(body: KeepIn, token: WriteToken, session: DbSession) -> MergeOut | Response:
     """Keep split entries as they are: the feed will not send their row (a
     plan that never reports the contribution, or history from before the
     feed). They stop waiting, so a brokerage's balance true-up corrects
     them and the account's reconciliation stops listing them. No ledger
     change; `DELETE /merges/{id}` takes it back."""
+    can_read = _merge_readback(token, dry_run=body.dry_run)
     try:
         result = merges.keep(
             session,
-            entries=[merges.EntryRef(e.transaction_id, e.line) for e in body.entries],
+            entries=[
+                merges.EntryRef(transaction_identity.resolve(session, e.transaction_id), e.line)
+                for e in body.entries
+            ],
             token=token,
             dry_run=body.dry_run,
         )
     except ledger.LedgerError as exc:
-        raise _handle(exc) from exc
+        raise _write_error(exc, can_read) from exc
     if body.dry_run:
         session.rollback()
     else:
         session.commit()
+    if not can_read:
+        return _receipt(result["merge_id"])
     return _out(result)
 
 
@@ -272,25 +308,28 @@ def get_merge(merge_id: uuid.UUID, token: ReadToken, session: DbSession) -> Merg
     return _out({**merges.describe(session, record), "merge_id": record.id})
 
 
-@router.delete("/{merge_id}")
+@router.delete("/{merge_id}", response_model=MergeOut, responses=_MERGE_RECEIPT)
 def unmerge(
     merge_id: uuid.UUID,
     token: WriteToken,
     session: DbSession,
     dry_run: Annotated[bool, Query()] = False,
-) -> MergeOut:
+) -> MergeOut | Response:
     """Undo a merge exactly: each row gets its category back and each split
     entry is back on the account, waiting again. A one-to-one match undone
     is remembered, so it is never settled automatically again. A kept
     record simply ends."""
+    can_read = _merge_readback(token, dry_run=dry_run)
     try:
         result = merges.unmerge(session, merge_id=merge_id, token=token, dry_run=dry_run)
     except ledger.LedgerError as exc:
-        raise _handle(exc) from exc
+        raise _write_error(exc, can_read) from exc
     if dry_run:
         session.rollback()
     else:
         session.commit()
+    if not can_read:
+        return _receipt(merge_id)
     return _out({**result, "merge_id": merge_id})
 
 

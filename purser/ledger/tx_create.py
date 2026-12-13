@@ -9,7 +9,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from purser import audit, balances, events, hand_entries
+from purser import audit, balances, due_entries, events, hand_entries
 from purser.core import ledger as core
 from purser.ledger.accounts import (
     _assert_accounts_open,
@@ -61,6 +61,8 @@ def create_flat_transaction(
     source_fetch_id: uuid.UUID | None = None,
     content_hash: str | None = None,
     system_leg: bool = False,
+    stable_id: uuid.UUID | None = None,
+    stage_posted: bool = False,
 ) -> Transaction:
     """The flat form: one real leg, one category leg. ``system_leg`` is the
     holdings service's alone (decision 103): it lets the second leg be a system
@@ -78,6 +80,12 @@ def create_flat_transaction(
     if amount == 0:
         raise LedgerError("amount must be nonzero")
 
+    requested_status = due_entries.dated_status(
+        requested_status,
+        date,
+        origin=origin or _actor_origin(token),
+        scheduled=schedule_id is not None,
+    )
     specs = core.expand_flat(
         account_id=account.id,
         category_id=category.id,
@@ -86,6 +94,8 @@ def create_flat_transaction(
     )
     return _persist_transaction(
         session,
+        stable_id=stable_id,
+        stage_posted=stage_posted,
         specs=specs,
         date=date,
         payee_name=payee_name,
@@ -115,6 +125,7 @@ def create_transfer(
     schedule_id: uuid.UUID | None = None,
     occurrence_date: date_type | None = None,
     payee_name: str | None = None,
+    stable_id: uuid.UUID | None = None,
 ) -> Transaction:
     from_account = resolve_account(session, from_account_ref)
     to_account = resolve_account(session, to_account_ref)
@@ -145,6 +156,7 @@ def create_transfer(
     )
     return _persist_transaction(
         session,
+        stable_id=stable_id,
         specs=specs,
         date=date,
         payee_name=payee_name,
@@ -190,6 +202,9 @@ def create_split_transaction(
         refuse_system_account(category)
         if category.currency.strip() != currency:
             raise LedgerError("currency mismatch (v1 is single-currency per transaction)")
+    requested_status = due_entries.dated_status(
+        requested_status, date, origin=origin or _actor_origin(token), scheduled=False
+    )
     try:
         specs = core.expand_split(
             account_id=account.id, amount=amount, lines=lines, currency=currency
@@ -226,6 +241,7 @@ def create_split_transfer(
     requested_status: core.Status,
     token: ApiToken | None,
     origin: core.Origin | None = None,
+    stable_id: uuid.UUID | None = None,
 ) -> Transaction:
     """A split loan payment (DESIGN §3.3, decision 62): ONE transaction with
     the exact cash leg, the exact principal leg, and one balancing posting to
@@ -279,6 +295,7 @@ def create_split_transfer(
     )
     return _persist_transaction(
         session,
+        stable_id=stable_id,
         specs=specs,
         date=date,
         payee_name=None,
@@ -304,7 +321,12 @@ def _persist_transaction(
     source_fetch_id: uuid.UUID | None = None,
     content_hash: str | None = None,
     reverses_id: uuid.UUID | None = None,
+    entry_terms: dict[str, Any] | None = None,
     split_account_id: uuid.UUID | None = None,
+    split_line_date: date_type | None = None,
+    stable_id: uuid.UUID | None = None,
+    stage_posted: bool = False,
+    correction: dict[str, str] | None = None,
 ) -> Transaction:
     if not core.is_balanced(specs):
         raise LedgerError("postings do not balance")  # unreachable via public forms
@@ -328,10 +350,13 @@ def _persist_transaction(
     # reversal, not a forced pending.
     status = requested_status
     tx = Transaction(
+        stable_id=stable_id,
+        entry_terms=entry_terms,
+        is_reversal=correction is not None and correction.get("part") == "reversal",
         date=date,
         payee_id=resolve_payee(session, payee_name).id if payee_name else None,
         description=description,
-        status=status.value,
+        status=(core.Status.PENDING if stage_posted else status).value,
         origin=(origin or _actor_origin(token)).value,
         schedule_id=schedule_id,
         occurrence_date=occurrence_date,
@@ -340,6 +365,7 @@ def _persist_transaction(
         reverses_id=reverses_id,
         created_by=token.id if token else None,
         split_account_id=split_account_id,
+        split_line_date=split_line_date,
     )
     session.add(tx)
     session.flush()
@@ -351,6 +377,7 @@ def _persist_transaction(
                 amount=spec.amount,
                 currency=spec.currency,
                 memo=spec.memo,
+                takes_difference=spec.takes_difference,
             )
         )
     session.flush()
@@ -365,17 +392,38 @@ def _persist_transaction(
         action="transaction.create",
         entity_type="transaction",
         entity_id=tx.id,
-        after=_tx_audit_shape(tx, specs),
+        after={**_tx_audit_shape(tx, specs), "status": status.value},
     )
-    if status == core.Status.POSTED:
+    if status == core.Status.POSTED and not stage_posted:
         events.emit(
             session,
             type_="transaction.posted",
             entity_type="transaction",
             entity_id=tx.id,
             payload={"date": date.isoformat(), "description": description},
+            stable_id=tx.stable_id,
+            correction=correction,
         )
     return tx
+
+
+def finish_feed_post(
+    session: Session, tx: Transaction, *, stable_id: uuid.UUID | None = None
+) -> None:
+    """Post a row staged within the same import. No transition audit is
+    needed: its create audit already records that it arrived posted."""
+    if stable_id is not None:
+        tx.stable_id = stable_id
+    tx.status = core.Status.POSTED.value
+    session.flush()
+    events.emit(
+        session,
+        type_="transaction.posted",
+        entity_type="transaction",
+        entity_id=tx.id,
+        payload={"date": tx.date.isoformat(), "description": tx.description},
+        stable_id=tx.stable_id,
+    )
 
 
 def _tx_audit_shape(tx: Transaction, specs: list[core.PostingSpec]) -> dict[str, Any]:

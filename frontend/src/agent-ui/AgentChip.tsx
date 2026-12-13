@@ -1,0 +1,185 @@
+import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import type { components } from "../api/schema";
+import { api, errorDetail } from "../lib/api";
+import { useAgentUi } from "./AgentProvider";
+import { PICKABLE, pickedItem } from "./Pickable";
+import { pickKey, type Anchor, type PickableElement } from "./types";
+
+type Ref = Pick<components["schemas"]["ResolvedRef"], "kind" | "id">;
+export type Target = Anchor | Ref;
+
+function matches(actual: Anchor, wanted: Target): boolean {
+  if ("id" in wanted) {
+    switch (wanted.kind) {
+      case "transaction": return actual.kind === "transaction" && actual.transaction_id === wanted.id;
+      case "account": return actual.kind === "account" && actual.account_id === wanted.id && !actual.field;
+      case "budget": return actual.kind === "budget_line" && actual.budget_id === wanted.id;
+      case "schedule": return actual.kind === "schedule_item" && actual.schedule_id === wanted.id && !actual.occurrence_date;
+      default: return false;
+    }
+  }
+  switch (wanted.kind) {
+    case "transaction": return actual.kind === "transaction" && actual.transaction_id === wanted.transaction_id;
+    case "account": return actual.kind === "account" && actual.account_id === wanted.account_id && actual.field === wanted.field;
+    case "budget_line":
+      return actual.kind === "budget_line" && actual.budget_id === wanted.budget_id &&
+        actual.category === wanted.category && actual.period === wanted.period;
+    case "schedule_item":
+      return actual.kind === "schedule_item" && actual.schedule_id === wanted.schedule_id &&
+        (actual.occurrence_date ?? null) === (wanted.occurrence_date ?? null);
+    case "chart":
+      return actual.kind === "chart" && actual.chart === wanted.chart &&
+        (actual.account_id ?? null) === (wanted.account_id ?? null) &&
+        (actual.budget_id ?? null) === (wanted.budget_id ?? null) &&
+        (actual.category ?? null) === (wanted.category ?? null) &&
+        JSON.stringify(actual.range) === JSON.stringify(wanted.range);
+    case "page": return false;
+  }
+}
+
+export function targetElement(target: Target): PickableElement | undefined {
+  if ("id" in target && target.kind === "category") return document.getElementById("category-" + target.id) ?? undefined;
+  for (const element of document.querySelectorAll<PickableElement>(PICKABLE)) {
+    if (!element.getClientRects().length) continue;
+    const item = pickedItem(element);
+    if (item && matches(item.anchor, target)) return element;
+  }
+}
+
+const flashTimers = new WeakMap<PickableElement, number>();
+export function revealTarget(element: PickableElement) {
+  element.scrollIntoView?.({ block: "center", inline: "nearest" });
+  element.setAttribute("data-agent-reference", "");
+  window.clearTimeout(flashTimers.get(element));
+  flashTimers.set(element, window.setTimeout(() => element.removeAttribute("data-agent-reference"), 1_200));
+}
+
+function pathWith(path: string, filters?: Record<string, unknown> | null) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters ?? {})) {
+    for (const scalar of Array.isArray(value) ? value : [value]) {
+      if (typeof scalar === "string" || typeof scalar === "number" || typeof scalar === "boolean") {
+        query.append(key, String(scalar));
+      }
+    }
+  }
+  return query.size ? path + "?" + query.toString() : path;
+}
+
+export async function targetPath(target: Target, signal: AbortSignal, history = false): Promise<string> {
+  if (target.kind === "transaction") {
+    const id = "id" in target ? target.id : target.transaction_id;
+    let account = "account_id" in target ? target.account_id : null;
+    if (!account) {
+      const { data, error } = await api.GET("/transactions/{tx_id}", { params: { path: { tx_id: id } }, signal });
+      if (!data) throw new Error(errorDetail(error));
+      account = data.postings.find((posting) => posting.account_path === data.account_path)?.account_id;
+      if (!account) throw new Error("No register is available for this transaction.");
+    }
+    return pathWith("/accounts/" + encodeURIComponent(account), { transaction: id, ...(history ? { row_history: "1" } : {}) });
+  }
+  if ("id" in target) {
+    const id = encodeURIComponent(target.id);
+    switch (target.kind) {
+      case "account": return "/accounts/" + id;
+      case "budget": return pathWith("/budgets", { budget_id: target.id });
+      case "schedule": return pathWith("/schedules", { schedule: target.id });
+      case "category": return "/settings/categories#category-" + id;
+      case "rule": return pathWith("/settings/rules", { rule: target.id });
+      case "holding": {
+        const { data } = await api.GET("/holdings", { signal });
+        const holding = data?.find((item) => item.position_id === target.id);
+        return holding ? "/accounts/" + encodeURIComponent(holding.account_id) + "/holdings/" + encodeURIComponent(holding.symbol) : "/holdings";
+      }
+    }
+  }
+  switch (target.kind) {
+    case "account": return "/accounts/" + encodeURIComponent(target.account_id);
+    case "budget_line": return pathWith("/budgets", { budget_id: target.budget_id, period: target.period });
+    case "schedule_item": return pathWith("/schedules", { schedule: target.schedule_id, occurrence: target.occurrence_date });
+    case "page":
+      if (/^\/(?![\/\\])[^?#\\\x00-\x1F]*$/.test(target.route) || target.route === "/") {
+        return pathWith(target.route, target.filters);
+      }
+      throw new Error("This saved page is unavailable.");
+    case "chart": {
+      const range = typeof target.range === "string" ? target.range : undefined;
+      switch (target.chart) {
+        case "balance_history": return pathWith("/accounts/" + encodeURIComponent(target.account_id ?? ""), { history: range });
+        case "forecast": return pathWith("/accounts/" + encodeURIComponent(target.account_id ?? ""), { forecast: range });
+        case "net_worth": return pathWith("/", { networth: range });
+        case "spending": return pathWith("/spending", typeof target.range === "string" ? { period: target.range } : target.range);
+        case "budget": return pathWith("/budgets", { budget_id: target.budget_id, period: range });
+      }
+    }
+  }
+}
+
+export function anchorItem(anchor: Anchor) {
+  return { anchor, label: anchor.label ?? anchor.kind.replace("_", " "), element: targetElement(anchor) };
+}
+
+export function referenceLabel(ref: components["schemas"]["ResolvedRef"]) {
+  if (ref.kind !== "transaction") return ref.label;
+  const element = targetElement(ref);
+  const shown = element && pickedItem(element);
+  return shown?.label.replace(/^Transaction · /, "") ?? ref.label;
+}
+
+const chipStyle = "max-w-full rounded-md bg-agent-soft px-2 py-1 text-left text-xs font-medium break-words text-agent hover:underline focus-visible:ring-2 focus-visible:ring-agent";
+
+export function AgentChip({ target, label, history = false }: { target: Target; label: string; history?: boolean }) {
+  const navigate = useNavigate();
+  const ui = useAgentUi();
+  const [error, setError] = useState<string>();
+  const hovered = useRef<PickableElement | undefined>(undefined);
+  const pending = useRef<AbortController | null>(null);
+  const untint = () => {
+    hovered.current?.removeAttribute("data-agent-reference-hover");
+    hovered.current = undefined;
+  };
+  useEffect(() => () => { pending.current?.abort(); untint(); }, []);
+  const tint = () => {
+    untint();
+    hovered.current = targetElement(target);
+    hovered.current?.setAttribute("data-agent-reference-hover", "");
+  };
+  return (
+    <>
+      <button type="button" className={chipStyle} onMouseEnter={tint} onMouseLeave={untint} onFocus={tint} onBlur={untint} onClick={async () => {
+        if (pending.current) return;
+        setError(undefined);
+        const element = !history && targetElement(target);
+        if (element) {
+          ui?.closePanelOnPhone();
+          revealTarget(element);
+          return;
+        }
+        const controller = new AbortController();
+        pending.current = controller;
+        try {
+          const path = await targetPath(target, controller.signal, history);
+          if (controller.signal.aborted) return;
+          if (history) ui?.closePanel();
+          else ui?.closePanelOnPhone();
+          navigate(path, { state: history ? undefined : { agentTarget: target } });
+        } catch (failure) {
+          if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not open this item.");
+        } finally {
+          pending.current = null;
+        }
+      }}>{label}</button>
+      {error && <span role="alert" className="text-xs text-destructive">{error}</span>}
+    </>
+  );
+}
+
+export function AnchorChips({ anchors }: { anchors: Anchor[] }) {
+  return <div className="flex flex-wrap gap-1.5">
+    {anchors.map((anchor, index) => {
+      const item = anchorItem(anchor);
+      return <AgentChip key={pickKey(item) + index} target={anchor} label={"About · " + item.label} />;
+    })}
+  </div>;
+}

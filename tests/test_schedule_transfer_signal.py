@@ -26,6 +26,7 @@ from sqlalchemy import Engine, text
 
 from purser import crypto
 from purser.core import matching as core_matching
+from tests.revision_rows import exact_revision, live_revision_id
 from tests.test_transfers import Harness, _epoch, _event_count, two_account_payload
 
 # Opaque feed descriptors: no transfer keyword, no account name — only the
@@ -61,6 +62,7 @@ def _transfer_schedule(client: TestClient, *, name: str, day: int = 20, **extra:
         "dtstart": f"2026-06-{day:02d}",
         "amount_type": "fixed",
         "amount": "-275.00",
+        "autopost_policy": "wait_for_match",
     }
     body.update(extra)
     resp = client.post("/schedules", json=body)
@@ -254,9 +256,9 @@ class TestScheduleSignal:
         assert link["signal"] == f"schedule:{schedule_id}"
         merged = _transfer_row(client)
         # Settled at link time, by the merge, once.
-        assert _row(migrated_engine, instance_id).superseded_by == merged["id"]
+        assert _row(migrated_engine, instance_id).superseded_by == live_revision_id(merged["id"])
         assert [(s, p) for _, s, p in _matches(migrated_engine, instance_id)] == [
-            ("confirmed", merged["id"])
+            ("confirmed", live_revision_id(merged["id"]))
         ]
         assert _balances(client) == {
             "assets.checking": Decimal("-275.00"),
@@ -266,7 +268,7 @@ class TestScheduleSignal:
         _nightly()
         _nightly()
         assert [(s, p) for _, s, p in _matches(migrated_engine, instance_id)] == [
-            ("confirmed", merged["id"])
+            ("confirmed", live_revision_id(merged["id"]))
         ]
         assert _confirmed_events_for(migrated_engine, instance_id) == 1
         assert len(_auto_links(migrated_engine)) == 1
@@ -277,7 +279,7 @@ class TestScheduleSignal:
         [
             # Exact amount and date alone score 0.55: the matcher PROPOSES.
             ("College fund", "out", "proposed"),
-            # The schedule named like the descriptor: the matcher AUTO-matches.
+            # Explicitly confirmed before the counterpart: the decision carries.
             ("FID BKG SVC LLC MONEYLINE", "out", "confirmed"),
             # The receiving bank is the quicker one: the savings leg is held.
             ("College fund", "in", "proposed"),
@@ -296,10 +298,9 @@ class TestScheduleSignal:
         connection_id = harness.connect_and_map_both()
         schedule_id = _transfer_schedule(client, name=schedule_name)
         instance_id = _june_instance(schedule_id)
-        # A second transfer schedule between the same accounts, due four days
-        # later: close enough to the merged transfer to be PROPOSED against it
-        # (0.77) if the merge were left unmatched — the double settlement.
-        other_id = _june_instance(_transfer_schedule(client, name="Extra savings", day=24), day=24)
+        # Another occurrence of the same schedule is due four days later.
+        # Once the payment settles the earlier slot it cannot pay this one too.
+        other_id = _june_instance(schedule_id, day=24)
         if first_leg == "out":
             out_row, in_row = OUT_ROW, IN_ROW  # 6/20, then 6/21
             day1 = two_account_payload([out_row], [])
@@ -313,7 +314,10 @@ class TestScheduleSignal:
         harness.sync(connection_id)
         _nightly()
         ((first_match, state, held_row),) = _matches(migrated_engine, instance_id)
-        assert state == day1_state  # the leg is held for the instance
+        assert state == "proposed"  # automatic settlement waits for both sides
+        if day1_state == "confirmed":
+            response = client.post(f"/matching/{first_match}/confirm")
+            assert response.status_code == 200, response.text
         assert client.get("/matching/transfer-candidates").json() == []
 
         # Day 2: the other leg posts a day later.
@@ -324,9 +328,9 @@ class TestScheduleSignal:
         assert link["signal"] == f"schedule:{schedule_id}"
         merged = _transfer_row(client)
         assert _row(migrated_engine, held_row).status == "void"
-        assert _row(migrated_engine, instance_id).superseded_by == merged["id"]
+        assert _row(migrated_engine, instance_id).superseded_by == live_revision_id(merged["id"])
         settled = [(m, p) for m, s, p in _matches(migrated_engine, instance_id) if s == "confirmed"]
-        assert [p for _, p in settled] == [merged["id"]]
+        assert [p for _, p in settled] == [live_revision_id(merged["id"])]
         if day1_state == "confirmed":
             # The settlement moved with its bank line: same match row.
             assert settled[0][0] == first_match
@@ -340,7 +344,7 @@ class TestScheduleSignal:
         # Nightly again: nothing moves, and the merge settles nothing else.
         _nightly()
         assert [p for _, s, p in _matches(migrated_engine, instance_id) if s == "confirmed"] == [
-            merged["id"]
+            live_revision_id(merged["id"])
         ]
         assert _confirmed_events_for(migrated_engine, instance_id) == 1
         assert _matches(migrated_engine, other_id) == []
@@ -404,8 +408,8 @@ class TestScheduleSignal:
         # The bill was entered by hand, so the bank row took its category
         # through a correction (decision 177): the register lists the
         # replacement, whose reversal names the matched row.
-        head = client.get(f"/transactions/{row['id']}").json()
-        assert client.get(f"/transactions/{head['reverses_id']}").json()["reverses_id"] == paid_by
+        head = exact_revision(live_revision_id(row["id"]))
+        assert exact_revision(head["reverses_id"])["reverses_id"] == paid_by
         assert row["category_path"] == "expenses.utilities"
         assert row["is_transfer"] is False
         # A matched bill payment carries no linked bank rows: nothing to unlink.
@@ -446,7 +450,7 @@ class TestScheduleSignal:
         harness.sync(connection_id)
         _nightly()
         merged = _transfer_row(client)
-        assert _row(migrated_engine, instance_id).superseded_by == merged["id"]
+        assert _row(migrated_engine, instance_id).superseded_by == live_revision_id(merged["id"])
 
         resp = client.post(f"/transactions/{merged['id']}/unlink-transfer")
         assert resp.status_code == 200, resp.text
@@ -464,7 +468,7 @@ class TestScheduleSignal:
                     "  WHERE p.transaction_id = t.id AND NOT a.is_virtual)"
                     " FROM transactions t WHERE t.id = ANY(CAST(:ids AS uuid[]))"
                 ),
-                {"ids": resurrected},
+                {"ids": [live_revision_id(row) for row in resurrected]},
             ).all()
             # No live row with two real legs is left: the transfer is void, and
             # nothing re-created the instance's legs as a posted transfer.
@@ -486,7 +490,7 @@ class TestScheduleSignal:
         assert {s for _, s, _ in _matches(migrated_engine, instance_id)} == {"rejected"}
         instances = client.get(f"/schedules/{schedule_id}").json()["instances"]
         june = [i for i in instances if i["occurrence_date"] == "2026-06-20"]
-        assert len(june) == 1 and june[0]["transaction_id"] != instance_id
+        assert len(june) == 1 and june[0]["transaction_id"] == instance_id
         reopened = client.get(f"/transactions/{june[0]['transaction_id']}").json()
         assert reopened["status"] == "expected"
         assert {p["account_path"] for p in reopened["postings"]} == {
@@ -499,9 +503,13 @@ class TestScheduleSignal:
         _nightly()
         assert len(_auto_links(migrated_engine)) == 1
         live = [
-            p for _, s, p in _matches(migrated_engine, june[0]["transaction_id"]) if s != "rejected"
+            p
+            for _, s, p in _matches(
+                migrated_engine, live_revision_id(instance_id, role="occurrence")
+            )
+            if s != "rejected"
         ]
-        assert len(live) <= 1 and set(live) <= set(resurrected)
+        assert len(live) <= 1 and set(live) <= {live_revision_id(row) for row in resurrected}
         for path in ("assets.checking", "assets.savings"):
             (row,) = client.get("/transactions", params={"account": path}).json()["items"]
             assert row["is_transfer"] is False
@@ -530,16 +538,16 @@ class TestScheduleSignal:
         assert resp.status_code == 200, resp.text
 
         merged = _transfer_row(client)
-        assert _row(migrated_engine, held_row).superseded_by == merged["id"]
+        assert _row(migrated_engine, held_row).superseded_by == live_revision_id(merged["id"])
         # Under Recommend (#1047) the instance's match waits for approval: it
         # follows the bank line into the merge as a proposal.
         ((_, state, proposed_row),) = [
             m for m in _matches(migrated_engine, instance_id) if m[1] == "proposed"
         ]
-        assert proposed_row == merged["id"]
+        assert proposed_row == live_revision_id(merged["id"])
         proposal = client.get("/matching/proposed").json()[0]
         assert client.post(f"/matching/{proposal['id']}/confirm").status_code == 200
-        assert _row(migrated_engine, instance_id).superseded_by == merged["id"]
+        assert _row(migrated_engine, instance_id).superseded_by == live_revision_id(merged["id"])
         assert _balances(client) == {
             "assets.checking": Decimal("-275.00"),
             "assets.savings": Decimal("275.00"),
@@ -667,10 +675,10 @@ def test_widened_declared_pair_links_a_held_leg_and_counts_it(
     (link,) = _auto_links(migrated_engine)
     assert link["signal"] == f"rule:{rule_id}"
     merged = _transfer_row(client)
-    assert _row(migrated_engine, held_row).superseded_by == merged["id"]
-    assert _row(migrated_engine, instance_id).superseded_by == merged["id"]
+    assert _row(migrated_engine, held_row).superseded_by == live_revision_id(merged["id"])
+    assert _row(migrated_engine, instance_id).superseded_by == live_revision_id(merged["id"])
     assert [p for _, s, p in _matches(migrated_engine, instance_id) if s == "confirmed"] == [
-        merged["id"]
+        live_revision_id(merged["id"])
     ]
     assert _confirmed_events_for(migrated_engine, instance_id) == 1
 
@@ -705,9 +713,9 @@ def test_an_override_to_the_bank_amount_makes_the_instance_vouch(
     # The overridden amount is exactly the bank's: the schedule's amount match
     # (exact, #1047) settles the instance on its own.
     assert client.get("/matching/proposed").json() == []
-    assert _row(migrated_engine, instance_id).superseded_by == merged["id"]
+    assert _row(migrated_engine, instance_id).superseded_by == live_revision_id(merged["id"])
     assert [(s, p) for _, s, p in _matches(migrated_engine, instance_id)] == [
-        ("confirmed", merged["id"])
+        ("confirmed", live_revision_id(merged["id"]))
     ]
 
 
@@ -715,19 +723,16 @@ def test_an_override_to_the_bank_amount_makes_the_instance_vouch(
     ("schedule_name", "day1_state"),
     [("FID BKG SVC LLC MONEYLINE", "confirmed"), ("College fund", "proposed")],
 )
-def test_a_held_leg_the_categorize_pass_corrected_still_links(
+def test_a_held_leg_skips_categorization_and_links_through_a_description_edit(
     harness: Harness,
     client: TestClient,
     migrated_engine: Engine,
     schedule_name: str,
     day1_state: str,
 ) -> None:
-    """#386 review round 2, item 1: the post-sync categorize pass corrects
-    the held first leg (a reversal + an origin=rule replacement) before its
-    counterpart arrives. The match stays on the corrected original, but the
-    bank line lives on in the replacement: that head is still held for the
-    instance, links with the late leg on the schedule's signal, and the match
-    follows it into the merge — the instance settled once, each balance once."""
+    """The hold follows the bank line through a person's description edit.
+    The categorize pass leaves that line alone, then its bank partner links
+    and the schedule settles once."""
     from purser import categorize
     from purser.db import get_sessionmaker
 
@@ -741,9 +746,16 @@ def test_a_held_leg_the_categorize_pass_corrected_still_links(
     harness.sync(connection_id)
     _nightly()
     ((first_match, state, held_row),) = _matches(migrated_engine, instance_id)
-    assert state == day1_state
+    assert state == "proposed"
+    if day1_state == "confirmed":
+        response = client.post(f"/matching/{first_match}/confirm")
+        assert response.status_code == 200, response.text
+    correction = client.patch(
+        f"/transactions/{held_row}", json={"description": "Revised description"}
+    )
+    assert correction.status_code == 200, correction.text
 
-    # The post-sync categorize pass (a rule made since) corrects the held leg.
+    # An applicable rule leaves the held bank line alone.
     category = client.post(
         "/categories",
         json={"name": "Utilities", "type": "category_expense", "path": "expenses.utilities"},
@@ -763,7 +775,7 @@ def test_a_held_leg_the_categorize_pass_corrected_still_links(
     activated = client.post(f"/rules/{rule.json()['id']}/state", json={"state": "active"})
     assert activated.status_code == 200, activated.text
     with get_sessionmaker()() as session:
-        assert categorize.run(session, token=None)["rule"] == 1
+        assert categorize.run(session, token=None)["rule"] == 0
         session.commit()
 
     # Day 2: the other leg posts a day later.
@@ -774,9 +786,9 @@ def test_a_held_leg_the_categorize_pass_corrected_still_links(
     assert link["signal"] == f"schedule:{schedule_id}"
     merged = _transfer_row(client)
     assert _row(migrated_engine, held_row).status == "posted"  # corrected, never merged
-    assert _row(migrated_engine, instance_id).superseded_by == merged["id"]
+    assert _row(migrated_engine, instance_id).superseded_by == live_revision_id(merged["id"])
     settled = [(m, p) for m, s, p in _matches(migrated_engine, instance_id) if s == "confirmed"]
-    assert [p for _, p in settled] == [merged["id"]]
+    assert [p for _, p in settled] == [live_revision_id(merged["id"])]
     if day1_state == "confirmed":
         # The settlement moved with its bank line: the same match row.
         assert settled[0][0] == first_match
@@ -793,5 +805,5 @@ def test_a_held_leg_the_categorize_pass_corrected_still_links(
     _nightly()
     assert len(_auto_links(migrated_engine)) == 1
     assert [p for _, s, p in _matches(migrated_engine, instance_id) if s == "confirmed"] == [
-        merged["id"]
+        live_revision_id(merged["id"])
     ]

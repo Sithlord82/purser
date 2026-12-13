@@ -177,21 +177,29 @@ Normal read auditing still applies.
   an account missing from the payload, ambiguous provider IDs and missing or
   invalid bank balances. Unknown values and comparisons stay null.
 
-For eligible cash/card accounts (and opted-in manual brokerage cash),
-`comparison` includes live posted-only and pending-inclusive totals, the
-selected `ledger_balance`, effective `basis`, `basis_learned`, `basis_pinned`
-and exact `difference = bank balance - selected ledger balance`.
-`ledger_cutoff: all_recorded_dates` explicitly includes future-dated live
-postings. It is not a historical reconstruction at the bank timestamp.
-Unavailable comparisons have a `comparison_unavailable` reason, including
-unknown/mismatched currency or an ineligible account type.
+For eligible cash and card accounts, including brokerage accounts set up to
+compare cash, `comparison` gives the Purser balance and online balance
+difference for today. `ledger_cutoff: today` uses the household ledger day.
+The response gives both ledger totals and the effective, learned and pinned
+basis. `ledger_balance` follows that basis. `difference` is the Purser balance
+minus the online balance, with pending activity included in the Purser balance.
+`not_cleared_total` includes bank-pending rows when the bank uses the posted-only
+basis. `unexplained_difference` is the difference less that total.
 
-`matches_either_basis` is separate from the exact difference: the existing
-drift-warning policy considers the account clean if either ledger basis
-matches. For example, a bank balance of `"100.00"`, posted balance of
-`"100.0000"` and pending-inclusive balance of `"85.0000"` give a difference
-of `"15.0000"` when pending-inclusive is pinned, but `matches_either_basis`
-is true. Reading the snapshot does not change that alert policy or its gates.
+Posted file-import history contributes to the Purser balance and has no
+clearing mark or entry in **Not cleared**. If the online sync later supplies
+the bank row for a side, that side shows the bank's clearing state.
+
+The account page in the Purser UI links to **Not cleared** when the balances
+differ and the not-cleared total is nonzero. **Difference** shows the full
+gap when it differs from that total. The online balance shows the bank's
+balance date, while the account header shows the provider and the last sync.
+The comparison shows **not compared** when the online balance is stale. When a
+usable bank balance is unavailable, `comparison_unavailable` gives the reason and
+`register_balance` gives the synced account's ledger figures by themselves.
+The existing sync alert uses its own comparison and emission policy.
+`matches_either_basis` says whether the bank balance equals either of today's
+ledger totals.
 
 ## Bank errors and connection status
 
@@ -272,7 +280,7 @@ included (fetched in
 45-day pages, each one of the day's 24 fetches); `accounts`
 are ledger paths and default to every mapped account. Agents use the MCP tool
 `refetch_feed`. Rows already in the ledger are skipped, so a repeat run imports
-nothing.
+nothing. Matching and categorization follow in the background after a refetch imports rows.
 
 ## Bank health in the app
 
@@ -315,8 +323,7 @@ reload.
 
 - **On an account page**, **Sync now** sits beside the "synced … ago" line of
   an open account a live connection feeds. It syncs the account's
-  connection: with SimpleFIN that is every account the connection delivers,
-  with Plaid every account at that bank login, and a hint says which.
+  connection, every account the connection delivers, and a hint says which.
 - **On the Accounts page and the Overview**, one **Sync now** syncs every live
   connection, with one request.
 - **Under Settings -> Connections**, each connection's card keeps its own
@@ -406,6 +413,7 @@ indefinitely, and those accounts are valued by holdings or moved to the
 reported balance anyway.
 They are still settled whenever the fetch covers their dates.
 
+- A split on a pending row carries only when Purser links the posted row to it.
 - When the bank posts it, the posted row replaces the pending, whether it
   arrives with a new description or date or with the very same ones. The
   posted row keeps a category you or the AI gave the pending, ahead of your
@@ -487,8 +495,7 @@ Purser forgets the stored access but cannot revoke it: SimpleFIN Bridge has no
 call for that, so revoke the access there if you want it stopped. A removed
 connection leaves the inventory, `feed_status`, Needs attention and the
 digest at once; **Settings -> Connections** keeps its card, marked removed,
-with nothing left to map or sync. A Plaid link is removed on the Plaid card
-instead, which tells Plaid first. If a sync was fetching at the moment you
+with nothing left to map or sync. If a sync was fetching at the moment you
 removed the connection, its card can come back with a warning: select
 **Remove** again.
 
@@ -600,14 +607,14 @@ still posts, and its `account.balance_adjusted` event names those rows in
 
 A loan or mortgage feed often reports a balance but few or no transactions.
 A `loan` account is a ledger like any other: its balance is its register.
-After a sync, a mapped loan's balance is the lender's figure, as an asset's is
-its bank's: when the lender's figure differs from the register on the sync's
-day, Purser posts the difference as one row labelled "Balance the lender
-reported" (origin `import`). Rows the feed delivers import as usual and the row
-covers whatever they leave out. An entry you make on the loan is kept, but the
-row of the next sync on or after the entry's date brings the balance back to the
-lender's figure (an entry dated in the future counts until then). A loan is never part
-of the balance-drift check. See [Loans](../../explanation/balances/#loans).
+When the lender's balance differs from the register on the sync's day,
+Purser updates the lender's portion of the balance with one row labelled
+**Balance the lender reported**. Rows the feed delivers import as usual.
+A split line continues to count in the register while it waits for the
+loan's own bank row. This includes splits you make by editing a
+file-imported transaction. **Keep** ends the wait when no row is coming.
+A loan is never part of the balance-drift check.
+See [Loans](../../explanation/balances/#loans).
 
 An account mapped as `property` is a ledger instead: when its reported
 balance differs from its balance on the sync's day, Purser posts a value
@@ -652,9 +659,9 @@ its date and a **Compared with Purser** column (matches, or how far off), from
 payload. **How balances are compared**, under **Maintenance and schedule**,
 lists both balances and the `drift` side by side. It is the convergence meter while you
 onboard or backfill — expect drift to shrink toward zero as history fills in.
-After every successful sync, Purser also runs a balance-drift check that emits a
-`balance.drift` event when a mapped cash or card account's reported balance
-disagrees with the ledger. It is a **warning only**: it never fails a sync,
+After every successful sync, Purser checks for remaining drift after accounting
+for entries in **Not cleared**. That drift can emit a `balance.drift` event.
+It is a **warning only**: it never fails a sync,
 never adjusts the ledger, and never writes financial rows. See
 [Events and webhooks](../../reference/events-webhooks/) for the event, and
 [`whats_new`](../../reference/mcp-tools/) for the agent-facing digest. When the
@@ -672,6 +679,10 @@ come and go instead of moving with every pending. The same basis rides on the
 An account's first syncs have nothing to learn from yet, so the smaller of the
 two drifts decides until its history tells them apart. The ledger balance
 column always includes pendings.
+
+An entered scheduled transfer counts on both accounts. Each feed clears its
+own side when its bank row joins the transfer. The bank's balance calculation
+uses its own receipt date, and the register keeps the transaction date.
 
 A brokerage account's feed balance is usually its total value, so brokerage
 accounts are left out of the check. The exception is a cash sweep whose
@@ -698,8 +709,8 @@ A pinned basis wins over the learned one everywhere it is reported:
 `GET /connections/{id}/discovered` sets `drift_basis_pinned` (and still shows
 the learned pick as `drift_basis_learned`), the `balance.drift` event carries
 `basis_pinned: true`, and the `whats_new` drift line carries `pinned: true`.
-The pin only chooses which drift is reported: an account whose bank balance
-matches either basis is still in sync. Purser keeps learning underneath the
+The pin chooses whether bank pending rows explain part of the difference.
+Purser keeps learning underneath the
 pin, so clearing it brings back exactly the basis its history picks. Because
 setting or clearing a pin changes the reported drift, it can open one new
 `balance.drift` episode.

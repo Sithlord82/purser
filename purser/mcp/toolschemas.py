@@ -93,6 +93,7 @@ class ForecastResult(TypedDict):
     start_balance: str
     end_balance: str
     min_balance: str | None
+    is_credit_card: NotRequired[bool]
     low: ForecastLow
     coverage: ForecastCoverage
     # Fitted to the character budget, the low's event always included, in
@@ -259,6 +260,7 @@ class DigestForecastFlag(TypedDict):
     account: str
     low: str | None
     date: str
+    threshold_kind: NotRequired[str]
 
 
 class DigestBalanceDrift(TypedDict):
@@ -784,7 +786,7 @@ class ReversedPosition(TypedDict):
 
 class ReversedCash(TypedDict):
     transaction_id: str  # the trade's cash row (Purser's, or the linked one)
-    undone_by: str  # the correction's replacement that undid it
+    undone_by: str  # the stable ID of the cash transaction after its correction
 
 
 class ReversePositionEventResult(TypedDict):

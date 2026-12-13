@@ -12,7 +12,7 @@ index).
 
 import uuid
 from datetime import date as date_type
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, status
@@ -20,17 +20,30 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from purser import ledger, networth
+from purser import appsettings, clock, ledger, networth
 from purser.admin import security
 from purser.admin.auth import ReadToken, WriteToken
 from purser.api.disclosure import NOTHING, Emits, disclose
-from purser.db import DbSession
+from purser.core import holdings as holdings_core
+from purser.core import lots as lots_core
+from purser.db import DbSession, consistent_read
 from purser.decimals import PlainDecimal
 from purser.holdings import awards as award_service
-from purser.holdings import captures, lots
-from purser.models import ApiToken, Award, AwardVest, HoldingsCapture, Lot, LotDisposition
+from purser.holdings import captures, lots, service
+from purser.holdings import cash as trade_cash
+from purser.holdings.summary import percent
+from purser.models import (
+    ApiToken,
+    Award,
+    AwardVest,
+    HoldingsCapture,
+    Lot,
+    LotDisposition,
+    PositionEvent,
+    Transaction,
+)
 
-from .positions import Acquisition, _handle
+from .positions import Acquisition, PositionOut, UnvestedOut, _handle
 
 router = APIRouter(tags=["lots"])
 
@@ -141,6 +154,57 @@ class LotOut(BaseModel):
         )
 
 
+class LotReadOut(LotOut):
+    """A lot displayed as it stands on the ledger day."""
+
+    current_basis_per_share: PlainDecimal | None
+    opened_quantity: PlainDecimal | None
+    market_value: PlainDecimal | None
+    unrealized_gain: PlainDecimal | None
+    gain_pct: PlainDecimal | None
+    term: Literal["short", "long"]
+    long_on: date_type | None
+
+    @classmethod
+    def from_current(
+        cls,
+        lot: lots.LotView,
+        close: holdings_core.PricePoint | None,
+        today: date_type,
+        withhold: bool,
+    ) -> "LotReadOut":
+        base = LotOut.from_view(lot, withhold)
+        value = holdings_core.valued(lot.remaining, close).value
+        gain = holdings_core.unrealized_gain(value, lot.remaining_basis)
+        short = lots_core.term(lot.lot.acquired_on, today) == "short"
+        return cls(
+            **base.model_dump(exclude={"plan"}),
+            plan=base.plan if base.plan is not None else lot.award_plan,
+            current_basis_per_share=lot.current_basis_per_share,
+            opened_quantity=lot.opened_quantity,
+            market_value=value,
+            unrealized_gain=gain,
+            gain_pct=percent(gain, lot.remaining_basis)
+            if gain is not None and lot.remaining_basis is not None
+            else None,
+            term="short" if short else "long",
+            long_on=lots_core.anniversary(lot.lot.acquired_on) + timedelta(days=1)
+            if short
+            else None,
+        )
+
+
+_LOT_AMOUNTS = (
+    "remaining_basis",
+    "basis_per_share",
+    "cost_basis",
+    "current_basis_per_share",
+    "market_value",
+    "unrealized_gain",
+    "gain_pct",
+)
+
+
 class FreshnessOut(BaseModel):
     """When the broker's lots were last observed (capture freshness), as
     opposed to the price's date (quote freshness, on the position)."""
@@ -183,9 +247,11 @@ class LotSummaryOut(BaseModel):
 
 class LotPageOut(BaseModel):
     summary: LotSummaryOut
-    lots: list[LotOut]
+    lots: list[LotReadOut]
     total: int
     next_cursor: str | None
+    position: PositionOut
+    unallocated_value: PlainDecimal | None
 
 
 @router.get(
@@ -194,7 +260,7 @@ class LotPageOut(BaseModel):
         disclose(
             Emits(
                 description=("lots[].plan",),
-                amount=("lots[].remaining_basis", "lots[].basis_per_share", "lots[].cost_basis"),
+                amount=tuple(f"lots[].{field}" for field in _LOT_AMOUNTS),
             )
         )
     ],
@@ -208,21 +274,42 @@ def list_lots(
     ] = "open",
     limit: Annotated[int, Query(ge=1, le=lots.MAX_PAGE)] = 50,
     cursor: str | None = None,
+    show_closed: bool = False,
 ) -> LotPageOut:
     """A position's lots in FIFO order (acquisition date, then ordinal), a
     page at a time, with the position's lot summary: shares in lots,
     unallocated shares, known basis and shares of unknown basis, and when
-    the broker's lots were last captured."""
+    the broker's lots were last captured. With `show_closed`, page over
+    open and closed lots, including closed lots from earlier positions of
+    the same account and symbol."""
+    consistent_read(session)
+    today = clock.ledger_today()
     try:
-        page = lots.list_lots(session, position_id, status=lot_status, limit=limit, cursor=cursor)
+        page = lots.list_lots(
+            session,
+            position_id,
+            status=lot_status,
+            limit=limit,
+            cursor=cursor,
+            today=today,
+            show_closed=show_closed,
+        )
+        state = service.position_state(
+            session,
+            page.summary.position,
+            stale_days=appsettings.effective().price_stale_days,
+            today=today,
+        )
     except ledger.LedgerError as exc:
         raise _handle(exc) from exc
     withhold = _withhold(token)
     return LotPageOut(
         summary=LotSummaryOut.from_summary(page.summary),
-        lots=[LotOut.from_view(v, withhold) for v in page.lots],
+        lots=[LotReadOut.from_current(v, state.price, today, withhold) for v in page.lots],
         total=page.total,
         next_cursor=page.next_cursor,
+        position=PositionOut.from_state(state),
+        unallocated_value=holdings_core.valued(page.summary.unallocated, state.price).value,
     )
 
 
@@ -238,6 +325,9 @@ class DispositionOut(BaseModel):
     term: Literal["short", "long"] | None
     method: str
     live: bool  # false once its event is reversed
+    event_kind: str | None = None
+    price: PlainDecimal | None = None
+    transaction_id: uuid.UUID | None = None
 
     @classmethod
     def from_model(cls, d: LotDisposition, live: bool) -> "DispositionOut":
@@ -256,8 +346,26 @@ class DispositionOut(BaseModel):
         )
 
 
-class LotDetailOut(LotOut):
+class LotOpeningOut(BaseModel):
+    kind: str
+    occurred_on: date_type
+    quantity: PlainDecimal
+    price: PlainDecimal | None
+    fees: PlainDecimal | None
+
+
+class LotVestOut(BaseModel):
+    date: date_type
+    gross: PlainDecimal | None
+    withheld: PlainDecimal | None
+    delivered: PlainDecimal | None
+    price: PlainDecimal | None
+
+
+class LotDetailOut(LotReadOut):
     disposition_rows: list[DispositionOut]
+    opening: LotOpeningOut | None
+    vest: LotVestOut | None
 
 
 @router.get(
@@ -267,9 +375,11 @@ class LotDetailOut(LotOut):
             Emits(
                 description=("plan",),
                 amount=(
-                    "remaining_basis",
-                    "basis_per_share",
-                    "cost_basis",
+                    *_LOT_AMOUNTS,
+                    "opening.price",
+                    "opening.fees",
+                    "vest.price",
+                    "disposition_rows[].price",
                     "disposition_rows[].cost_basis",
                     "disposition_rows[].proceeds",
                     "disposition_rows[].realized_gain",
@@ -281,14 +391,94 @@ class LotDetailOut(LotOut):
 def get_lot(lot_id: uuid.UUID, token: ReadToken, session: DbSession) -> LotDetailOut:
     """One lot with every disposition that drew on it (reversed ones
     included, `live: false`)."""
+    consistent_read(session)
+    today = clock.ledger_today()
     try:
         detail = lots.lot_detail(session, lot_id)
+        position = service.get_position(session, detail.view.lot.position_id)
+        state = service.position_state(
+            session,
+            position,
+            stale_days=appsettings.effective().price_stale_days,
+            today=today,
+        )
     except ledger.LedgerError as exc:
         raise _handle(exc) from exc
-    base = LotOut.from_view(detail.view, _withhold(token))
+    base = LotReadOut.from_current(detail.view, state.price, today, _withhold(token))
+    view = detail.view
+    opening_id = view.lot.opened_by_event_id
+    if opening_id is None and view.linked_by is not None:
+        opening_id = view.linked_by.event_id
+    event_ids = {row.event_id for row, _live in detail.dispositions}
+    if opening_id is not None:
+        event_ids.add(opening_id)
+    events = (
+        {
+            row.id: row
+            for row in session.scalars(select(PositionEvent).where(PositionEvent.id.in_(event_ids)))
+        }
+        if event_ids
+        else {}
+    )
+    opener = events.get(opening_id) if opening_id is not None else None
+    vest = session.get(AwardVest, view.award_vest_id) if view.award_vest_id is not None else None
+    vest_details = None
+    if vest is not None:
+        vest_details = LotVestOut(
+            date=vest.vest_date,
+            gross=vest.vested_gross,
+            withheld=vest.vested_withheld,
+            delivered=vest.vested_net,
+            price=vest.vested_fmv,
+        )
+    elif opener is not None and opener.kind == holdings_core.VEST:
+        vest_details = LotVestOut(
+            date=opener.occurred_on,
+            gross=opener.gross_quantity,
+            withheld=opener.withheld_quantity,
+            delivered=opener.quantity,
+            price=opener.price,
+        )
+    cash_ids = {
+        event.transaction_id
+        for event in events.values()
+        if event.kind == holdings_core.SELL and event.transaction_id is not None
+    }
+    cash_rows = (
+        {
+            row.id: row
+            for row in session.scalars(select(Transaction).where(Transaction.id.in_(cash_ids)))
+        }
+        if cash_ids
+        else {}
+    )
+    dispositions = []
+    for disposition, live in detail.dispositions:
+        row = DispositionOut.from_model(disposition, live)
+        event = events[disposition.event_id]
+        row.event_kind = event.kind
+        row.price = event.price
+        tx = (
+            cash_rows.get(event.transaction_id)
+            if live and event.transaction_id is not None
+            else None
+        )
+        if tx is not None:
+            row.transaction_id = trade_cash.live_cash(session, tx).id
+        dispositions.append(row)
     return LotDetailOut(
         **base.model_dump(),
-        disposition_rows=[DispositionOut.from_model(d, live) for d, live in detail.dispositions],
+        disposition_rows=dispositions,
+        opening=LotOpeningOut(
+            kind=opener.kind,
+            occurred_on=opener.occurred_on,
+            quantity=opener.quantity,
+            price=opener.price,
+            fees=opener.fees,
+        )
+        if opener is not None
+        else None,
+        vest=vest_details,
     )
 
 
@@ -716,41 +906,10 @@ class AwardOut(BaseModel):
         )
 
 
-class UnvestedOut(BaseModel):
-    """Unvested units valued at the latest close, for information only:
-    never counted in net worth, balances or holdings."""
-
-    symbol: str
-    units: PlainDecimal
-    value: PlainDecimal | None
-    price: PlainDecimal | None
-    price_as_of: date_type | None
-    next_vest_date: date_type | None
-    next_vest_units: PlainDecimal | None
-    awards: int
-    unscheduled: PlainDecimal  # of the units, those with no vest date yet
-    complete: bool  # false: an award's remaining units are unknown (units = its scheduled ones)
-
-
 class AwardsOut(BaseModel):
     awards: list[AwardOut]
     unvested: list[UnvestedOut]
     capture: FreshnessOut | None
-
-
-def _unvested_out(u: award_service.Unvested) -> UnvestedOut:
-    return UnvestedOut(
-        symbol=u.symbol,
-        units=u.units,
-        value=u.value,
-        price=u.price.close if u.price else None,
-        price_as_of=u.price.price_date if u.price else None,
-        next_vest_date=u.next_vest_date,
-        next_vest_units=u.next_vest_units,
-        awards=u.awards,
-        unscheduled=u.unscheduled,
-        complete=u.complete,
-    )
 
 
 def _awards_freshness(session: Session, account_id: uuid.UUID) -> FreshnessOut | None:
@@ -786,19 +945,27 @@ def list_awards(
     session: DbSession,
     symbol: str | None = None,
     include_vests: bool = False,
+    include_zero: bool = False,
 ) -> AwardsOut:
     """The account's equity awards with their unvested units and next vest,
     and the unvested total per symbol (informational: never net worth)."""
+    consistent_read(session)
+    today = clock.ledger_today()
     try:
         account = ledger.get_account(session, account_id)
-        views = award_service.award_views(session, account, symbol=symbol)
-        unvested = award_service.unvested(session, account)
+        views = award_service.award_views(session, account, today=today)
+        unvested = award_service.summarize_awards(
+            session, views, today=today, include_zero=include_zero
+        )
+        if symbol:
+            ticker = service.symbol_of(symbol)
+            views = [view for view in views if view.award.symbol == ticker]
     except ledger.LedgerError as exc:
         raise _handle(exc) from exc
     withhold = _withhold(token)
     return AwardsOut(
         awards=[AwardOut.from_view(v, withhold, include_vests) for v in views],
-        unvested=[_unvested_out(u) for u in unvested],
+        unvested=[UnvestedOut.from_summary(u) for u in unvested],
         capture=_awards_freshness(session, account_id),
     )
 
@@ -1183,6 +1350,11 @@ class TermOut(BaseModel):
     unknown_proceeds_quantity: PlainDecimal
 
 
+class SaleGainOut(BaseModel):
+    gain: PlainDecimal | None
+    incomplete: bool
+
+
 class RealizedGainsOut(BaseModel):
     account_id: uuid.UUID
     year: int
@@ -1190,6 +1362,10 @@ class RealizedGainsOut(BaseModel):
     short: TermOut
     long: TermOut
     unallocated_quantity: PlainDecimal  # disposed of from outside every lot: no basis, no term
+    sales: int
+    last_sale_on: date_type | None
+    short_sales: SaleGainOut
+    long_sales: SaleGainOut
     note: str = "Informational: Purser computes no tax."
 
 
@@ -1203,6 +1379,7 @@ def realized_gains(
 ) -> RealizedGainsOut:
     """Realized gains of the account's lot dispositions in a calendar year,
     by term (long only after the one-year anniversary)."""
+    consistent_read(session)
     try:
         r = lots.realized_gains(session, account_ref=str(account_id), year=year, symbol=symbol)
     except ledger.LedgerError as exc:
@@ -1214,4 +1391,8 @@ def realized_gains(
         short=TermOut(**r.by_term["short"].__dict__),
         long=TermOut(**r.by_term["long"].__dict__),
         unallocated_quantity=r.unallocated_quantity,
+        sales=r.sales,
+        last_sale_on=r.last_sale_on,
+        short_sales=SaleGainOut(**r.sale_gains["short"].__dict__),
+        long_sales=SaleGainOut(**r.sale_gains["long"].__dict__),
     )

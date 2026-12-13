@@ -20,6 +20,7 @@ function names() {
     "GET /accounts": ok([
       accountOut({ id: "a-1", name: "Checking", path: "assets.checking" }),
       accountOut({ id: "a-2", name: "Savings", path: "assets.savings", type: "savings" }),
+      accountOut({ id: "a-3", name: "Loan", path: "liabilities.example_loan", type: "loan" }),
     ]),
   });
 }
@@ -79,8 +80,35 @@ describe("ScheduleLines", () => {
     names();
     const user = userEvent.setup();
     renderWithProviders(<Harness initial={PAYCHECK} />);
-    await user.selectOptions(screen.getByLabelText("Line that takes it"), "expenses.taxes");
-    expect(body()).toMatchObject({ on_difference: "line", difference_target: "expenses.taxes" });
+    const controls = screen.getAllByRole("checkbox", { name: "Takes any difference" });
+    expect(controls).toHaveLength(2);
+    await user.click(controls[1]);
+    expect(body().lines[1]).toMatchObject({
+      category: "expenses.taxes", takes_difference: true,
+    });
+  });
+
+  it("marks the two payment lines while sending their original amounts", async () => {
+    names();
+    const user = userEvent.setup();
+    const initial: LinesState = {
+      lines: [
+        { category: "[liabilities.example_loan]", amount: "-1200", memo: "" },
+        { category: "expenses.interest", amount: "-300", memo: "" },
+        { category: "expenses.escrow", amount: "-200", memo: "" },
+      ],
+      on_difference: "line",
+      difference_target: "",
+    };
+    renderWithProviders(<Harness initial={initial} amount="-1700" />);
+    await user.click(await screen.findByRole("checkbox", { name: "Line 1 from the loan's terms" }));
+    expect(screen.getByText("Mark the loan account and its interest category.")).toBeInTheDocument();
+    await user.click(screen.getByRole("checkbox", { name: "Line 2 from the loan's terms" }));
+    expect(body().lines).toEqual([
+      { category: "[liabilities.example_loan]", amount: "-1200", memo: null, from_loan_terms: true },
+      { category: "expenses.interest", amount: "-300", memo: null, from_loan_terms: true },
+      { category: "expenses.escrow", amount: "-200", memo: null },
+    ]);
   });
 
   it("takes the lines of one of the payee's split transactions", async () => {

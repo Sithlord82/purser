@@ -23,7 +23,7 @@
   },
   "overrides": {
     "httpsnippet": {
-      "form-data": "4.0.6"
+      "form-data": "4.0.7"
     }
   }
 }

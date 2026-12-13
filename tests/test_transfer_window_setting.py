@@ -215,10 +215,10 @@ def test_a_hand_categorized_row_is_offered_in_the_band_not_linked(
     migrated_engine: Engine,
 ) -> None:
     out_id = _imported(client, migrated_engine, CHECKING, "-64.00", _ago(1), payee="EXAMPLE STORE")
-    head = _categorize_by(client, out_id, "human")
+    _categorize_by(client, out_id, "human")
     in_id = _imported(client, migrated_engine, CARD, "64.00", _ago(7), payee=PAID)
     assert _pass()["transfers_auto_linked"] == 0
-    assert _card_rows(client) == [{head, in_id}]
+    assert _card_rows(client) == [{out_id, in_id}]
 
 
 def test_a_rules_widened_pair_under_recommend_gets_a_card(

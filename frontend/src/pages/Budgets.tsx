@@ -1,3 +1,5 @@
+import { useAgentPageFilters } from "../agent-ui/AgentProvider";
+import { Pickable } from "../agent-ui/Pickable";
 /** Budgets page (#706, DESIGN §3.8): set up and edit a tracking budget
  * without an agent, and see it against actual in one chart. Deeper reporting
  * belongs to the agent, so the page stays at setup, editing and that chart:
@@ -6,9 +8,10 @@
  * the chart and the lines table. Every figure comes from the server; the
  * page only formats. It uses the same REST surface agents use. */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight } from "lucide-react";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { api, errorDetail } from "../lib/api";
 import { useLedgerToday } from "../lib/clock";
 import { formatMoney, moneySign, absMoney } from "../lib/money";
@@ -170,6 +173,10 @@ function PeriodControl({
 
 export default function Budgets() {
   const qc = useQueryClient();
+  const [params] = useSearchParams();
+  const { key } = useLocation();
+  const linkedBudget = params.get("budget_id");
+  const linkedPeriod = params.get("period");
   const ledgerToday = useLedgerToday();
   const ledgerMonth = ledgerToday.slice(0, 7);
   const name = useCategoryNames();
@@ -188,11 +195,22 @@ export default function Budgets() {
   const month = viewMonth ?? ledgerMonth;
 
   const budgets = useBudgets(showArchived);
+  useEffect(() => {
+    if (linkedBudget) setChosenId(linkedBudget);
+    if (linkedPeriod && /^[1-9]\d{3}(?:-(?:0[1-9]|1[0-2]))?$/.test(linkedPeriod)) {
+      setMode(linkedPeriod.length === 4 ? "year" : "month");
+      setViewMonth(linkedPeriod.length === 4 ? linkedPeriod + "-01" : linkedPeriod);
+    }
+  }, [key, linkedBudget, linkedPeriod]);
+  useEffect(() => {
+    if (linkedBudget && budgets.data && !budgets.data.some((budget) => budget.id === linkedBudget)) setShowArchived(true);
+  }, [budgets.data, linkedBudget]);
   const list = budgets.data ?? [];
   const selected =
     list.find((b) => b.id === chosenId) ?? list.find((b) => b.is_active) ?? list.find((b) => !b.archived_at) ?? list[0];
   const id = selected?.id;
 
+  useAgentPageFilters({ period: periodParam(mode, month), ...(id ? { budget_id: id } : {}), ...(showArchived ? { show_archived: true } : {}) });
   const detail = useQuery({
     queryKey: ["budgets", "detail", id],
     enabled: id != null,
@@ -297,6 +315,9 @@ export default function Budgets() {
 
   const archived = selected?.archived_at != null;
   const statusData = status.data;
+  const shownMode = statusData?.view === "year" ? "year" : "month";
+  const shownMonth = statusData?.start.slice(0, 7) ?? month;
+  const shownPeriod = statusData?.period ?? periodParam(shownMode, shownMonth);
   const beforeStart = selected != null && mode === "month" && month < selected.starts_on.slice(0, 7);
 
   return (
@@ -474,11 +495,27 @@ export default function Budgets() {
                   </ul>
                 )}
                 {statusData.lines.length + statusData.yearly_lines.length > 0 && (
+                  <Pickable
+                    anchor={{
+                      kind: "chart",
+                      chart: "budget",
+                      budget_id: statusData.budget.id,
+                      range: shownPeriod,
+                      series: [
+                        "budget",
+                        "actual",
+                        ...(statusData.lines.concat(statusData.yearly_lines).some((line) => moneySign(line.scheduled_remaining) > 0) ? ["scheduled remaining"] : []),
+                        ...(statusData.lines.concat(statusData.yearly_lines).some((line) => line.expected_to_date != null) ? ["expected to date"] : []),
+                      ],
+                    }}
+                    label={`Chart · Budget against actual · ${statusData.budget.name} · ${shownPeriod}`}
+                  >
                   <Card role="region" aria-label="Budget against actual">
                     <CardTitle className="mb-3 text-base">Budget against actual</CardTitle>
                     <BudgetChart
                       name={name}
-                      period={periodLabel(mode, month)}
+                      period={periodLabel(shownMode, shownMonth)}
+                      anchorContext={{ budgetId: statusData.budget.id, period: shownPeriod }}
                       groups={[
                         { label: "Spending", lines: statusData.lines.filter((l) => l.top_most && l.kind === "expense") },
                         { label: "Income", lines: statusData.lines.filter((l) => l.top_most && l.kind === "income") },
@@ -486,6 +523,7 @@ export default function Budgets() {
                       ]}
                     />
                   </Card>
+                  </Pickable>
                 )}
                 <Card role="region" aria-label="Budget lines">
                   <div className="flex flex-wrap items-center justify-between gap-3">

@@ -416,10 +416,9 @@ class TestDisclosure:
             payee="PAYEE-SENTINEL",
             description="DESC-SENTINEL",
             amount=Decimal("-41.27"),
-            categories=["expenses.sentinel", "[assets.sentinel]"],
+            categories=["expenses.sentinel"],
             category_descriptions={
                 "expenses.sentinel": "CATEGORY-DESC-SENTINEL",
-                "[assets.sentinel]": "transfer to/from the ACCOUNT-NAME-SENTINEL account",
             },
         )
         for sentinel in (
@@ -428,8 +427,6 @@ class TestDisclosure:
             "-41.27",
             "expenses.sentinel",
             "CATEGORY-DESC-SENTINEL",
-            "[assets.sentinel]",
-            "ACCOUNT-NAME-SENTINEL",
         ):
             assert sentinel in prompt
 
@@ -804,8 +801,9 @@ class TestCategorizeThroughLocal:
         assert "authorization" not in request.headers
         prompt = json.loads(request.content)["messages"][0]["content"]
         # What the card says is sent is what was sent.
-        for expected in ("Corner Cafe", "-18.40", "expenses.dining", "Rainy Day Fund"):
+        for expected in ("Corner Cafe", "-18.40", "expenses.dining"):
             assert expected in prompt
+        assert "Rainy Day Fund" not in prompt and "assets.savings" not in prompt
 
         with migrated_engine.connect() as conn:
             enc = conn.execute(

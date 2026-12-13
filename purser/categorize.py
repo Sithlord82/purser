@@ -22,8 +22,8 @@ included; a person signed in to the web app is not limited (#876).
 
 No database transaction is open while Purser waits on the provider (#872):
 the pass and ``ask`` read what a request needs and commit, send it, then
-write the answer and its ask record in a short transaction of their own,
-under the row's lock and only if the row is still as it was sent.
+record the answer in a short transaction of its own. A category is applied
+under the row's lock only if the row still reads as it was sent.
 """
 
 import uuid
@@ -75,17 +75,6 @@ log = get_logger(__name__)
 
 UNCATEGORIZED_PATHS = (UNCATEGORIZED_EXPENSE, UNCATEGORIZED_INCOME)
 
-# A bracket answer restructures the row and moves a SECOND account's balance,
-# where an ordinary category error is one field and one inline edit. Under
-# DESIGN §11 rule 5 a bracket conversion may also be reconciled against a live
-# counterpart — and a merge is balance-neutral, so §7.3's drift check cannot
-# detect a bad one. This bar is what stands in for that missing check, so it
-# is deliberately well above the 0.5 default `_parse_reply` assigns when a
-# model omits the field. Below it the row stays uncategorized and surfaces
-# for review (DESIGN §4). The operator's `ai_min_confidence` raises it, never
-# lowers it: a bracket answer needs max(this, ai_min_confidence).
-BRACKET_MIN_CONFIDENCE = 0.85
-
 # What sent a row to the model (ai_category_asks.trigger, decision 161): the
 # automatic pass, or a request for chosen rows (``ask``). ``ai_daily_limit``
 # bounds the pass and a request by an API token together (#876): their asks
@@ -98,6 +87,7 @@ ASK_UNCHANGED = "unchanged"
 ASK_BELOW_CONFIDENCE = "below_confidence"
 ASK_NO_ANSWER = "no_answer"
 ASK_REFUSED = "refused"
+ASK_TRANSFER = ai_providers.TRANSFER_ANSWER
 # The most rows one ``ask`` call takes: each is one provider request inside
 # the call, so the bound is what keeps a call's duration and cost in sight.
 MAX_ASK_TRANSACTIONS = 100
@@ -214,7 +204,9 @@ def payee_memory(
     return category_id
 
 
-def _uncategorized_conditions() -> tuple[ColumnElement[bool], ...]:
+def _uncategorized_conditions(
+    session: Session, *, only: uuid.UUID | None = None
+) -> tuple[ColumnElement[bool], ...]:
     """SQL: the enclosing query's ``transactions`` row is one the pass may
     categorize. Uncategorized pending AND posted rows, chain heads only (a
     corrected row is never corrected twice, and its replacement carries the
@@ -223,6 +215,10 @@ def _uncategorized_conditions() -> tuple[ColumnElement[bool], ...]:
     closed account: it is read-only, and its posted rows cannot take a
     reversal+replacement correction (DESIGN §3.4). One predicate for the
     pass and for the counts ``status`` reports."""
+    from purser import matching
+    from purser.db import id_in
+
+    holds = matching.scheduled_transfer_holds(session, only=None if only is None else [only])
     uncategorized_ids = select(Account.id).where(Account.path.in_(UNCATEGORIZED_PATHS))
     leg, real_leg, real_account = aliased(Posting), aliased(Posting), aliased(Account)
     return (
@@ -233,6 +229,7 @@ def _uncategorized_conditions() -> tuple[ColumnElement[bool], ...]:
         # nothing categorizes it (decision 174).
         ~voids.voided_clause(),
         Transaction.split_account_id.is_(None),
+        ~id_in(Transaction.id, holds.keys()),
         exists().where(leg.transaction_id == Transaction.id, leg.account_id.in_(uncategorized_ids)),
         ~exists().where(
             real_leg.transaction_id == Transaction.id,
@@ -255,7 +252,7 @@ def _uncategorized_rows(session: Session) -> list[Transaction]:
                 selectinload(Transaction.postings).selectinload(Posting.account),
                 selectinload(Transaction.payee),
             )
-            .where(*_uncategorized_conditions())
+            .where(*_uncategorized_conditions(session))
             .order_by(Transaction.date.desc(), Transaction.created_at.desc(), Transaction.id.desc())
         ).scalars()
     )
@@ -279,7 +276,9 @@ def _still_uncategorized(session: Session, tx_id: uuid.UUID) -> bool:
     """Whether the row still meets ``_uncategorized_conditions``."""
     return (
         session.execute(
-            select(Transaction.id).where(Transaction.id == tx_id, *_uncategorized_conditions())
+            select(Transaction.id).where(
+                Transaction.id == tx_id, *_uncategorized_conditions(session, only=tx_id)
+            )
         ).first()
         is not None
     )
@@ -331,7 +330,7 @@ def status(session: Session) -> dict[str, Any]:
     waiting row without the model, so ``waiting`` is the most that will be
     sent."""
     settings = appsettings.effective()
-    conditions = _uncategorized_conditions()
+    conditions = _uncategorized_conditions(session)
     uncategorized = int(
         session.execute(
             select(func.count()).select_from(Transaction).where(*conditions)
@@ -367,7 +366,7 @@ def fits(
     target) is an answer for this row: it fits the row's currency, its
     target is not a closed account (read-only, #1105, decision 201), and a
     real account would not make a transfer of a pair a person said is not a
-    transfer (``transfers.machine_answer_refused``, #386 review). Otherwise
+    transfer (``transfers.machine_answer_refusal``, #386 review). Otherwise
     the answer counts as none, and the next tier tries."""
     from purser import transfers  # function-local, as in _apply_category
 
@@ -377,7 +376,7 @@ def fits(
         and target.closed_at is None
         and fits_currency(session, tx, category_id)
         and fits_securities_target(session, tx, category_id)
-        and not transfers.machine_answer_refused(session, tx, category_id, pairs=pairs)
+        and transfers.machine_answer_refusal(session, tx, category_id, pairs=pairs) is None
     )
 
 
@@ -547,17 +546,10 @@ def _try_apply(
 
 @dataclass
 class _Offer:
-    """What the model may answer with, loaded once per pass or call: the
-    category tree, plus real accounts as ``[path]``."""
+    """Category paths and descriptions, loaded once per pass or call."""
 
     paths: list[str]
     descriptions: dict[str, str]
-
-    def for_row(self, real_leg: Posting | None) -> list[str]:
-        """The list for one row: a transfer to the row's own account is not
-        legal, so its bracket entry is left out."""
-        own = f"[{real_leg.account.path}]" if real_leg else None
-        return [path for path in self.paths if path != own]
 
 
 def _load_offer(session: Session) -> _Offer:
@@ -576,27 +568,6 @@ def _load_offer(session: Session) -> _Offer:
     )
     paths = [a.path for a in options]
     descriptions = {a.path: a.description for a in options if a.description}
-    # Real accounts as `[path]` — the transfer sugar (DESIGN §3.3).
-    # Without these a transfer row has NO correct answer available:
-    # §3.2 deliberately omits transfer categories because the category
-    # FIELD handles them, and this list was virtual-only (issue #183).
-    # Hidden and closed accounts are excluded; the row's own account is
-    # filtered per row (``_Offer.for_row``).
-    transfer_targets = list(
-        session.execute(
-            select(Account).where(
-                Account.is_virtual.is_(False),
-                Account.hidden_at.is_(None),
-                Account.closed_at.is_(None),
-            )
-        ).scalars()
-    )
-    paths.extend(f"[{a.path}]" for a in transfer_targets)
-    for a in transfer_targets:
-        descriptions[f"[{a.path}]"] = (
-            f"transfer to/from the {a.name} account — use when this row "
-            "moves money between the user's own accounts"
-        )
     return _Offer(paths=paths, descriptions=descriptions)
 
 
@@ -610,18 +581,16 @@ class _Question:
     payee: str | None
     description: str | None
     amount: Decimal
-    categories: tuple[str, ...]
     category: str | None  # the row's category leg now
 
 
-def _question(tx: Transaction, offer: _Offer) -> _Question:
+def _question(tx: Transaction) -> _Question:
     real_leg = next((p for p in tx.postings if not p.account.is_virtual), None)
     virtual_leg = next((p for p in tx.postings if p.account.is_virtual), None)
     return _Question(
         payee=tx.payee.name if tx.payee else None,
         description=tx.description,
         amount=Decimal(real_leg.amount) if real_leg else Decimal(0),
-        categories=tuple(offer.for_row(real_leg)),
         category=virtual_leg.account.path if virtual_leg else None,
     )
 
@@ -637,7 +606,7 @@ def _suggest(
         payee=question.payee,
         description=question.description,
         amount=question.amount,
-        categories=list(question.categories),
+        categories=offer.paths,
         category_descriptions=offer.descriptions,
         client=client,
     )
@@ -660,26 +629,9 @@ def _judge(
     settings: Settings,
     tx: Transaction,
     suggestion: ai_providers.Suggestion,
-    pairs: "SuppressedPairs",
 ) -> _Verdict:
-    """The bars and refusals every model answer meets, whoever asked
-    (§11.1): the confidence floor, the higher bar of a bracket answer, the
-    row's currency, and the "not a transfer" memory."""
-    from purser import transfers as transfers_service
-
-    is_bracket = suggestion.category_path.startswith("[")
+    """A category must meet the confidence floor and fit the row's currency."""
     floor = float(settings.ai_min_confidence)
-    if is_bracket and suggestion.confidence < max(BRACKET_MIN_CONFIDENCE, floor):
-        # Leave it uncategorized rather than restructure the row and move
-        # a second account's balance on a low-confidence guess (§11.1).
-        log.info(
-            "categorize.bracket_below_threshold",
-            transaction_id=str(tx.id),
-            target=suggestion.category_path,
-            confidence=suggestion.confidence,
-            threshold=max(BRACKET_MIN_CONFIDENCE, floor),
-        )
-        return _Verdict(ASK_BELOW_CONFIDENCE, threshold=max(BRACKET_MIN_CONFIDENCE, floor))
     if suggestion.confidence < floor:
         # The operator's floor (decision 141): a guess below it is not
         # applied, so the row stays uncategorized and needs review.
@@ -691,9 +643,15 @@ def _judge(
             threshold=floor,
         )
         return _Verdict(ASK_BELOW_CONFIDENCE, threshold=floor)
-    category = session.execute(
-        select(Account).where(Account.path == suggestion.category_path.strip("[]"))
-    ).scalar_one()
+    category = session.scalar(
+        select(Account).where(
+            Account.path == suggestion.category_path,
+            Account.is_virtual.is_(True),
+            Account.type.in_(CATEGORY_TYPES),
+        )
+    )
+    if category is None:
+        return _Verdict(ASK_REFUSED, reason="the suggested category is no longer available")
     if not fits_currency(session, tx, category.id):
         log.info(
             "categorize.currency_mismatch",
@@ -702,20 +660,6 @@ def _judge(
         )
         return _Verdict(
             ASK_REFUSED, reason="the answer's currency is not the transaction's currency"
-        )
-    if transfers_service.machine_answer_refused(session, tx, category.id, pairs=pairs):
-        log.info(
-            "categorize.not_a_transfer",
-            transaction_id=str(tx.id),
-            target=suggestion.category_path,
-        )
-        return _Verdict(
-            ASK_REFUSED,
-            reason=(
-                "the only matching row in that account is one you said is not a transfer"
-                if appsettings.matches_on_its_own()
-                else "matching is set to Recommend: the transfer waits for your approval"
-            ),
         )
     return _Verdict(ASK_APPLIED, category=category)
 
@@ -852,7 +796,7 @@ def _open_budget(session: Session, settings: Settings) -> _AutoBudget:
                     AiCategoryAsk.provider == settings.ai_provider,
                     AiCategoryAsk.model == str(settings.ai_model),
                     AiCategoryAsk.dry_run.is_(False),
-                    *_uncategorized_conditions(),
+                    *_uncategorized_conditions(session),
                 )
             ).scalars()
         )
@@ -909,8 +853,9 @@ def run(
     from purser import transfers as transfers_service
 
     pairs = transfers_service.SuppressedPairs()
+    rows = _uncategorized_rows(session)
     try:
-        for tx in _uncategorized_rows(session):
+        for tx in rows:
             real_leg = next((p for p in tx.postings if not p.account.is_virtual), None)
             if active_rules and real_leg is not None:
                 rule = rules_service.first_match(
@@ -948,6 +893,16 @@ def run(
                     else:
                         stats["unresolved"] += 1
                     continue
+                if rule is not None and rule.category_id is not None:
+                    target = session.get(Account, rule.category_id)
+                    if (
+                        target is not None
+                        and target.id != real_leg.account_id
+                        and transfers_service.synced_account(target)
+                        and fits_currency(session, tx, target.id)
+                    ):
+                        stats["unresolved"] += 1
+                        continue
 
             if tx.payee_id is not None and real_leg is not None:
                 remembered = payee_memory(
@@ -970,9 +925,6 @@ def run(
                 continue
             if offer is None:
                 offer = _load_offer(session)
-            if not offer.paths:
-                stats["unresolved"] += 1
-                continue
             if budget is None:
                 budget = _open_budget(session, settings)
             if tx.id in budget.asked:
@@ -1049,7 +1001,7 @@ def _ask_auto(
     if current is None or not _still_uncategorized(session, tx_id):
         session.commit()
         return None
-    question = _question(current, offer)
+    question = _question(current)
     # End the transaction before the request: it would hold back every
     # events/poll and webhook delivery until the provider answered, and it
     # makes what the pass has written so far, and its asks, final.
@@ -1063,23 +1015,20 @@ def _ask_auto(
         # An inert copy (decision 200): the AI step is off, as with no
         # provider; the rule and memory steps still run for every row.
         return _PROVIDER_DOWN
-    # The request was made, so it is recorded and counted whatever the row
-    # does now: a row that is held, changed or categorized meanwhile takes no
-    # answer and records it ``refused``.
+    # A transfer answer changes nothing, so record it even if the row
+    # changed or another writer took its lock while the model was answering.
     outcome = ASK_NO_ANSWER
-    if suggestion is not None:
+    if suggestion is not None and suggestion.category_path == ASK_TRANSFER:
+        outcome = ASK_TRANSFER
+    elif suggestion is not None:
         outcome = ASK_REFUSED
         try:
             ledger_service.lock_rows(session, [tx], skip_locked=True)
             now = _load_row(session, tx_id)
         except ledger_service.RowBusy:
             now = None
-        if (
-            now is not None
-            and _still_uncategorized(session, tx_id)
-            and _question(now, offer) == question
-        ):
-            verdict = _judge(session, settings, now, suggestion, pairs)
+        if now is not None and _still_uncategorized(session, tx_id) and _question(now) == question:
+            verdict = _judge(session, settings, now, suggestion)
             outcome = verdict.outcome
             if verdict.category is not None and not _try_apply(
                 session,
@@ -1091,7 +1040,14 @@ def _ask_auto(
                 pairs=pairs,
             ):
                 outcome = ASK_REFUSED
-    if session.execute(select(Transaction.id).where(Transaction.id == tx_id)).first() is None:
+    # Keep a purge from deleting the transaction before the ask's foreign
+    # key is written. FOR KEY SHARE still allows ordinary row edits.
+    asked_row = (
+        select(Transaction.id)
+        .where(Transaction.id == tx_id)
+        .with_for_update(read=True, key_share=True)
+    )
+    if session.scalar(asked_row) is None:
         session.commit()
         return None
     _record_ask(
@@ -1122,6 +1078,7 @@ RESULT_OUTCOMES = (
     ASK_BELOW_CONFIDENCE,
     ASK_NO_ANSWER,
     ASK_REFUSED,
+    ASK_TRANSFER,
     RESULT_SKIPPED,
     RESULT_NOT_ASKED,
 )
@@ -1138,16 +1095,29 @@ class AskLimitReached(LedgerError):
         self.retry_after = retry_after
 
 
+def _not_for_ai(session: Session, tx: Transaction) -> str | None:
+    from purser import matching
+
+    return (
+        "the bank row is waiting for the other side of a scheduled transfer"
+        if matching.scheduled_transfer_holds(session, only=[tx.id])
+        else _not_categorizable(session, tx)
+    )
+
+
 def _not_categorizable(session: Session, tx: Transaction) -> str | None:
     """Why ``tx`` cannot be given a category by ``ask`` or
     ``set_categories``, or None when it can: a live row with one real leg
     and one category leg, on an open account. Everything else has no single
     category to change, or is not the row that is current."""
+    from purser import due_entries
     from purser import ledger as ledger_service
     from purser.feed import trueup
 
     if tx.status not in ("pending", "posted"):
         return f"the transaction is {tx.status}: only pending and posted transactions apply"
+    if tx.id in due_entries.waiting_for_bank(session, [tx]):
+        return "the entry is waiting for its bank row; edit the entry's category directly"
     replaced = session.execute(
         select(Transaction.id).where(Transaction.reverses_id == tx.id).limit(1)
     ).first()
@@ -1232,7 +1202,8 @@ def ask(
     not limited and not counted (decision 161).
 
     Each row answers with one outcome: ``changed``, ``unchanged`` (the model
-    chose the category the row has), ``below_confidence``, ``no_answer``,
+    chose the category the row has), ``transfer`` (the category stays as it
+    was), ``below_confidence``, ``no_answer``,
     ``refused`` (an answer the row cannot take, or a row that changed while
     the model answered), ``skipped`` (never sent: ``_not_categorizable``) or
     ``not_asked`` (the provider failed first). A provider failure ends the
@@ -1243,7 +1214,7 @@ def ask(
     while the provider answers, and after writing each answer, which is
     applied and recorded in a transaction of its own (#872).
     """
-    from purser import transfers as transfers_service
+    from purser import transaction_identity
 
     settings = appsettings.effective()
     if settings.ai_provider == "none":
@@ -1257,6 +1228,8 @@ def ask(
             "Categories -> AI categorization (PUT /config, ai_model), then ask again."
         )
     refs = list(dict.fromkeys(str(ref).strip() for ref in transaction_ids))
+    resolved = transaction_identity.supplied_refs(session, refs)
+    refs = list(dict.fromkeys(resolved.get(ref, ref) for ref in refs))
     if not refs:
         raise LedgerError("name at least one transaction to ask about")
     if len(refs) > MAX_ASK_TRANSACTIONS:
@@ -1267,7 +1240,6 @@ def ask(
     if limit is not None:
         _refuse_over_limit(session, limit, len(refs))
     actor_token_id = token.id if token else None
-    pairs = transfers_service.SuppressedPairs()
     offer: _Offer | None = None
     provider_error: str | None = None
     asked: list[str] = []
@@ -1291,7 +1263,7 @@ def ask(
         if tx is None:
             answer(ref, RESULT_SKIPPED, reason="no transaction has this id")
             continue
-        reason = _not_categorizable(session, tx)
+        reason = _not_for_ai(session, tx)
         if reason is not None:
             answer(ref, RESULT_SKIPPED, reason=reason)
             continue
@@ -1303,7 +1275,7 @@ def ask(
             continue
         if offer is None:
             offer = _load_offer(session)
-        question = _question(tx, offer)
+        question = _question(tx)
         # End the transaction before the request (#872): held open, it
         # would hold back every events/poll and webhook delivery until
         # the provider answered, up to 100 times over in one call.
@@ -1321,12 +1293,10 @@ def ask(
             tx,
             question,
             suggestion,
-            offer,
             dry_run=dry_run,
             counted=limit is not None,
             actor_token_id=actor_token_id,
             token=token,
-            pairs=pairs,
         )
         asked.append(ref)
         answer(ref, outcome, **fields)
@@ -1363,23 +1333,19 @@ def _answer_request(
     tx: Transaction,
     question: _Question,
     suggestion: ai_providers.Suggestion | None,
-    offer: _Offer,
     *,
     dry_run: bool,
     counted: bool,
     actor_token_id: uuid.UUID | None,
     token: ApiToken | None,
-    pairs: "SuppressedPairs",
 ) -> tuple[str, dict[str, Any]]:
     """What ``ask`` does with one provider answer: its outcome and the
-    result's fields. In a transaction of
-    its own: lock the row, check it still reads as it was sent (a row
-    changed meanwhile takes no answer: ``refused``), apply the answer unless
-    ``dry_run``, record the ask (``counted`` toward the day's limit or not),
-    and commit."""
+    result's fields. Lock the row and apply a category only if it still reads
+    as it was sent and this is a live run. Record the ask and commit."""
     from purser import ledger as ledger_service
 
     current = question.category
+    transfer = suggestion is not None and suggestion.category_path == ASK_TRANSFER
     record = True
     changed: str | None = None
     try:
@@ -1392,7 +1358,9 @@ def _answer_request(
     else:
         now = _load_row(session, tx.id)
         assert now is not None  # locked
-        if _not_categorizable(session, now) is not None or _question(now, offer) != question:
+        if transfer:
+            current = _question(now).category
+        elif _not_for_ai(session, now) is not None or _question(now) != question:
             changed = "the transaction changed while the model was answering: ask again"
         tx = now
     if suggestion is None:
@@ -1406,11 +1374,18 @@ def _answer_request(
             "confidence": suggestion.confidence,
             "reason": changed,
         }
+    elif transfer:
+        outcome = result = ASK_TRANSFER
+        fields = {
+            "category": current,
+            "suggested_category": suggestion.category_path,
+            "confidence": suggestion.confidence,
+        }
     elif suggestion.category_path == current:
         outcome, result = ASK_UNCHANGED, ASK_UNCHANGED
         fields = {"category": current, "confidence": suggestion.confidence}
     else:
-        verdict = _judge(session, settings, tx, suggestion, pairs)
+        verdict = _judge(session, settings, tx, suggestion)
         outcome = verdict.outcome
         said = {"suggested_category": suggestion.category_path}
         said_confidence = {"confidence": suggestion.confidence}
@@ -1429,7 +1404,6 @@ def _answer_request(
                         provenance=_provenance(settings, suggestion, requested=True),
                         actor_token_id=actor_token_id,
                         token=token,
-                        pairs=pairs,
                     ).id
             except LedgerError as exc:
                 outcome, refusal = ASK_REFUSED, str(exc)
@@ -1532,7 +1506,7 @@ def set_categories(
     administrator finds them with ``GET /audit?request_id=``. There is no
     undo of a batch as such. ``dry_run`` checks every row through the same
     path and keeps nothing."""
-    from purser import balances
+    from purser import balances, transaction_identity
     from purser import ledger as ledger_service
     from purser.core import ledger as core
 
@@ -1542,6 +1516,7 @@ def set_categories(
         raise LedgerError(
             f"at most {MAX_SET_TRANSACTIONS} transactions a call; this call names {len(rows)}"
         )
+    resolved = transaction_identity.supplied_refs(session, [ref for ref, _ in rows])
     targets: dict[str, Account | str] = {}
 
     def target(ref: str) -> Account | str:
@@ -1568,7 +1543,7 @@ def set_categories(
 
     def one(ref: str, category_ref: str) -> None:
         try:
-            tx_id = uuid.UUID(ref)
+            tx_id = uuid.UUID(resolved.get(ref, ref))
         except ValueError:
             refuse(ref, "not a transaction id")
             return

@@ -201,13 +201,13 @@ class TestOneCall:
         # reversal's and the replacement's creation.
         assert after["audit"] - before["audit"] == 1500
         replacements = [r["id"] for r in out["results"]]
-        assert len(set(replacements)) == 500 and not set(replacements) & set(ids)
+        assert replacements == ids
         with migrated_engine.connect() as conn:
             chains = conn.execute(
                 text(
                     "SELECT count(*) FROM transactions rep "
                     "JOIN transactions rev ON rev.id = rep.reverses_id "
-                    "WHERE rep.id = ANY(CAST(:reps AS uuid[])) "
+                    "WHERE rep.stable_id = ANY(CAST(:reps AS uuid[])) "
                     "AND rev.reverses_id = ANY(CAST(:ids AS uuid[]))"
                 ),
                 {"reps": replacements, "ids": ids},
@@ -240,6 +240,7 @@ class TestOneCall:
         corrected = _row(db_session)
         closed = _row(db_session, account=OLD_CARD)
         spare = _row(db_session)
+        would_transfer = _row(db_session)
         db_session.commit()
         split = seeded.post(
             "/transactions",
@@ -287,26 +288,27 @@ class TestOneCall:
             {"transaction_id": posted, "category": GROCERIES},
             # The same id written another way is the same row (review blocker).
             {"transaction_id": pending.upper(), "category": DINING},
-            {"transaction_id": replaced.json()["id"], "category": f"[{SAVINGS}]"},
+            {"transaction_id": would_transfer, "category": f"[{SAVINGS}]"},
             {"transaction_id": spare, "category": "expenses.nowhere"},
         ]
         out = _categorize(seeded, rows=rows)
         by_id: dict[str, list[dict[str, Any]]] = {}
         for result in out["results"]:
             by_id.setdefault(result["transaction_id"], []).append(result)
-        assert [r["transaction_id"] for r in out["results"]] == [r["transaction_id"] for r in rows]
-        assert out["counts"] == {"changed": 2, "unchanged": 1, "refused": 11}
+        assert [r["transaction_id"] for r in out["results"]] == [
+            r["transaction_id"].lower() for r in rows
+        ]
+        assert out["counts"] == {"changed": 3, "unchanged": 1, "refused": 10}
 
         (first, again) = by_id[posted]
         assert first["result"] == "changed" and first["category"] == DINING
-        assert first["id"] != posted and _category(seeded, first["id"]) == DINING
+        assert first["id"] == posted and _category(seeded, first["id"]) == DINING
         assert (again["result"], again["reason"]) == (
             "refused",
             "listed more than once in this call",
         )
-        (in_place,) = by_id[pending]
+        in_place, twice = by_id[pending]
         assert in_place["id"] == pending and _category(seeded, pending) == GROCERIES
-        (twice,) = by_id[pending.upper()]
         assert (twice["result"], twice["reason"]) == (
             "refused",
             "listed more than once in this call",
@@ -318,7 +320,6 @@ class TestOneCall:
             for key, tx_id in {
                 "split": split.json()["id"],
                 "transfer": transfer.json()["id"],
-                "corrected": corrected,
                 "closed": closed,
                 "expected": expected,
                 "unknown": unknown,
@@ -327,17 +328,17 @@ class TestOneCall:
         }
         assert "split" in reasons["split"]
         assert "transfer" in reasons["transfer"]
-        assert "later row replaced" in reasons["corrected"]
+        assert by_id[corrected][0]["result"] == "changed"
         assert "closed" in reasons["closed"]
         assert "expected" in reasons["expected"]
         assert reasons["unknown"] == "no transaction has this id"
         assert reasons["bad"] == "not a transaction id"
-        (target,) = by_id[replaced.json()["id"]]
+        (target,) = by_id[would_transfer]
         assert "transfer target" in target["reason"]
         (missing,) = by_id[spare]
         assert missing["result"] == "refused" and "nowhere" in missing["reason"]
         # The refused rows kept what they had.
-        assert _category(seeded, replaced.json()["id"]) == GROCERIES
+        assert _category(seeded, replaced.json()["id"]) == DINING
         _assert_ledger_holds(migrated_engine)
 
     def test_dry_run_writes_nothing_and_answers_as_the_real_call_would(
@@ -434,7 +435,7 @@ class TestMcp:
         ]
         assert out["batch_id"]
         # The originals were corrected: a repeat writes nothing more.
-        assert again["counts"] == {"changed": 0, "unchanged": 0, "refused": 1}
+        assert again["counts"] == {"changed": 0, "unchanged": 1, "refused": 0}
         # A retry of many refused rows stays short: grouped by reason, at
         # most 50 ids listed, every one counted.
         (retry,) = _mcp_call(
@@ -447,13 +448,12 @@ class TestMcp:
                 )
             ],
         )
-        assert retry["counts"] == {"changed": 0, "unchanged": 0, "refused": 90}
+        assert retry["counts"] == {"changed": 0, "unchanged": 30, "refused": 60}
         assert [(g["reason"], g["count"], len(g["transaction_ids"])) for g in retry["refused"]] == [
-            ("a later row replaced this one: use the transaction as it is now", 30, 30),
-            ("no transaction has this id", 60, 20),
+            ("no transaction has this id", 60, 50),
         ]
         # The ids not listed are counted, and the answer says how to see them.
-        assert retry["refused_unlisted"] == 40
+        assert retry["refused_unlisted"] == 10
         assert "dry_run" in retry["hint"]
         assert "refused_unlisted" not in out and "hint" not in out
 
@@ -533,14 +533,14 @@ class TestInvariants:
             if tx_id not in shapes:
                 assert result["result"] == "refused"
                 continue
-            status, start, on_closed = shapes[tx_id]
+            _status, start, on_closed = shapes[tx_id]
             if on_closed:
                 assert result["result"] == "refused" and "closed" in result["reason"]
             elif start == row["category"]:
                 assert result["result"] == "unchanged"
             else:
                 assert result["result"] == "changed"
-                assert (result["id"] == tx_id) is (status == "pending")
+                assert result["id"] == tx_id
                 assert _category(seeded, result["id"]) == row["category"]
             if result["result"] != "changed":
                 assert _category(seeded, tx_id) == start

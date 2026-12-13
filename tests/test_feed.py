@@ -22,6 +22,7 @@ from sqlalchemy import Engine, select, text
 from purser.feed import drift, service, simplefin
 from purser.feed.reconcile import PENDING_MATCH_WINDOW_DAYS
 from tests.conftest import ADMIN_SETUP, now, today
+from tests.revision_rows import exact_revision, public_id
 
 RealHttpxClient = httpx.Client
 ACCESS_URL = "https://user:secret@bridge.example.com/simplefin"
@@ -739,7 +740,8 @@ class TestIdenticalRowsInOneFetch:
             params = {"account": "assets.checking", "status": status}
             return harness.client.get("/transactions", params=params).json()["items"]
 
-        assert len(by_status("pending")) == 2
+        pending_ids = {row["id"] for row in by_status("pending")}
+        assert len(pending_ids) == 2
 
         still = harness.sync(cid)
         assert still["voided_pendings"] == 0
@@ -767,13 +769,8 @@ class TestIdenticalRowsInOneFetch:
         settled = harness.sync(cid)
         assert settled["imported"] == 2
         assert settled["voided_pendings"] == 2
-        voided = by_status("void")
-        assert len(voided) == 2
-        successors = {
-            harness.client.get(f"/transactions/{row['id']}").json()["superseded_by"]
-            for row in voided
-        }
-        assert len(successors) == 2 and None not in successors
+        assert all(exact_revision(row)["status"] == "void" for row in pending_ids)
+        assert {row["id"] for row in by_status("posted")} == pending_ids
         assert [Decimal(r["amount"]) for r in by_status("posted")] == [Decimal("-4.50")] * 2
 
     def test_masked_redelivery_of_an_identical_pair_adds_nothing(
@@ -917,9 +914,9 @@ class TestPendingLifecycle:
         harness.use_payload(payload_of([posted]))
         harness.sync(connection_id)
 
-        detail = harness.client.get(f"/transactions/{pending_id}").json()
+        detail = exact_revision(pending_id)
         assert detail["status"] == "void"
-        assert detail["superseded_by"] is not None
+        assert detail["superseded_by_transaction_id"] is not None
         replacement = harness.client.get(f"/transactions/{detail['superseded_by']}").json()
         assert replacement["status"] == "posted"
         assert Decimal(replacement["amount"]) == Decimal("-50.00")
@@ -946,8 +943,8 @@ class TestPendingLifecycle:
         page = harness.client.get("/transactions", params={"status": "void"}).json()
         assert page["total"] == 1
         voided_id = page["items"][0]["id"]
-        detail = harness.client.get(f"/transactions/{voided_id}").json()
-        assert detail["superseded_by"] is None  # no posted replacement
+        detail = exact_revision(voided_id)
+        assert detail["superseded_by_transaction_id"] is None  # no posted replacement
 
         with migrated_engine.connect() as conn:
             event_count = conn.execute(
@@ -1040,6 +1037,7 @@ class TestMatchedPendingLifecycle:
         body: dict[str, Any] = {
             "name": "City Utilities",
             "account": "assets.checking",
+            "autopost_policy": "wait_for_match",
             "rrule": "FREQ=WEEKLY",  # dtstart today: an instance today, more ahead
             "amount_type": amount_type,
             "amount": amount,
@@ -1079,7 +1077,7 @@ class TestMatchedPendingLifecycle:
         harness.sync(connection_id)
         assert self._match_of(migrated_engine, first["transaction_id"]).state == "confirmed"
         pending_id = self._match_of(migrated_engine, first["transaction_id"]).posted_id
-        settled = harness.client.get(f"/transactions/{first['transaction_id']}").json()
+        settled = exact_revision(first["transaction_id"])
         assert settled["status"] == "void"
 
         harness.use_payload(payload_of([]))  # the bank dropped it; nothing posted
@@ -1093,7 +1091,7 @@ class TestMatchedPendingLifecycle:
         live = self._instances(harness, schedule["id"])
         slot = [i for i in live if i["occurrence_date"] == first["occurrence_date"]]
         assert len(slot) == 1
-        assert slot[0]["transaction_id"] != first["transaction_id"]
+        assert slot[0]["transaction_id"] == first["transaction_id"]
         assert slot[0]["amount"] == "-80.0000"
         clone = harness.client.get(f"/transactions/{slot[0]['transaction_id']}").json()
         assert clone["status"] == "expected"
@@ -1101,7 +1099,7 @@ class TestMatchedPendingLifecycle:
         assert detail["next_due"] == live[0]["date"]
         (released,) = self._audit_after(harness, "match.unmatch")
         assert released["reason"] == "pending_vanished"
-        assert released["recreated_expected_id"] == slot[0]["transaction_id"]
+        assert public_id(released["recreated_expected_id"]) == slot[0]["transaction_id"]
         # Materializing again creates nothing for the refilled slot.
         harness.client.post("/schedules/materialize")
         again = self._instances(harness, schedule["id"])
@@ -1138,21 +1136,23 @@ class TestMatchedPendingLifecycle:
         }
         harness.use_payload(payload_of([posted]))
         harness.sync(connection_id)
-        pending = harness.client.get(f"/transactions/{pending_id}").json()
+        pending = exact_revision(pending_id)
         assert pending["status"] == "void"
-        successor_id = pending["superseded_by"]
+        successor_id = pending["superseded_by_transaction_id"]
         assert successor_id is not None
         match = self._match_of(migrated_engine, first["transaction_id"])
         assert match.state == "confirmed"
-        assert str(match.posted_id) == successor_id
-        settled = harness.client.get(f"/transactions/{first['transaction_id']}").json()
-        assert settled["superseded_by"] == successor_id  # as match.carry does on a merge
+        assert public_id(match.posted_id) == successor_id
+        settled = exact_revision(first["transaction_id"])
+        assert (
+            settled["superseded_by_transaction_id"] == successor_id
+        )  # as match.carry does on a merge
         # The instance stays settled — no clone, the slot holds one live row.
         assert first["occurrence_date"] not in {
             i["occurrence_date"] for i in self._instances(harness, schedule["id"])
         }
         (carried,) = self._audit_after(harness, "match.carry")
-        assert carried["posted_id"] == successor_id
+        assert public_id(carried["posted_id"]) == successor_id
         assert carried["reason"] == "pending_posted"
 
         harness.client.post("/schedules/materialize")
@@ -1271,12 +1271,12 @@ class TestMatchedPendingLifecycle:
         assert sync["imported"] == 1
         assert sync["voided_pendings"] == 1
 
-        successor_id = harness.client.get(f"/transactions/{pending_id}").json()["superseded_by"]
+        successor_id = exact_revision(pending_id)["superseded_by_transaction_id"]
         assert successor_id is not None
         match = self._match_of(migrated_engine, first["transaction_id"])
-        assert (str(match.posted_id), match.state) == (successor_id, "confirmed")
-        settled = harness.client.get(f"/transactions/{first['transaction_id']}").json()
-        assert settled["superseded_by"] == successor_id
+        assert (public_id(match.posted_id), match.state) == (successor_id, "confirmed")
+        settled = exact_revision(first["transaction_id"])
+        assert settled["superseded_by_transaction_id"] == successor_id
         assert first["occurrence_date"] not in {
             i["occurrence_date"] for i in self._instances(harness, schedule["id"])
         }
@@ -1328,7 +1328,8 @@ class TestMatchedPendingLifecycle:
         harness.use_payload(payload_of([stray]))
         harness.sync(connection_id)
         assert harness.client.post("/matching/run").json()["auto_matched"] == 0
-        (row,) = harness.client.get("/transactions", params={"status": "pending"}).json()["items"]
+        rows = harness.client.get("/transactions", params={"status": "pending"}).json()["items"]
+        (row,) = [item for item in rows if item["origin"] == "import"]
 
         resp = harness.client.post(f"/transactions/{row['id']}/post")
         assert resp.status_code == 200, resp.text
@@ -1399,7 +1400,7 @@ class TestPendingRecheck:
         assert start is not None
         assert start <= _row_date(hold) - timedelta(days=PENDING_MATCH_WINDOW_DAYS)
         assert (sync["imported"], sync["voided_pendings"]) == (1, 1)
-        voided = harness.client.get(f"/transactions/{pending_id}").json()
+        voided = exact_revision(pending_id)
         assert voided["status"] == "void"
         successor = harness.client.get(f"/transactions/{voided['superseded_by']}").json()
         assert successor["status"] == "posted"
@@ -1428,9 +1429,9 @@ class TestPendingRecheck:
         self._serve(harness, [])  # the bank dropped it, and nothing posted
         assert harness.sync(connection_id)["voided_pendings"] == 1
 
-        voided = harness.client.get(f"/transactions/{pending_id}").json()
+        voided = exact_revision(pending_id)
         assert voided["status"] == "void"
-        assert voided["superseded_by"] is None
+        assert voided["superseded_by_transaction_id"] is None
         assert _vanished_events(migrated_engine) == 1
         # The morning digest names it: a dropped refund is money to chase.
         from purser import db, digest
@@ -1472,9 +1473,9 @@ class TestPendingRecheck:
         sync = harness.sync(connection_id)
         assert (sync["imported"], sync["voided_pendings"], sync["skipped"]) == (1, 1, 0)
 
-        voided = harness.client.get(f"/transactions/{pending_id}").json()
+        voided = exact_revision(pending_id)
         assert voided["status"] == "void"
-        successor_id = voided["superseded_by"]
+        successor_id = voided["superseded_by_transaction_id"]
         successor = harness.client.get(f"/transactions/{successor_id}").json()
         assert successor["status"] == "posted"
         assert Decimal(successor["amount"]) == Decimal("-42.00")
@@ -1530,15 +1531,15 @@ class TestPendingRecheck:
         assert (sync["imported"], sync["voided_pendings"], sync["skipped"]) == (2, 2, 0)
 
         for pending_id in pending_ids:
-            voided = harness.client.get(f"/transactions/{pending_id}").json()
+            voided = exact_revision(pending_id)
             assert voided["status"] == "void"
-            successor_id = voided["superseded_by"]
+            successor_id = voided["superseded_by_transaction_id"]
             successor = harness.client.get(f"/transactions/{successor_id}").json()
             assert successor["status"] == "posted"
             with migrated_engine.connect() as conn:
                 moved = conn.execute(
                     text("SELECT content_hash FROM transactions WHERE id = :id"),
-                    {"id": successor_id},
+                    {"id": voided["superseded_by"]},
                 ).scalar_one()
             assert moved == identities[pending_id]  # its own occurrence's identity
         assert (
@@ -1597,9 +1598,9 @@ class TestPendingRecheck:
         self._serve(harness, [posted])  # now the pending is gone
         harness.sync(connection_id)
 
-        voided = harness.client.get(f"/transactions/{pending_id}").json()
+        voided = exact_revision(pending_id)
         assert voided["status"] == "void"
-        assert voided["superseded_by"] == posted_row["id"]
+        assert voided["superseded_by_transaction_id"] == posted_row["id"]
         assert _vanished_events(migrated_engine) == 0
         with migrated_engine.connect() as conn:
             state = conn.execute(
@@ -1692,9 +1693,9 @@ class TestPendingReview:
         )
         assert harness.sync(connection_id)["voided_pendings"] == 1
 
-        detail = harness.client.get(f"/transactions/{pending_id}").json()
+        detail = exact_revision(pending_id)
         assert detail["status"] == "void" and detail["needs_review"] is False
-        successor_id = detail["superseded_by"]
+        successor_id = detail["superseded_by_transaction_id"]
         assert successor_id is not None
         page = harness.client.get("/transactions", params={"needs_review": True}).json()
         assert [item["id"] for item in page["items"]] == [successor_id]
@@ -2141,7 +2142,7 @@ class TestWidenedTail:
         _serve_accounts(harness, {self.CARD: [renamed]})
         sync = harness.sync(connection_id)
         assert (sync["imported"], sync["skipped_redescribed"]) == (1, 0)
-        sewer_row = harness.client.get(f"/transactions/{pendings['CITY SEWER PRE']}").json()
+        sewer_row = exact_revision(pendings["CITY SEWER PRE"])
         assert sewer_row["status"] == "void"
         successor = harness.client.get(f"/transactions/{sewer_row['superseded_by']}").json()
         assert successor["description"] == "CITY UTILITIES 77"

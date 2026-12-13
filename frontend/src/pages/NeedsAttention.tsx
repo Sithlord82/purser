@@ -1,3 +1,4 @@
+import { useAgentPageFilters } from "../agent-ui/AgentProvider";
 /* The Needs attention page (#750, decision 154): every type, filtered by
  * chips, with the account filter and the suggestion order. The Dashboard
  * card is its preview. `?type=<key>&card=<id>` (the links MCP
@@ -51,6 +52,7 @@ const selectClass = "h-9 min-w-0 max-w-full rounded-md border border-border bg-c
 export default function NeedsAttentionPage() {
   const [params, setParams] = useSearchParams();
   const [account, setAccount] = useState("");
+  useAgentPageFilters(account ? { account } : {});
   const [sort, setSort] = useState<Sort>("oldest");
   const summary = useAttentionSummary(account);
   const typeParam = params.get("type");

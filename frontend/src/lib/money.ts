@@ -29,6 +29,9 @@ export type MoneyOptions = {
   /** Fraction digits to show instead of the currency's minor units (0 for
    * whole units in a compact display), rounded half-up the same way. */
   places?: number;
+  /** Keep stored fractional places (up to ten) when they exceed the currency's
+   * minor units. Use it when displayed terms must add up exactly. */
+  preservePrecision?: boolean;
 };
 
 /** A parsed decimal string: sign, integer digits (no leading zeros, at least
@@ -114,7 +117,8 @@ export function formatMoney(value: string | null | undefined, options: MoneyOpti
   if (!parsed) return value;
   const style = currencyStyle((options.currency || "USD").toUpperCase());
   const { symbol } = style;
-  const places = options.places ?? style.places;
+  const carried = options.preservePrecision ? parsed.frac.replace(/0+$/, "").length : 0;
+  const places = options.places ?? Math.min(10, Math.max(style.places, carried));
   const rounded = roundHalfUp(parsed, places);
   const zero = isZero(rounded);
   const digits = group(rounded.int) + (places > 0 ? `.${rounded.frac}` : "");
@@ -124,16 +128,29 @@ export function formatMoney(value: string | null | undefined, options: MoneyOpti
   return `${prefix}${symbol}${digits}`;
 }
 
+/** An exact configured threshold, without trailing cents on whole units. */
+export function formatThresholdMoney(value: string, currency: string): string {
+  const fraction = parse(value)?.frac.replace(/0+$/, "").length ?? 0;
+  const minor = currencyStyle(currency.toUpperCase()).places;
+  return formatMoney(value, { currency, places: fraction ? Math.max(minor, fraction) : 0 });
+}
+
+/** Keep sub-minor-unit amounts visible when rounding would show zero. */
+export function formatNonzeroMoney(value: string, currency: string, signDisplay: SignDisplay = "auto"): string {
+  const places =
+    moneySign(value) !== 0 &&
+    formatMoney(value, { currency, signDisplay: "never" }) === formatMoney("0", { currency })
+      ? 4
+      : undefined;
+  return formatMoney(value, { currency, signDisplay, places });
+}
+
 /** A coin's unit price (#1211): the currency's places, or as many more as
  * the price carries, up to ten, so a coin worth a fraction of a cent is not
  * shown as $0.00: "0.0000123400" -> "$0.00001234", "97123.4500000000" ->
  * "$97,123.45". Stocks and funds keep formatMoney's rounding. */
 export function formatCoinPrice(value: string | null | undefined, options: MoneyOptions = {}): string {
-  const parsed = value == null ? null : parse(value);
-  if (!parsed) return formatMoney(value, options);
-  const minor = currencyStyle((options.currency || "USD").toUpperCase()).places;
-  const carried = parsed.frac.replace(/0+$/, "").length;
-  return formatMoney(value, { ...options, places: Math.min(10, Math.max(minor, carried)) });
+  return formatMoney(value, { ...options, places: undefined, preservePrecision: true });
 }
 
 /** A real minus sign (U+2212): the widgets' amounts and every estimate. */

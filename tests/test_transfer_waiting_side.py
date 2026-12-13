@@ -1,7 +1,7 @@
 """A bank row that arrives for a transfer's waiting side is merged by amount
 and date, not by wording (issue #1110, DESIGN decision 196).
 
-A transfer can wait for its other side: a rule or the AI turned a checking
+A transfer can wait for its other side: a rule turned a checking
 row into a transfer to the card, a person converted one, or typed the
 transfer. When the card's own row arrives with exactly that side's amount,
 inside the transfer window, it is merged into the waiting side whatever its
@@ -19,6 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
+from tests.revision_rows import public_id
 from tests.test_auto_match import _recommend
 from tests.test_matching import _imported
 from tests.test_transfer_category_agnostic import _categorize_by
@@ -123,7 +124,7 @@ def test_inside_the_window_it_joins_up_to_7_days_it_is_offered(
     transfer = _waiting(client, migrated_engine, "person", "120.00", 10)
     row = _imported(client, migrated_engine, CARD, "120.00", _ago(10 - gap), payee=THANKS)
     assert _pass()["transfers_absorbed"] == absorbed
-    assert _card_pairs(client) == ([{transfer, row}] if offered else [])
+    assert _card_pairs(client) == ([{public_id(transfer), row}] if offered else [])
 
 
 @pytest.mark.parametrize("order", ["near_first", "far_first"])
@@ -139,7 +140,9 @@ def test_two_rows_for_one_waiting_side_are_two_cards(
     days = [5, 2] if order == "near_first" else [2, 5]
     rows = [_imported(client, migrated_engine, CARD, "80.00", _ago(d), payee=THANKS) for d in days]
     assert _pass()["transfers_absorbed"] == 0
-    assert sorted(map(sorted, _card_pairs(client))) == sorted(sorted([transfer, r]) for r in rows)
+    assert sorted(map(sorted, _card_pairs(client))) == sorted(
+        sorted([public_id(transfer), r]) for r in rows
+    )
 
 
 def test_one_row_for_two_waiting_sides_is_two_cards(
@@ -163,9 +166,9 @@ def test_a_row_categorized_by_hand_is_offered_not_joined(
 ) -> None:
     transfer = _waiting(client, migrated_engine, "typed", "64.00", 5)
     row = _imported(client, migrated_engine, CARD, "64.00", _ago(3), payee="EXAMPLE STORE")
-    head = _categorize_by(client, row, "human", category="expenses.utilities")
+    _categorize_by(client, row, "human", category="expenses.utilities")
     assert _pass()["transfers_absorbed"] == 0
-    assert _card_pairs(client) == [{transfer, head}]
+    assert _card_pairs(client) == [{transfer, row}]
 
 
 def test_under_recommend_it_is_a_card_and_accepting_it_joins(
@@ -264,7 +267,7 @@ def test_a_row_with_a_waiting_side_and_a_bank_row_inside_the_window_is_two_cards
     stats = _pass()
     assert (stats["transfers_absorbed"], stats["transfers_auto_linked"]) == (0, 0)
     assert sorted(map(sorted, _card_pairs(client))) == sorted(
-        [sorted([transfer, row]), sorted([savings, row])]
+        [sorted([public_id(transfer), row]), sorted([savings, row])]
     )
 
 

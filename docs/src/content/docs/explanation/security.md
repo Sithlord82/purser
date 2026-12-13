@@ -20,6 +20,15 @@ Every token carries one or more scopes:
 
 The recommended default for an agent is **`read + write`**.
 
+REST transaction edits and suggestion decisions return `204 No Content`
+for a write-only token. The updated transaction or suggestion details
+require read access.
+
+Historical edit previews and split-entry merge previews require both read
+and write access. A write-only token can make or undo the merge and gets a
+receipt identifying that merge. Over REST, its URL is in the `Location`
+header of the `204 No Content` response.
+
 Account read access includes the bank-reported balance, available balance,
 freshness and comparison basis, as well as transactions and the ledger balance.
 Use `GET /accounts/{id}`, `GET /accounts/{id}/balance` or MCP `account_balance`;

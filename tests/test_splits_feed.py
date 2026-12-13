@@ -177,9 +177,9 @@ class TestReimport:
             ).scalar()
         posted = _head(str(pending_next))
         (record,) = _live(client, RETIREMENT)
-        assert record["id"] == posted and record["merge"] is not None
+        assert record["id"] == fund["id"] and record["merge"] is not None
         detail = client.get(f"/transactions/{_head(head)}").json()
-        assert detail["split"]["lines"][2]["backing_ids"] == [posted]
+        assert detail["split"]["lines"][2]["backing_ids"] == [fund["id"]]
         # Undone, the posted row comes back with its category; the pending stays void.
         _unmerge_all(client, _head(head))
         body = client.delete(f"/transactions/{_head(head)}/split").json()
@@ -829,8 +829,7 @@ class TestMcp:
         assert before["split"]["lines"][2]["unbacked"] is True
         backed = [*lines[:2], {**lines[2], "backing_ids": [contribution["id"]]}]
         # Same lines, only backing_ids differ: the line and the row are
-        # merged (#1042); the merge re-points the split's line, so a posted
-        # split gets a new id.
+        # merged (#1042). A posted split keeps its ID through the correction.
         (resplit,) = _mcp_call(
             live_server.url,
             operator.json()["token"],
@@ -838,7 +837,7 @@ class TestMcp:
         )
         assert resplit["backing_added"] == [contribution["id"]]
         head = resplit["transaction_id"]
-        record = _head(contribution["id"])
+        assert head == pay["id"]
         (detail,) = _mcp_call(
             live_server.url,
             operator.json()["token"],
@@ -850,7 +849,7 @@ class TestMcp:
         assert line == {
             "category": f"[{RETIREMENT}]",
             "amount": "-600.0000",
-            "backing_ids": [record],
+            "backing_ids": [contribution["id"]],
         }
         (refused,) = _mcp_call(
             live_server.url,

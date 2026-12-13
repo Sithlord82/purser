@@ -1,3 +1,6 @@
+import { Pickable } from "../../agent-ui/Pickable";
+import { AgentLiveTag, PreviousValue } from "../../agent-ui/LiveRow";
+import { useLiveHighlight } from "../../agent-ui/useLiveHighlight";
 /* The register's header (#124, restyled in #824): a breadcrumb, the name, one
  * line saying what the account is (its type, where its transactions come
  * from, "Transactions: <provider>" with when it last synced or "Manual
@@ -19,6 +22,7 @@ import { formatDate } from "../../lib/dates";
 import { FLOOR_TYPES, invalidateBalanceChart } from "../../lib/accountChart";
 import { providerName } from "../../lib/feedProviders";
 import { accountTypeLabel } from "../../lib/labels";
+import type { TermsOut } from "../../lib/loanTypes";
 import { formatMoney, moneyEditText, moneySign, negateMoney } from "../../lib/money";
 import { categoriesQuery, namesFrom } from "../../lib/names";
 import { relativeTime } from "../../lib/relativeTime";
@@ -26,6 +30,7 @@ import { useDocumentTitle } from "../../lib/useDocumentTitle";
 import { useIsAdmin } from "../../lib/useIsAdmin";
 import { cn } from "../../lib/utils";
 import { AccountIcon, assetKindLabel } from "../AccountIcon";
+import { LoanTermsForm } from "../loans/LoanTermsForm";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "../Menu";
 import { QueryState } from "../QueryState";
 import { SyncNowButton, SyncResult, connectionScope, connectionsQuery, isLive, useSyncNow } from "../SyncNow";
@@ -36,9 +41,9 @@ type AccountOut = components["schemas"]["AccountOut"];
 const selectClass = "h-9 rounded-md border border-border bg-card px-2 text-sm";
 
 // A decimal string with at most 4 places (NUMERIC(20,4)); the server checks too.
-const FLOOR_PATTERN = /^-?\d{1,16}(\.\d{1,4})?$/;
+const THRESHOLD_PATTERN = /^-?\d{1,16}(\.\d{1,4})?$/;
 
-type Editor = "rename" | "floor" | "close-day" | "holdings" | "feed" | "close" | null;
+type Editor = "rename" | "loan-terms" | "threshold" | "close-day" | "holdings" | "feed" | "close" | null;
 
 /** "Checking account", "Credit card", "Home" (an asset's kind). */
 function accountKind(account: AccountOut): string {
@@ -56,11 +61,30 @@ function useFeedConnection(account: AccountOut | undefined) {
   return connections.data?.find((c) => c.id === connectionId) ?? null;
 }
 
-export function AccountHeader({ account }: { account: AccountOut | undefined }) {
+export function AccountHeader({
+  account,
+  balanceSummary = false,
+  loanTerms,
+}: {
+  account: AccountOut | undefined;
+  balanceSummary?: boolean;
+  loanTerms?: {
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+    data: TermsOut | null | undefined;
+    error: Error | null;
+    retry: () => void;
+  };
+}) {
   const qc = useQueryClient();
   const isAdmin = useIsAdmin();
   useDocumentTitle(account?.name ?? "Account");
-  const [editor, setEditor] = useState<Editor>(null);
+  const [localEditor, setLocalEditor] = useState<Exclude<Editor, "loan-terms">>(null);
+  const editor = loanTerms?.open ? "loan-terms" : localEditor;
+  const setEditor = (next: Editor) => {
+    if (loanTerms?.open || next === "loan-terms") loanTerms?.onOpenChange(next === "loan-terms");
+    setLocalEditor(next === "loan-terms" ? null : next);
+  };
   // The panels' switches say what they do as help text under them (#1114).
   const helpId = useId();
   const [error, setError] = useState<string | null>(null);
@@ -78,7 +102,7 @@ export function AccountHeader({ account }: { account: AccountOut | undefined }) 
   const feedSettingsAsked = params.get("feed_settings") === "1";
   const feedSettingsShown = !!account?.connection_id && isAdmin && !account?.closed_at;
   useEffect(() => {
-    if (feedSettingsAsked && feedSettingsShown) setEditor("feed");
+    if (feedSettingsAsked && feedSettingsShown) setLocalEditor("feed");
   }, [feedSettingsAsked, feedSettingsShown]);
   // Scroll once the panel has rendered (the setting exists only then), once.
   const scrolledToFeed = useRef(false);
@@ -95,6 +119,13 @@ export function AccountHeader({ account }: { account: AccountOut | undefined }) 
   // menu's own return to its button.
   const optionsButton = useRef<HTMLButtonElement>(null);
   const panels = useRef<HTMLElement>(null);
+  const fields = {
+    name: account?.name,
+    closed: account?.closed_at ? "closed" : null,
+    hidden: account?.hidden_at ? "hidden" : null,
+    balance: account && !balanceSummary ? formatMoney(account.balance, { currency: account.currency }) : null,
+  };
+  const highlight = useLiveHighlight("account", account?.id, fields, panels);
   const openingPanel = useRef(false);
   const hadEditor = useRef(false);
   useEffect(() => {
@@ -177,7 +208,7 @@ export function AccountHeader({ account }: { account: AccountOut | undefined }) 
   const syncable = !!connection && isLive(connection) && !closed;
 
   return (
-    <header ref={panels} className="space-y-2.5">
+    <header ref={panels} {...highlight?.props} className="space-y-2.5">
       <nav aria-label="Breadcrumb" className="flex gap-1.5 text-[13px] text-muted-foreground">
         <Link to="/accounts" className="hover:text-foreground hover:underline">
           Accounts
@@ -187,33 +218,53 @@ export function AccountHeader({ account }: { account: AccountOut | undefined }) 
       </nav>
       <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
         <div className="min-w-0 flex-1 basis-72 space-y-1">
+          <Pickable anchor={{ kind: "account", account_id: account.id }} label={`Account · ${account.name}`}>
           <h1 className="flex flex-wrap items-center gap-2 text-2xl font-semibold tracking-tight">
             <span className="text-muted-foreground">
               <AccountIcon type={account.type} kind={account.asset?.kind} className="h-5 w-5" />
             </span>
             {account.name}
+            {highlight?.agent && <AgentLiveTag />}
             {hidden && <Badge>hidden</Badge>}
             {closed && <Badge variant="amber">closed</Badge>}
           </h1>
+          </Pickable>
+          <PreviousValue previous={highlight?.previous("name")} current={fields.name} />
+          <PreviousValue previous={highlight?.previous("hidden")} current={fields.hidden} />
+          <PreviousValue previous={highlight?.previous("closed")} current={fields.closed} />
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
             <p className="text-[13px] text-muted-foreground">{facts.join(" · ")}</p>
-            {syncable && <SyncNowButton sync={sync} connections={[connection]} hint={connectionScope(connection)} />}
+            {syncable && (
+              <SyncNowButton
+                sync={sync}
+                connections={[connection]}
+                hint={connectionScope(connection, { includeProvider: false })}
+              />
+            )}
           </div>
           {syncable && <SyncResult sync={sync} accountId={account.id} />}
         </div>
         <div className="flex items-end gap-5">
-          <div className="text-right">
+          {!balanceSummary && (
+            <Pickable
+              anchor={{ kind: "account", account_id: account.id, field: "balance" }}
+              label={`Account balance · ${account.name} · ${formatMoney(account.balance, { currency: account.currency })}`}
+            >
+            <div className="text-right">
             <p className="text-xs text-muted-foreground">Balance</p>
             <p className="text-[1.75rem] font-semibold leading-tight tracking-tight">
-              {formatMoney(account.balance, { currency: account.currency })}
+              {fields.balance}
             </p>
+            <PreviousValue previous={highlight?.previous("balance")} current={fields.balance} />
             {account.balance_method === "postings+holdings" && (
               <p className="text-xs text-muted-foreground">
                 cash {formatMoney(account.postings_balance, { currency: account.currency })} + holdings
                 {account.balance_as_of ? ` as of ${formatDate(account.balance_as_of)}` : ""}
               </p>
             )}
-          </div>
+            </div>
+            </Pickable>
+          )}
           <Menu>
             <MenuTrigger asChild>
               <Button ref={optionsButton} variant="outline" size="sm" className="h-9">
@@ -241,13 +292,19 @@ export function AccountHeader({ account }: { account: AccountOut | undefined }) 
               ) : (
                 <>
                   <MenuItem onSelect={() => choose("rename")}>Rename…</MenuItem>
+                  {loanTerms && <MenuItem onSelect={() => choose("loan-terms")}>Loan terms…</MenuItem>}
                   {FLOOR_TYPES.has(account.type) && (
-                    <MenuItem onSelect={() => choose("floor")}>
+                    <MenuItem onSelect={() => choose("threshold")}>
                       {account.min_balance != null ? "Change minimum balance…" : "Set minimum balance…"}
                     </MenuItem>
                   )}
                   {account.type === "credit_card" && (
-                    <MenuItem onSelect={() => choose("close-day")}>Statement closing day…</MenuItem>
+                    <>
+                      <MenuItem onSelect={() => choose("threshold")}>
+                        {account.credit_limit != null ? "Change credit limit…" : "Set credit limit…"}
+                      </MenuItem>
+                      <MenuItem onSelect={() => choose("close-day")}>Statement closing day…</MenuItem>
+                    </>
                   )}
                   {holdingsOptions && <MenuItem onSelect={() => choose("holdings")}>Holdings…</MenuItem>}
                   {feedSettingsShown && <MenuItem onSelect={() => choose("feed")}>Bank feed settings…</MenuItem>}
@@ -266,8 +323,20 @@ export function AccountHeader({ account }: { account: AccountOut | undefined }) 
       {editor === "rename" && !closed && (
         <RenamePanel account={account} onDone={done} onCancel={() => setEditor(null)} onError={setError} />
       )}
-      {editor === "floor" && !closed && (
-        <FloorEditor account={account} onSaved={done} onCancel={() => setEditor(null)} onError={setError} />
+      {editor === "loan-terms" && loanTerms && !closed && (
+        <Panel title="Loan terms" onClose={() => setEditor(null)} focusFirst={loanTerms.data !== undefined}>
+          {loanTerms.data !== undefined ? (
+            <LoanTermsForm key={account.id} terms={loanTerms.data} accountId={account.id} currency={account.currency} onClose={() => setEditor(null)} />
+          ) : loanTerms.error ? (
+            <>
+              <ErrorText>{loanTerms.error.message}</ErrorText>
+              <Button type="button" size="sm" variant="outline" onClick={loanTerms.retry}>Retry</Button>
+            </>
+          ) : <p role="status" className="text-sm text-muted-foreground">Loading loan terms…</p>}
+        </Panel>
+      )}
+      {editor === "threshold" && !closed && (
+        <ThresholdEditor account={account} onSaved={done} onCancel={() => setEditor(null)} onError={setError} />
       )}
       {editor === "close-day" && !closed && (
         <CloseDayEditor account={account} onSaved={done} onCancel={() => setEditor(null)} onError={setError} />
@@ -475,10 +544,8 @@ function RenamePanel({
   );
 }
 
-/** The account's floor (#466): the minimum balance the nightly forecast scan
- * checks, emitting `forecast.shortfall` when the next 30 days project below
- * it. Clear sends an explicit null, which ends the warnings. */
-function FloorEditor({
+/** Optional threshold for the nightly forecast alert. */
+function ThresholdEditor({
   account,
   onSaved,
   onCancel,
@@ -489,13 +556,17 @@ function FloorEditor({
   onCancel: () => void;
   onError: (message: string) => void;
 }) {
-  const current = account.min_balance;
+  const isCard = account.type === "credit_card";
+  const field = isCard ? "credit_limit" : "min_balance";
+  const label = isCard ? "Credit limit" : "Minimum balance";
+  const example = isCard ? "10000.00" : "500.00";
+  const current = account[field];
   const [value, setValue] = useState(current != null ? moneyEditText(current) : "");
   const save = useMutation({
-    mutationFn: async (min_balance: string | null) => {
+    mutationFn: async (value: string | null) => {
       const { error: err } = await api.PATCH("/accounts/{account_id}", {
         params: { path: { account_id: account.id } },
-        body: { min_balance },
+        body: { [field]: value },
       });
       if (err) throw new Error(errorDetail(err));
     },
@@ -504,16 +575,16 @@ function FloorEditor({
   });
 
   const trimmed = value.trim();
-  const valid = FLOOR_PATTERN.test(trimmed);
+  const valid = THRESHOLD_PATTERN.test(trimmed) && (!isCard || moneySign(trimmed) > 0);
   return (
-    <Panel title="Minimum balance">
+    <Panel title={label}>
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <Input
-          aria-label="Minimum balance"
+          aria-label={label}
           className="w-32"
           inputMode="decimal"
           autoFocus
-          placeholder="500.00"
+          placeholder={example}
           value={value}
           onChange={(e) => setValue(e.target.value)}
         />
@@ -530,9 +601,10 @@ function FloorEditor({
         </Button>
       </div>
       <p className="text-xs text-muted-foreground">
-        Purser warns (forecast.shortfall) when the next 30 days project below this.
-        {account.type === "credit_card" && " A card is negative when owed: -4500.00 warns past 4,500 owed."}
-        {trimmed !== "" && !valid && " Enter an amount such as 500.00."}
+        {isCard
+          ? "Purser warns when the next 30 days project an amount owed above this limit."
+          : "Purser warns when the next 30 days project a balance below this minimum."}
+        {trimmed !== "" && !valid && ` Enter ${isCard ? "a positive amount" : "an amount"} such as ${example}.`}
       </p>
     </Panel>
   );

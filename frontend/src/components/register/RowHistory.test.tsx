@@ -20,6 +20,8 @@ const myAgent: HistoryActor = {
 const purser: HistoryActor = { kind: "purser", is_you: false, user: null, token: null };
 
 const change = (over: Partial<HistoryChange> = {}): HistoryChange => ({
+  revision_id: null,
+  reversal_revision_id: null,
   at: "2026-11-28T21:14:00Z",
   action: "category_changed",
   label: "Category changed",
@@ -32,6 +34,7 @@ const change = (over: Partial<HistoryChange> = {}): HistoryChange => ({
 });
 
 const history = (over: Partial<TransactionHistory> = {}): TransactionHistory => ({
+  original_revision_id: null,
   transaction_id: "tx-1",
   created: {
     at: "2026-11-27T06:45:00Z",

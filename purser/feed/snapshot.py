@@ -9,28 +9,46 @@ from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from purser import appsettings, clock
+from purser import appsettings, clearing, clock
 from purser.feed import drift, envelope
 from purser.feed.service import latest_sync_fetch
 from purser.models import Account, Connection
 
 
-class BankComparison(BaseModel):
-    """Live ledger comparison, not a reconstruction at the bank timestamp."""
+class RegisterBalance(BaseModel):
+    """Today's balance and the activity awaiting the bank."""
 
-    ledger_cutoff: Literal["all_recorded_dates"] = "all_recorded_dates"
+    ledger_cutoff: Literal["today"] = "today"
+    purser_balance: Decimal = Field(description="The Purser balance through the ledger day.")
+    cleared_balance: Decimal = Field(
+        description="The Purser balance less pending and uncleared movements."
+    )
+    pending_at_bank_count: int
+    pending_at_bank_total: Decimal
+    uncleared_count: int
+    uncleared_total: Decimal
+    not_cleared_count: int = Field(description="Rows in the account's unfiltered Not cleared view.")
+    not_cleared_total: Decimal = Field(
+        description="Movements in the Not cleared view that count in the Purser balance."
+    )
+
+
+class BankComparison(RegisterBalance):
+    """Today in the ledger compared with the latest online balance."""
+
     posted_balance: Decimal
     pending_inclusive_balance: Decimal
     ledger_balance: Decimal
     basis: Literal["posted_only", "pending_inclusive"]
     basis_learned: Literal["posted_only", "pending_inclusive"]
     basis_pinned: bool
-    # Exact arithmetic on the declared basis. The existing alert policy can
-    # consider the account clean when the OTHER basis matches; keep it separate.
-    difference: Decimal
+    difference: Decimal = Field(description="Purser balance minus online balance.")
+    unexplained_difference: Decimal = Field(
+        description="The part of the difference no transaction explains."
+    )
     matches_either_basis: bool
 
 
@@ -66,6 +84,8 @@ class BankSnapshot(BaseModel):
     freshness: Literal["fresh", "stale", "unknown", "future"] = "unknown"
     age_days: int | None = None
     comparison: BankComparison | None = None
+    # The same breakdown when a synced account has no usable online balance.
+    register_balance: RegisterBalance | None = None
     comparison_unavailable: (
         Literal[
             "no_bank_balance",
@@ -131,8 +151,9 @@ def _bank_time(raw: object) -> tuple[datetime | None, date | None]:
         return None, None
 
 
-def account_snapshot(session: Session, account: Account) -> BankSnapshot:
-    """One account's financial data under the same read authority as its ledger."""
+def bank_report(session: Session, account: Account, today: date) -> BankSnapshot:
+    """The archived bank facts, without ledger arithmetic."""
+
     if account.closed_at is not None:
         return BankSnapshot(status="account_closed", comparison_unavailable="account_closed")
     if account.connection_id is None or account.external_id is None:
@@ -179,7 +200,7 @@ def account_snapshot(session: Session, account: Account) -> BankSnapshot:
     result.balance_at, result.balance_date = _bank_time(bank.get("balance-date"))
     if result.balance_date is not None:
         result.time_precision = "timestamp" if result.balance_at else "date"
-        result.age_days = (clock.ledger_today() - result.balance_date).days
+        result.age_days = (today - result.balance_date).days
         if result.age_days < 0:
             result.freshness = "future"
         elif result.age_days > appsettings.effective().feed_stale_days:
@@ -195,20 +216,98 @@ def account_snapshot(session: Session, account: Account) -> BankSnapshot:
         result.comparison_unavailable = "currency_mismatch"
     elif not drift.checked_type(account.type, feed_balance_is_cash=account.feed_balance_is_cash):
         result.comparison_unavailable = "account_type"
-    else:
-        # Time parsing above preserves more precision than the legacy drift
-        # reader. Its comparison only needs the amounts and sync history.
-        comp = drift.live_compare(session, account=account, sf_account={"balance": result.balance})
-        assert comp is not None  # eligible account and validated finite balance
-        selected = comp.posted if comp.basis == drift.POSTED_ONLY else comp.pending
-        result.comparison = BankComparison(
-            posted_balance=comp.posted,
-            pending_inclusive_balance=comp.pending,
-            ledger_balance=selected,
-            basis=comp.basis,
-            basis_learned=comp.learned_basis,
-            basis_pinned=comp.pinned,
-            difference=result.balance - selected,
-            matches_either_basis=result.balance in (comp.posted, comp.pending),
+    return result
+
+
+def register_basis(session: Session, account: Account, today: date) -> str:
+    """The pending basis also applies when the bank supplied no usable amount."""
+    pin = drift.pinned_basis(account)
+    if pin is not None:
+        return pin
+    report = bank_report(session, account, today)
+    comparison = _live_comparison(session, account, report, today)
+    return comparison.basis if comparison is not None else _basis_without_report(session, account)
+
+
+def _basis_without_report(session: Session, account: Account) -> str:
+    assert account.connection_id is not None  # called for mapped accounts
+    return drift.pinned_basis(account) or drift.learned_basis(
+        drift.recent_blocks(session, account.connection_id), account.id
+    )
+
+
+def _live_comparison(
+    session: Session, account: Account, report: BankSnapshot, today: date
+) -> drift.DriftComparison | None:
+    if report.comparison_unavailable is not None or report.balance is None:
+        return None
+    return drift.live_compare(
+        session, account=account, sf_account={"balance": report.balance}, through=today
+    )
+
+
+def account_snapshot(
+    session: Session, account: Account, *, today: date | None = None
+) -> BankSnapshot:
+    """One dated register read under the same authority as the ledger."""
+    from purser.ledger.tx_read import register_waiting
+
+    today = today if today is not None else clock.ledger_today()
+    result = bank_report(session, account, today)
+    if not clearing.synced_account(account):
+        return result
+
+    comp = _live_comparison(session, account, result, today)
+    if comp is None:
+        basis = _basis_without_report(session, account)
+        _, purser_balance, _ = drift._ledger_sums(session, [account.id], through=today).get(
+            account.id, (Decimal(0), Decimal(0), None)
         )
+    else:
+        basis = comp.basis
+        purser_balance = comp.pending
+    sides = clearing.balance_sides(session, [account], today)
+    waiting_ids, split_legs = register_waiting(session, today, account)
+    pending = [side for side in sides.values() if side.mark.status == "pending"]
+    uncleared = {tx_id for (tx_id, _), side in sides.items() if side.mark.status == "not_cleared"}
+    pending_total = sum((side.amount for side in pending), Decimal(0))
+    uncleared_total = sum(
+        (side.amount for (tx_id, _), side in sides.items() if tx_id in uncleared), Decimal(0)
+    )
+    # An edited file split can wait for the destination's receipt while
+    # keeping its blank clearing mark. Count the waiting legs still on it.
+    uncleared_total += sum(
+        (amount for tx_id, amount in split_legs.items() if (tx_id, account.id) not in sides),
+        Decimal(0),
+    )
+    not_cleared = {tx_id for (tx_id, _), side in sides.items() if side.in_not_cleared(basis)}
+    not_cleared_total = uncleared_total + (
+        pending_total if basis == drift.POSTED_ONLY else Decimal(0)
+    )
+    figures = RegisterBalance(
+        purser_balance=purser_balance,
+        cleared_balance=purser_balance - pending_total - uncleared_total,
+        pending_at_bank_count=len(pending),
+        pending_at_bank_total=pending_total,
+        uncleared_count=len(uncleared | waiting_ids),
+        uncleared_total=uncleared_total,
+        not_cleared_count=len(not_cleared | waiting_ids),
+        not_cleared_total=not_cleared_total,
+    )
+    if comp is None:
+        result.register_balance = figures
+        return result
+    difference = purser_balance - comp.reported
+    result.comparison = BankComparison(
+        **figures.model_dump(),
+        posted_balance=comp.posted,
+        pending_inclusive_balance=comp.pending,
+        ledger_balance=comp.posted if comp.basis == drift.POSTED_ONLY else comp.pending,
+        basis=comp.basis,
+        basis_learned=comp.learned_basis,
+        basis_pinned=comp.pinned,
+        difference=difference,
+        unexplained_difference=difference - not_cleared_total,
+        matches_either_basis=comp.reported in (comp.posted, comp.pending),
+    )
     return result

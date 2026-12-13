@@ -153,7 +153,7 @@ def test_transaction_voided(ledger: TestClient) -> None:
     assert ledger.post(f"/transactions/{pending}/void").status_code == 200
     by_status = {d["prior_status"]: d for d in validate_all("transaction.voided", expect=2)}
     posted, voided_pending = by_status["posted"], by_status["pending"]
-    assert posted["transaction_id"] == tx and posted["voided_id"] == resp.json()["voided_id"]
+    assert posted["transaction_id"] == tx and posted["voided_id"] != resp.json()["voided_id"] == tx
     assert posted["reason"] == "other" and posted["prior_status"] == "posted"
     assert posted["account"] == "assets.checking" and posted["amount"] == "-40.0000"
     assert voided_pending["voided_id"] is None and voided_pending["reason"] is None
@@ -167,7 +167,7 @@ def test_transaction_restored(ledger: TestClient) -> None:
     restored = ledger.post(f"/transactions/{tx}/restore")
     assert restored.status_code == 200, restored.text
     (data,) = validate_all("transaction.restored")
-    assert data["transaction_id"] == restored.json()["restored_id"]
+    assert data["transaction_id"] != restored.json()["restored_id"] == tx
     assert data["original_id"] == tx and data["amount"] == "-40.0000"
 
 
@@ -247,6 +247,7 @@ def _estimated_bill(client: TestClient) -> tuple[dict[str, Any], dict[str, Any],
             "amount_type": "estimated",
             "estimate_basis": "last",
             "amount": "-100.00",
+            "autopost_policy": "wait_for_match",
             "payee": "City Water",
         },
     ).json()
@@ -378,3 +379,95 @@ def test_feed_sign_changed(harness: FeedHarness) -> None:
     assert data["account"] == "assets.checking"
     assert (data["count"], data["skipped"], data["imported"]) == (1, 1, 0)
     assert data["suggestion_id"]
+
+
+@case("agent_request.queued")
+def test_agent_request_queued(admin_client: TestClient) -> None:
+    from tests.test_agent_requests import create_request
+
+    created = create_request(admin_client)
+    assert validate_all("agent_request.queued") == [
+        {
+            "request_id": created["id"],
+            "mode": "question",
+            "kinds": ["page"],
+            "follow_up": False,
+        }
+    ]
+
+
+@case("agent_request.answered")
+def test_agent_request_answered(admin_client: TestClient) -> None:
+    from tests.test_agent_requests import claim, create_request, token
+
+    headers, _ = token(admin_client, "read")
+    request_id = create_request(admin_client)["id"]
+    held = claim(admin_client, request_id, headers)
+    response = admin_client.post(
+        f"/agent-requests/{request_id}/answer",
+        headers=headers,
+        json={
+            "claim_id": held["claim_id"],
+            "text": "The balance looks as expected.",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert validate_all("agent_request.answered") == [
+        {
+            "request_id": request_id,
+            "mode": "question",
+            "outcome": "answered",
+            "reported_changes": 0,
+        }
+    ]
+
+
+@case("loan.terms_set")
+@case("loan.rate_changed")
+def test_loan_events(admin_client: TestClient) -> None:
+    loan = admin_client.post(
+        "/accounts",
+        json={
+            "name": "Example loan",
+            "type": "loan",
+            "path": "liabilities.example_loan",
+        },
+    )
+    assert loan.is_success, loan.text
+    account_id = loan.json()["id"]
+    root = f"/accounts/{account_id}/loan-terms"
+    opened = admin_client.put(
+        root,
+        json={
+            "original_amount": "100000",
+            "annual_rate": "6.125",
+            "started_on": today().isoformat(),
+            "term_months": 120,
+        },
+    )
+    assert opened.is_success, opened.text
+    effective = (today() + timedelta(days=40)).isoformat()
+    changed = admin_client.post(
+        root + "/rates",
+        json={
+            "effective_on": effective,
+            "annual_rate": "6.25",
+            "note": "Example notice",
+        },
+    )
+    assert changed.is_success, changed.text
+    assert validate_all("loan.terms_set") == [
+        {
+            "account": "liabilities.example_loan",
+            "account_id": account_id,
+            "operation": "set",
+        }
+    ]
+    assert validate_all("loan.rate_changed") == [
+        {
+            "account": "liabilities.example_loan",
+            "account_id": account_id,
+            "operation": "set",
+            "effective_on": effective,
+        }
+    ]

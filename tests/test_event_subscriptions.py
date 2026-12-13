@@ -584,6 +584,39 @@ class TestDelivery:
         (body,) = receiver.bodies()
         assert "amount" not in body["data"] and body["data"]["withheld"] == ["amount"]
 
+    @pytest.mark.parametrize("redact", [False, True])
+    def test_credit_limit_event_poll_and_webhook(self, world, monkeypatch, redact):
+        from purser.schedules import shortfall_scan_job
+
+        name = "forecast.shortfall"
+        caller = _token(world)
+        receiver = Receiver(new_secret())
+        receiver.install(monkeypatch)
+        _allow(world, ORIGIN)
+        arguments = {"withhold": ["amount"]} if redact else {}
+        _subscribe(caller, receiver.secrets[0], name=name, arguments=arguments)
+        start = _poll(caller, None, name=name, arguments=arguments)["cursor"]
+
+        card = next(a for a in world.get("/accounts").json() if a["path"] == "liabilities.card")
+        assert (
+            world.patch(f"/accounts/{card['id']}", json={"credit_limit": "10000"}).status_code
+            == 200
+        )
+        _spend(world, "-10000.01", account="liabilities.card")
+        shortfall_scan_job()
+        (poll,) = _poll(caller, start, name=name, arguments=arguments)["events"]
+        _deliver(world)
+        (webhook,) = receiver.bodies()
+        for event in (poll, webhook):
+            data = event["data"]
+            assert data["threshold_kind"] == "credit_limit"
+            assert data["date"] == today().isoformat()
+            assert data["low"] == "-10000.0100"
+            if redact:
+                assert "min_balance" not in data and data["withheld"] == ["amount"]
+            else:
+                assert data["min_balance"] == "10000.0000"
+
     def test_secret_rotation_dual_signs(
         self, world: TestClient, subscribed: tuple[service.Caller, Receiver, dict[str, Any]]
     ) -> None:

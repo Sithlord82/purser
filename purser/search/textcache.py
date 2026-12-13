@@ -52,7 +52,8 @@ import time
 import uuid
 from array import array
 from bisect import bisect_right
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -645,6 +646,22 @@ def ready() -> SearchText | None:
     ):
         return None
     return store
+
+
+@contextmanager
+def consistent_search(session: Session, q: str | None) -> Iterator[SearchText | None]:
+    """Take the database snapshot after the cache lock, before any query.
+
+    Another request cannot freeze a newer version of a pending row while
+    this reader is looking through older ledger data. Refresh still checks
+    mutable and newly inserted rows against this reader's snapshot.
+    """
+    from purser.db import consistent_read
+
+    store = ready() if q else None
+    with store._lock if store is not None else nullcontext():
+        consistent_read(session)
+        yield store
 
 
 def build(engine: Engine | None = None) -> SearchText:

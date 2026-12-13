@@ -485,7 +485,8 @@ class TestMergedOriginals:
         from tests.test_splits import _head
 
         second = split(_head(first), [self._merge_record(plan_id)])
-        assert second != first and self._merge_record(plan_id) != first_record
+        assert second == first == pay_id
+        assert self._merge_record(plan_id) != first_record
         with db.get_sessionmaker()() as session:
             from purser.schedules import chain_heads
 

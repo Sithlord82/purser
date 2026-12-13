@@ -23,8 +23,8 @@ EVERY step:
 - postings per (transaction, currency) sum to zero; every correction is a
   reversal pair; each bank line is held by exactly one row;
 - the starting balance is 1000.00 less what the sums hold, the balance is
-  that plus every live line, and the drift difference is the bank's
-  1000.00 less the balance;
+  that plus every live line, and the comparison difference is that balance
+  less the bank's 1000.00;
 - the stored running balance equals the postings sum on every date, and the
   account's net worth contribution equals its balance;
 - each voided bank line (its first row, the row voided, the zero row) is in
@@ -295,7 +295,7 @@ class _Feed:
         )
 
     def figures(self) -> dict[str, Any]:
-        """Every figure a void must keep right: balance, drift difference,
+        """Every figure a void must keep right: balance, comparison difference,
         starting balance, running balances on every date, net worth."""
         session = self.session
         account = session.get(Account, self.account_id)
@@ -579,7 +579,7 @@ def _assert_invariants(feed: _Feed) -> None:
     figures = feed.figures()
     assert figures["starting"] == BANK - counted, (figures, feed.counted)
     assert figures["balance"] == BANK - counted + live
-    assert figures["difference"] == BANK - figures["balance"]
+    assert figures["difference"] == figures["balance"] - BANK
     assert figures["networth"] == figures["balance"]
 
     # The stored running balance equals the postings sum on every date.

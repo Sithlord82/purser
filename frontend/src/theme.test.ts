@@ -55,6 +55,9 @@ const TEXT_PAIRS: [string, string][] = [
   ),
   ["primary-foreground", "primary"],
   ["destructive-foreground", "destructive"],
+  ["agent", "agent-soft"],
+  ["agent-foreground", "agent"],
+  ["agent-glyph", "agent-tile"],
   // Badges: <Badge variant="green|amber|red">.
   ["success", "success-soft"],
   ["warning", "warning-soft"],

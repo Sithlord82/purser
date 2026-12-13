@@ -1,7 +1,7 @@
 /** The app shell's sidebar and phone drawer (#818). */
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { useLocation } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiMock, fail, mockApi, ok } from "../test/api";
 import { accountOut, attentionSummaryOut } from "../test/fixtures";
 import { renderWithProviders } from "../test/render";
@@ -190,6 +190,14 @@ describe("Sidebar", () => {
 });
 
 describe("Phone drawer", () => {
+  beforeEach(() => {
+    // jsdom's 1024px viewport matches the desktop breakpoint by default.
+    const matches = vi.spyOn(window.MediaQueryList.prototype, "matches", "get").mockReturnValue(false);
+    return () => {
+      matches.mockRestore();
+    };
+  });
+
   it("opens as a modal dialog with focus inside, and Escape returns focus to Menu", async () => {
     const { user } = renderShell();
     const menu = screen.getByRole("button", { name: "Menu" });

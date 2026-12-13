@@ -27,10 +27,24 @@ token whatever it asked, and the item's `undeclared` lists what was left out
 (it is null otherwise). The event itself is still recorded, and nothing
 fails because of it.
 
+## Agent request events
+
+Use `agent_request.queued` to wake your agent when a request enters or
+reenters the queue. Have it list and claim the request through REST or MCP.
+`agent_request.answered` records that the agent finished a claim and includes
+the number of changes it reported. A follow-up received during a claim can
+queue the thread again after that answer is saved. Both events contain
+identifiers and status details. Read the thread through the authorized
+agent request interface for its text, labels and amounts.
+
+See [Work with your agent in the Purser UI](../../how-to/agent-ui/).
+
 ## Event types
 
 | Type | Fires when |
 | --- | --- |
+| `agent_request.queued` | A request enters the queue. The payload has `request_id`, `mode`, `kinds` and `follow_up`. |
+| `agent_request.answered` | The agent completes a claim. The payload has `request_id`, `mode`, `outcome` and the number of `reported_changes`. |
 | `account.balance_adjusted` | After a sync, Purser put a brokerage account's cash in step with the balance its broker reported, less the holdings from the same sync ([Mark brokerage buys and sells](../../how-to/brokerage-trades/#keep-the-accounts-cash-in-step-with-the-broker)). Once per account and sync. Payload: `account_id`, `path`, `currency`, `as_of` (the broker's balance date, the entry's date), `amount` (signed, ledger sign), `transaction_id`, `reported`, `holdings_value`, `postings_before` and `raw_fetch_id`, plus `suspect_sign` (a list of transaction ids) when the adjustment is exactly what those rows of the same sync, imported with the wrong sign, would leave: a hint that the broker may have changed how it signs amounts; the adjustment posts either way ([When a bank changes its sign convention](../../how-to/simplefin/#when-a-bank-changes-its-sign-convention)); and `held_for_split_entries` with `split_entries` when the cash adjustment accounts for waiting split entries dated on or before the balance date. The fields give their signed total and count. The event also includes the older names `held_for_split_cards` and `split_cards` for this release. Withholding amounts hides both names for the total. |
 | `account.starting_balance_set` | An account's starting balance from the bank was set, changed or removed ([Start an account from the bank's balance](../../how-to/starting-balance/)). `reason` is `set`, `history_arrived` (a brokerage account's investment transactions first arrived from its feed; `bank_balance` is then the cash the account was set to on that day), `older_history` (rows arrived dated before the account's first feed transaction, and the entry gave way by their sum), `basis` (the bank's pending basis was learned) or `removed`; the payload carries `amount`, `previous_amount`, `date`, `basis`, `bank_balance` and `transaction_id`. |
 | `account.closed` | An account is closed: its leftover balance posted (to an adjustment category, or for a hand-valued asset as its last change in value against `equity.revaluation`) and its feed unmapped. |
@@ -48,7 +62,9 @@ fails because of it.
 | `feed.auth_required` | A bank login reports a connection-level error (`con.auth`: log in to that bank again in SimpleFIN Bridge). Once per episode, from the first sync that reports it: the payload carries `institution` (the login's name), `conn_id`, `code` and `message`. |
 | `feed.recovered` | A feed problem clears. The payload's `kind` says which: `auth` (with `institution`, `conn_id`), `account_failed` (with `account`, `institution`) or `stale` (with `account`, `institution`, the new `balance_date` and `stale_since`, the frozen date). |
 | `feed.stale` | A mapped SimpleFIN account's bank balance date is more than `feed_stale_days` (default 4) days old: the bank has stopped updating, often because its login needs attention. Once per account and frozen date, so a bank that updates and freezes again fires again: the payload carries `account`, `institution`, `balance_date` and `stale_days` (its age). |
-| `forecast.shortfall` | The nightly forecast scan (07:15 UTC) projects an account that has a floor (`min_balance`) below that floor within the next 30 days. Accounts without a floor are not scanned, even when projected below zero, and a `forecast_balance` call never emits it. The floor is set at creation or later through `PATCH /accounts/{id}`, MCP `update_account` or the app (write scope); the next scan uses the change, and clearing it stops the event. Once per account and first shortfall date: the payload carries `account` (the path), `date` (the first day below the floor), `low` (the 30-day projected minimum) and `min_balance`. |
+| `loan.terms_set` | A loan’s terms were set or removed. The payload carries `account` (path), `account_id` and `operation`. |
+| `loan.rate_changed` | A dated loan rate was recorded or removed. The payload also carries `effective_on`. |
+| `forecast.shortfall` | At 07:15 UTC Purser projects open accounts 30 days ahead. It emits once per account and first date below a cash account’s minimum or above a credit card’s limit. The payload carries `account` (path), `date` (first breach), `low` (lowest projected balance in ledger sign), `min_balance` (the configured minimum or positive limit) and `threshold_kind` (`minimum_balance` or `credit_limit`). Earlier events may lack `threshold_kind`. Set the threshold through `PATCH /accounts/{id}`, MCP `update_account` or the Purser UI. Clearing it stops future alerts. Amount withholding omits the configured threshold. |
 | `match.proposed` | The matcher proposes an expected-vs-imported pair. A second one for the same `expected_id` replaces the first: a clearly better bank row arrived, and the earlier proposal was withdrawn, which emits nothing. |
 | `match.confirmed` | A match is confirmed. |
 | `pending.vanished` | A pending imported row disappears without a usable posted successor. A pending transfer needs one unambiguous same-amount bank row on its own account within 7 days. An existing choice or match on that posted row can also prevent the transfer from carrying forward. If the transfer cannot carry forward, `transfer_account_id` identifies its bank account and `transfer_destination` names the other account. The `whats_new` digest itemizes those transfers first at any amount, with the original destination under `review_transfer_to`. When other bank evidence already backs a transfer, the event and digest include `retained_transfer_id`. Review that transfer and the bank register named by the digest’s `account`: both the transfer and new bank rows can count. |
@@ -74,8 +90,9 @@ fails because of it.
 | `transaction.split_backing_added` | **Deprecated (kept for one release beside `merge.created`, #1042).** A bank row settled a split's `[Account]` line one-to-one. One event per row. The payload names the split (`transaction_id`), the line (`line`, `line_amount`), the row (`to_id`) and its status (`to_status`), its `date` and `amount` on that account, `automatic` (true for the sync's own match) and, when a suggestion recorded it, `suggestion_id`. `line_amount` is withheld with `withhold=amount`. |
 | `transaction.split_backing_removed` | **Deprecated (kept for one release beside `merge.removed`, #1042).** A one-to-one settlement was undone. The payload names the split (`transaction_id`), the line, the row (`from_id`, `restored_id`), its `status` and the `reason`; `line_amount` is withheld with `withhold=amount`. |
 | `transfer.candidate` | An amount+window pair looks like a transfer but carries no signal (name, `transfer_link` rule or transfer schedule). Emitted once per pair (`dedup_key` = the pair key of the two posted rows as they were before any correction) by the matching pass that runs after each import and in the nightly job, when both sides are posted and the newer is at most 60 days old — the pairs that get an inbox card; reading `GET /matching/transfer-candidates` emits nothing. Once per pair of bank lines: a later correction of either row, or the posted row that replaces a pending one, does not emit it again. A pair rejected as not a transfer, or unlinked, emits nothing. |
-| `transfer.auto_linked` | The deterministic auto-linker merges a pair (never while the household's matching option is Recommend): exact opposite amounts within the window, plus a signal — a name signal, a `transfer_link` rule declaring the pair (whose `window_days` may set that pair's window, and whose payee scope, when it has one, a leg's payee must match), or a transfer schedule's instance covering it. The payload's `signal` names the first that applies: `rule:<rule id>`, `name` or `schedule:<schedule id>`. |
-| `transfer.converted` | A row became a transfer through the `[account]` sugar — your edit, a categorize rule or the categorize pass — without merging with another row: converted in place (a pending row) or replaced by a transfer (a posted row). The payload names the `transfer_id`, the `account` the row was on and the `counterparty_account`; `dedup_key` is the id of the account the row was on. An `[account]` edit that merges two rows or absorbs one emits `transfer.confirmed` or `transfer.absorbed` instead. |
+| `transfer.auto_linked` | The deterministic auto-linker merges a pair (never while the household's matching option is Recommend): exact opposite amounts within the window, plus a signal — a name signal, a categorization rule naming the other account, a `transfer_link` rule declaring the pair (whose `window_days` may set that pair's window, and whose payee scope, when it has one, a leg's payee must match), or a transfer schedule's instance covering it. The payload's `signal` names the first that applies: `rule:<rule id>`, `categorize_rule:<rule id>`, `name` or `schedule:<schedule id>`. |
+| `transfer.converted` | A row became a transfer through the `[account]` sugar — your edit or a categorize rule — without merging with another row: converted in place (a pending row) or replaced by a transfer (a posted row). The payload names the `transfer_id`, the `account` the row was on and the `counterparty_account`; `dedup_key` is the id of the account the row was on. An in-place conversion also records whether it was `automated`. An `[account]` edit that merges two rows or absorbs one emits `transfer.confirmed` or `transfer.absorbed` instead. |
+| `transfer.bank_posted` | The bank posted a receipt a person had already marked posted, under the same identity or a uniquely matched masked reference. The event records the bank account, fetch ID, and posting date. |
 | `transfer.confirmed` | A transfer pair is merged by an explicit confirm. A split loan payment's payload also carries `remainder` (the interest/fee amount) and `remainder_category`; those keys are absent on an ordinary transfer. |
 | `transfer.absorbed` | A late-arriving counterpart is absorbed into an existing transfer's waiting side. The payload's `signal` says why: `rule:<rule id>`, `name` (its text names a transfer), `amount` (the exact amount within the window alone, as the only fit both ways) or `user` (a person's or an agent's confirm). |
 | `transfer.unlinked` | A transfer link is undone. |
@@ -246,11 +263,22 @@ Unlike the agents' payloads, `data` carries the payee and the bank's
 description: an admin chose where it goes. `GET /events` and the agents'
 subscriptions disclose exactly what they did before.
 
+### Transaction IDs
+
+REST event replay, agent events and webhook bodies name a transaction by
+the same ID you see in the Purser UI. A correction, void or restore keeps
+that ID. A pending row also keeps its ID when its sync creates and links
+the posted row. If a posted row was already recorded when a later sync
+links it, the posted ID survives and the pending ID still works in requests.
+An older event whose ledger row was removed may have a null transaction ID.
+
 ### Corrections
 
 A posted row is never edited in place: an edit writes a reversal and a
-replacement, and each emits `transaction.posted`. On those events
-`data.correction` says which part it is and names the row it corrects:
+replacement, and each emits `transaction.posted`. Both parts carry the same transaction ID as the original posting.
+`correction.part` distinguishes the reversal from the replacement and
+`correction.corrects` carries the stable ID. REST replay puts this at
+`correction`. Agent events and webhooks put it at `data.correction`:
 
 ```json
 {"correction": {"part": "replacement", "corrects": "4b1f0c2e-8a7d-4e3b-9c5a-1d2e3f4a5b6c"}}
@@ -454,8 +482,12 @@ when the event is sent. Amounts are decimal strings in the ledger's sign.
 
 | Name | Fires when | Filters | Payload |
 | --- | --- | --- | --- |
+| `agent_request.queued` | A request enters the queue. | none | `request_id`, `mode`, `kinds`, `follow_up` |
+| `agent_request.answered` | The agent completes a claim. | none | `request_id`, `mode`, `outcome`, `reported_changes` |
 | `bill.late` | An expected bill is late: past its date unmatched (a purchase entered by hand after the fact, 7 days past it by default). | `account`, `category`, `min_amount` | `transaction_id`, `schedule_id`, `account`, `category`, `date`, `aging_days`, `amount` |
-| `forecast.shortfall` | The nightly forecast projects an account below its floor. | `account` | `account_id`, `account`, `date`, `low`, `min_balance` |
+| `loan.terms_set` | Loan terms were set or removed. | `account` | `account`, `account_id`, `operation` |
+| `loan.rate_changed` | A dated loan rate was recorded or removed. | `account` | `account`, `account_id`, `operation`, `effective_on` |
+| `forecast.shortfall` | The nightly forecast projects a balance below its minimum or a card over its limit. | `account` | `account_id`, `account`, `date`, `low`, `min_balance` (amount), `threshold_kind` |
 | `budget.threshold` | A line of the active budget is over or projected over. | `category`, `level` (`projected_over`, `over`) | `budget_id`, `category`, `period`, `level`, `budget`, `actual`, `scheduled_remaining` |
 | `feed.auth_required` | A bank login needs the person: sign in again in SimpleFIN Bridge. | none | `connection_id`, `institution`, `code`, `provider` (`simplefin`), `action` (`simplefin_bridge`) |
 | `feed.stale` | A synced account's bank balance date stopped moving. | `account` | `connection_id`, `account`, `institution`, `balance_date`, `stale_days` |

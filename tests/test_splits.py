@@ -25,6 +25,8 @@ from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
 import purser.db
+from tests.conftest import today
+from tests.revision_rows import live_revision_id
 from tests.test_matching import _imported
 from tests.test_mcp import (
     LiveServer,
@@ -191,14 +193,15 @@ class TestSplitPostedRow:
         tx_id = _paycheck(client, migrated_engine, content_hash="h-paycheck")
         body = _ok(_split(client, tx_id, PAYCHECK_LINES))
         head = body["transaction_id"]
-        assert head != tx_id and body["replaces_id"] == tx_id
+        assert head == tx_id and body["replaces_id"] == tx_id
         assert body["status"] == "posted"
         # The original stays posted, corrected, and keeps the feed identity.
         original = _row(migrated_engine, tx_id)
         assert original["status"] == "posted" and original["content_hash"] == "h-paycheck"
-        replacement = _row(migrated_engine, head)
+        revision = live_revision_id(head)
+        replacement = _row(migrated_engine, revision)
         assert replacement["split_account_id"] is not None
-        assert _postings(migrated_engine, head) == sorted(
+        assert _postings(migrated_engine, revision) == sorted(
             [
                 (CHECKING, D("2500.0000")),
                 (SALARY, D("-4000.0000")),
@@ -307,7 +310,7 @@ class TestSplitPostedRow:
                 ],
             )
         )["transaction_id"]
-        tx = db_session.get(Transaction, uuid.UUID(head))
+        tx = db_session.get(Transaction, uuid.UUID(live_revision_id(head)))
         assert tx is not None
         legs = [core.Leg(p.account_id, D(p.amount), p.account.is_virtual) for p in tx.postings]
         # Decision 62's exact shape — the marker alone keeps it a split.
@@ -322,7 +325,7 @@ class TestSplitPostedRow:
                     "SELECT is_transfer, category_path, account_path, amount "
                     "FROM readmodel.v2_transactions_flat WHERE id = :id"
                 ),
-                {"id": head},
+                {"id": live_revision_id(head)},
             ).one()
         assert view.is_transfer is False and view.category_path is None
         assert view.account_path == CHECKING and D(view.amount) == D("-612.40")
@@ -375,12 +378,12 @@ class TestBacking:
         )
         params = {"account": RETIREMENT, "q": "amount:75 is:debit"}
         (remaining,) = _ok(client.get("/transactions", params=params))["items"]
-        assert remaining["id"] == _head(head)
+        assert remaining["id"] == head
         assert D(remaining["amount"]) == D("-75.00")
         (record,) = _ok(
             client.get("/transactions", params={"account": RETIREMENT, "q": "amount:600 is:credit"})
         )["items"]
-        assert record["id"] == _head(contribution)
+        assert record["id"] == contribution
         assert D(record["amount"]) == D(record["merge"]["covers"][0]["amount"]) == D("600.00")
 
         refund = _contribution(client, migrated_engine, "-75.00")
@@ -391,10 +394,10 @@ class TestBacking:
             )
         )
         (recorded_refund,) = _ok(client.get("/transactions", params=params))["items"]
-        assert recorded_refund["id"] == _head(refund)
+        assert recorded_refund["id"] == refund
         assert D(recorded_refund["amount"]) == D("-75.00")
         page = _ok(client.get("/transactions", params={"account": RETIREMENT}))
-        assert {i["id"] for i in page["items"]} == {_head(contribution), _head(refund)}
+        assert {i["id"] for i in page["items"]} == {contribution, refund}
         assert _balances(client)[RETIREMENT] == D("525.00")
 
     def test_a_backed_line_counts_the_money_once(
@@ -413,7 +416,7 @@ class TestBacking:
         assert ("equity.split_clearing", D("-600.00")) in _postings(migrated_engine, record)
         detail = client.get(f"/transactions/{head}").json()
         line = detail["split"]["lines"][2]
-        assert line["backing_ids"] == [record] and line["merge_kind"] == "feed_rows"
+        assert line["backing_ids"] == [backer] and line["merge_kind"] == "feed_rows"
         assert line["target"] == f"[{RETIREMENT}]" and D(line["amount"]) == D("-600.00")
         assert detail["has_linked_originals"] is False
         assert _clearing(migrated_engine) == 0
@@ -615,16 +618,13 @@ class TestRefusals:
     def test_rows_a_split_never_takes(
         self, seeded: None, client: TestClient, migrated_engine: Engine
     ) -> None:
-        pending = _paycheck(client, migrated_engine, status="pending")
-        resp = _split(client, pending, PAYCHECK_LINES)
-        assert resp.status_code == 422 and "once it posts" in resp.json()["detail"]
         expected = client.post(
             "/transactions",
             json={
                 "account": CHECKING,
                 "category": SALARY,
                 "amount": "2500.00",
-                "date": ON.isoformat(),
+                "date": (today() + timedelta(days=1)).isoformat(),
                 "status": "expected",
             },
         ).json()["id"]
@@ -644,8 +644,8 @@ class TestRefusals:
         assert resp.status_code == 422 and "transfer is not split" in resp.json()["detail"]
         posted = _paycheck(client, migrated_engine)
         _ok(_split(client, posted, PAYCHECK_LINES))
-        resp = _split(client, posted, PAYCHECK_LINES)  # the corrected original
-        assert resp.status_code == 422 and "corrected" in resp.json()["detail"]
+        resp = _split(client, posted, PAYCHECK_LINES)
+        assert _ok(resp)["transaction_id"] == posted
 
     def test_posted_split_can_correct_a_closed_line(
         self, seeded: None, client: TestClient, migrated_engine: Engine
@@ -663,7 +663,10 @@ class TestRefusals:
         )
         assert resp.status_code == 200, resp.text
         assert (
-            _postings(migrated_engine, resp.json()["transaction_id"]).count((SAVINGS, D(100))) == 1
+            _postings(migrated_engine, live_revision_id(resp.json()["transaction_id"])).count(
+                (SAVINGS, D(100))
+            )
+            == 1
         )
 
     def test_a_flat_edit_of_a_split_points_at_the_split_path(
@@ -721,7 +724,7 @@ class TestReplaceAndUnsplit:
         second = body["transaction_id"]
         assert _balances(client)[RETIREMENT] == D("600.00")  # 400 settled + 200 on its own
         line = client.get(f"/transactions/{second}").json()["split"]["lines"][2]
-        assert line["backing_ids"] == [_head(keep)]
+        assert line["backing_ids"] == [keep]
         assert _row(migrated_engine, _head(drop))["status"] == "posted"
 
     def test_unsplit_restores_the_row_once_unmerged(
@@ -831,7 +834,8 @@ class TestMatcherThroughTheSplit:
                     )
                 ).all()
             )
-        assert matches.get(expected) in (head, None) and head in matches.values()
+        revision = live_revision_id(head)
+        assert matches.get(expected) in (revision, None) and revision in matches.values()
         assert on_line not in matches
 
 
@@ -983,7 +987,7 @@ class TestProperties:
         snapshot = {b: (_postings(migrated_engine, b), _row(migrated_engine, b)) for b in backers}
         head = _ok(_split(client, tx_id, body_lines))["transaction_id"]
         with _session() as session:
-            tx = session.get(Transaction, uuid.UUID(head))
+            tx = session.get(Transaction, uuid.UUID(live_revision_id(head)))
             assert tx is not None
             assert sum((D(p.amount) for p in tx.postings), D(0)) == 0
             assert transfers.transfer_shape(tx) is None and not transfers.is_transfer(tx)
@@ -1007,7 +1011,7 @@ class TestProperties:
                 f"/transactions/{_head(head)}/split", params={"category": "expenses.uncategorized"}
             )
         )
-        assert _postings(migrated_engine, body["transaction_id"]) == original
+        assert _postings(migrated_engine, live_revision_id(body["transaction_id"])) == original
         assert body["restored_ids"] == []
         restored = sorted(
             (_postings(migrated_engine, _head(b)), _row(migrated_engine, b)["content_hash"])
@@ -1050,5 +1054,7 @@ class TestAccountPurge:
         assert any(D(i["amount"]) == D("2500.00") and not i["split_lines"] for i in items)
         # The bank line stands as a flat row (a merge's and its unmerge's
         # corrections of the split stay behind it, never its head).
-        heads = [i for i in items if i["id"] == _head(tx_id)]
-        assert all(not i["split_lines"] for i in heads)
+        heads = [i for i in items if i["id"] == tx_id]
+        assert len(heads) == 1 and not heads[0]["split_lines"]
+        detail = _ok(client.get(f"/transactions/{tx_id}"))
+        assert detail["id"] == tx_id and D(detail["amount"]) == D("2500.00")

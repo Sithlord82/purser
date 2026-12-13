@@ -275,7 +275,7 @@ class TestRecategorizeKeepsCurrency:
         assert resp.status_code == 200, resp.text
         head = resp.json()["id"]
         # A posted row is corrected by a reversal + replacement; pending edits in place.
-        assert (head == tx_id) is (status == "pending")
+        assert head == tx_id
         assert admin_client.get(f"/transactions/{head}").json()["category_path"] == (
             "expenses.euro_groceries"
         )

@@ -31,6 +31,7 @@ Purser's row, and a pending copy is not stored (#408, decision 104).
 """
 
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -39,7 +40,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from purser import audit, balances, ledger
+from purser import audit, balances, ledger, lineage
 from purser import rules as rules_service
 from purser.core import ledger as core
 from purser.feed import envelope, movements, providers, reconcile, sign_changes
@@ -219,13 +220,13 @@ def import_fetch(
     # connection's accounts are locked here, in id order, before anything
     # below marks the balance watermark, so holdings_source and the manual
     # period are read and ended under the same lock a source switch takes.
-    from purser.holdings import projection
-
-    projection.lock_accounts(
+    reconcile.lock_pending_replacements(
         session,
-        session.execute(
-            select(Account.id).where(Account.connection_id == raw_fetch.connection_id)
-        ).scalars(),
+        set(
+            session.scalars(
+                select(Account.id).where(Account.connection_id == raw_fetch.connection_id)
+            )
+        ),
     )
     # One load per fetch: rules number in the tens and the narrative columns
     # need decrypting, so this must not be per-row (#174, decision 46).
@@ -236,6 +237,8 @@ def import_fetch(
     # fetch, so every other import answers exactly as before.
     investment = _investment_block(payload)
     ambiguous = envelope.duplicate_account_ids(payload)
+    staged: dict[uuid.UUID, Transaction] = {}
+    masked_pending_ids: set[uuid.UUID] = set()
     for sf_account in payload.get("accounts", []):
         if sf_account["id"] in ambiguous:
             # Two logins delivered accounts under one id (v2 ids are unique
@@ -287,7 +290,10 @@ def import_fetch(
             tail_before=tail_before,
             redescribed=redescribed,
             sign_changed=sign_changed,
+            masked_pending_ids=masked_pending_ids,
             investment=investment,
+            staged=staged,
+            window_start=window_start,
         )
         if landing is not None and stats_account["imported"]:
             landings.append((account, landing))
@@ -315,8 +321,18 @@ def import_fetch(
 
     if window_start is not None:
         stats["voided_pendings"] += _reconcile_vanished_pendings(
-            session, payload, mapped, window_start, providers.of_fetch(raw_fetch)
+            session,
+            payload,
+            mapped,
+            window_start,
+            providers.of_fetch(raw_fetch),
+            raw_fetch_id=raw_fetch.id,
+            masked_pending_ids=masked_pending_ids,
+            staged=staged,
         )
+
+    for row in staged.values():
+        reconcile.finish_feed_post(session, row)
 
     # A merge whose record row was a pending the bank has since posted or
     # dropped (#1042 A4): its posted successor takes its place at the same
@@ -602,9 +618,10 @@ def _record_reported_balance(
     the reported balance differs from the register on the fetch's ledger
     day, one value change for the difference. Entries a person or a schedule
     makes on the account are kept; the row covers whatever the feed's figure
-    does not agree with, at every fetch. Re-importing a fetch posts nothing
-    (the register then already equals its figure)."""
-    from purser import assets, clock, reconciliation
+    does not agree with, at every fetch. An open manual transaction or bill
+    can still settle against a bank row after the fetch. Exclude its amount
+    from the value-change input. Re-importing a fetch posts nothing."""
+    from purser import assets, clock, due_entries
 
     if account.type not in assets.VALUE_CHANGE_TYPES or sf_account.get("balance") is None:
         return
@@ -612,9 +629,7 @@ def _record_reported_balance(
         return
     reported = core.quantize(Decimal(str(sf_account["balance"])))
     on = clock.ledger_date(raw_fetch.fetched_at)
-    held = reconciliation.ledger_balance(
-        session, account.id, on, reconciliation.BASIS_PENDING_INCLUSIVE
-    )
+    held, _, _ = due_entries.feed_adjustment_balance(session, account.id, on)
     if reported != held:
         assets.record_value_change(
             session,
@@ -642,7 +657,10 @@ def _import_account(
     tail_before: date,
     redescribed: list[dict[str, str]],
     sign_changed: list[dict[str, str]],
+    masked_pending_ids: set[uuid.UUID],
     investment: dict[str, Any] | None = None,
+    staged: dict[uuid.UUID, Transaction] | None = None,
+    window_start: date | None = None,
 ) -> dict[str, int]:
     stats = {
         "imported": 0,
@@ -676,6 +694,18 @@ def _import_account(
     mirrors = _mirror_hashes(sf_account, provider)
     listing = _PayloadListing.of(transactions, hashes, invert=account.feed_invert, mirrors=mirrors)
     linked = reconcile.linked_pendings(session, [account.id], hashes=set(hashes)) if hashes else {}
+    converted_receipts = (
+        reconcile.converted_pending_receipts(session, [account.id], include_open=True)
+        if hashes
+        else {}
+    )
+    pending_amounts = (
+        reconcile.pending_amounts(
+            session, account.id, window_start, listing.pending, converted_ids=converted_receipts
+        )
+        if window_start is not None and transactions
+        else set()
+    )
     replaced: set[uuid.UUID] = set()  # originals already matched to a re-described row
     for sf_tx, tx_hash, mirror_hash in zip(transactions, hashes, mirrors, strict=True):
         tx_date = _tx_date(sf_tx).date()
@@ -714,8 +744,19 @@ def _import_account(
         posted_twin: Transaction | None = None
         voided_pending = None
         if holder is not None:
+            if staged is not None and holder.id in staged:
+                stats["skipped"] += 1
+                continue
             from purser import voids
 
+            linked_receipt = linked.get(holder.id)
+            if not is_pending and (
+                (holder.status == "posted" and holder.id in converted_receipts)
+                or (linked_receipt is not None and linked_receipt.locally_posted)
+            ):
+                reconcile.record_bank_post(session, holder.id, account, raw_fetch.id, tx_date)
+                stats["skipped"] += 1
+                continue
             if not is_pending and holder.status == core.Status.VOID.value:
                 # A pending a person voided never holds back its posted form
                 # (decision 174): the posted row takes the identity over as
@@ -785,17 +826,40 @@ def _import_account(
             # see the corrected sign.
             amount = -amount
 
-        if (
-            not stated_id
-            and posted_twin is None
-            and _is_masked_duplicate(session, account, tx_date, amount, description)
-        ):
-            # Same-source masked-reference dedup (issue #171, decision 44):
-            # the provider re-delivered this row with its reference digits
-            # masked, so the content hash missed. Runs on the post-invert
-            # amount — candidates are ledger rows.
-            stats["skipped_masked_duplicate"] += 1
-            continue
+        if not stated_id and posted_twin is None:
+            masked_matches = _masked_duplicates(session, account, tx_date, amount, description)
+            if masked_matches and is_pending:
+                # The user can post one of these rows before the sweep.
+                masked_pending_ids.update(masked_matches)
+                stats["skipped_masked_duplicate"] += 1
+                continue
+            if masked_matches:
+                masked_id = next(iter(masked_matches)) if len(masked_matches) == 1 else None
+                if masked_id is not None and masked_id not in converted_receipts:
+                    linked.update(
+                        reconcile.linked_pendings(session, [account.id], receipt_ids={masked_id})
+                    )
+                if masked_id is None or (
+                    masked_id not in converted_receipts and masked_id not in linked
+                ):
+                    stats["skipped_masked_duplicate"] += 1
+                    continue
+                # Decision 44 recognizes the masked reference as the same
+                # bank line. Its ledger status may have changed during sync.
+                linked_receipt = linked.get(masked_id)
+                status = session.scalar(
+                    select(Transaction.status).where(Transaction.id == masked_id)
+                )
+                if status == "posted" or (
+                    linked_receipt is not None and linked_receipt.locally_posted
+                ):
+                    reconcile.record_bank_post(session, masked_id, account, raw_fetch.id, tx_date)
+                    stats["skipped_masked_duplicate"] += 1
+                    continue
+                if status == "pending" or linked_receipt is not None:
+                    posted_twin = session.get_one(Transaction, masked_id)
+                    posted_twin.content_hash = None
+                    session.flush()
 
         if not stated_id and posted_twin is None and not is_pending and tx_date < tail_before:
             original = _redescribed_original(
@@ -806,7 +870,8 @@ def _import_account(
                 amount=amount,
                 description=description,
                 listing=listing,
-                replaced=replaced,
+                replaced=replaced | converted_receipts.keys(),
+                staged=staged,
             )
             if original is not None:
                 # The bank re-described a row the ledger already holds
@@ -855,30 +920,22 @@ def _import_account(
             payee_name=payee_name,
             description=description or None,
         )
+        if posted_twin is not None:
+            from purser import matching
+
+            if matching.scheduled_transfer_holds(session, only=[posted_twin.id]):
+                shaped = rules_service.Shaped(
+                    payee_name=shaped.payee_name,
+                    category_id=None,
+                    applied=[rule for rule in shaped.applied if rule != shaped.categorize_rule_id],
+                    for_the_pass=True,
+                )
         payee_name = shaped.payee_name
         rule_category = shaped.category_id
 
         from_memory = False
         system_leg = False
-        # The bank posted an open pending under its own identity: the posted
-        # row keeps the category a person, an agent or the AI chose on it,
-        # ahead of a rule, payee memory and the AI (decision 219, #1149). A
-        # pending a person voided closes as posted below and carries nothing.
-        carried = (
-            reconcile.carried_category(session, posted_twin)
-            if posted_twin is not None and voided_pending is None
-            else None
-        )
-        if carried is not None:
-            category = carried[0]
-            rule_category = None
-            # A rename still applies; the categorize rule gave nothing.
-            shaped = rules_service.Shaped(
-                payee_name=shaped.payee_name,
-                category_id=None,
-                applied=[r for r in shaped.applied if r != shaped.categorize_rule_id],
-            )
-        elif rule_category is not None:
+        if rule_category is not None:
             category = ledger.resolve_account(session, str(rule_category))
             if category.path == ledger.SECURITIES_PATH:
                 # A rule marks the row a securities trade (decision 119): only
@@ -896,8 +953,7 @@ def _import_account(
                         applied=[r for r in shaped.applied if r != shaped.categorize_rule_id],
                     )
         if (
-            carried is None
-            and rule_category is None
+            rule_category is None
             and sf_tx.get(envelope.TRADE)
             and ledger.securities_trade_refusal(account) is None
         ):
@@ -912,13 +968,22 @@ def _import_account(
             category = ledger.securities_account(session)
             system_leg = True
             rule_category = None
-        elif carried is None and rule_category is None:
+        elif rule_category is None:
             category, from_memory = category_for_new_row(
                 session,
                 payee_name=None if shaped.for_the_pass else payee_name,
                 account=account,
                 income=amount > 0,
             )
+        from purser import voids
+
+        stage_posted = (
+            not is_pending
+            and voided_pending is None
+            and taking_over is None
+            and (posted_twin is not None or core.quantize(amount) in pending_amounts)
+            and voids.orphaned_feed_void(session, account.id, tx_hash) is None
+        )
         tx = ledger.create_flat_transaction(
             session,
             account_ref=str(account.id),
@@ -933,7 +998,13 @@ def _import_account(
             source_fetch_id=raw_fetch.id,
             content_hash=tx_hash,
             system_leg=system_leg,
+            stable_id=posted_twin.stable_id if posted_twin is not None and voided_pending else None,
+            stage_posted=stage_posted,
         )
+        same_hash_stage = {tx.id: tx} if posted_twin is not None and stage_posted else {}
+        if stage_posted and posted_twin is None:
+            assert staged is not None
+            staged[tx.id] = tx
         if shaped.applied:
             rules_service.mark_applied(session, shaped.applied)
             audit.record(
@@ -949,15 +1020,6 @@ def _import_account(
                     "stage": "import",
                     "rule_ids": [str(r) for r in shaped.applied],
                 },
-            )
-        if carried is not None:
-            audit.record(
-                session,
-                actor_token_id=None,
-                action="transaction.categorize",
-                entity_type="transaction",
-                entity_id=tx.id,
-                after={"category": category.path, **carried[1], "stage": "import"},
             )
         if from_memory:
             # Same audit shape as the categorization pass — the accept/correct
@@ -979,10 +1041,13 @@ def _import_account(
             posted_twin,
             successor=tx,
             account_id=account.id,
-            linked_transfer=linked.get(posted_twin.id),
+            linked_transfer=(linked[posted_twin.id].transfer if posted_twin.id in linked else None),
             identity_moved=True,
+            staged=same_hash_stage,
         ):
             stats["voided_pendings"] += 1
+        if tx.id in same_hash_stage:
+            reconcile.finish_feed_post(session, tx)
         if taking_over is not None:
             from purser.holdings import cash as trade_cash
 
@@ -992,7 +1057,7 @@ def _import_account(
         # its hash (decision 174): the re-landed row is voided again.
         from purser import voids
 
-        if voids.reapply_on_import(session, tx, account):
+        if not stage_posted and voids.reapply_on_import(session, tx, account):
             stats["voids_reapplied"] = stats.get("voids_reapplied", 0) + 1
         if investment is not None:
             _count(investment, "rows_imported")
@@ -1036,23 +1101,27 @@ def _is_open_pending_on(
         return False
     return (
         session.execute(
-            select(Posting.id).where(
-                Posting.transaction_id == tx_id, Posting.account_id == account.id
+            select(Posting.id)
+            .join(Transaction, Transaction.id == Posting.transaction_id)
+            .where(
+                Posting.transaction_id == tx_id,
+                Posting.account_id == account.id,
+                lineage.own_bank_leg_clause(),
             )
         ).first()
         is not None
     )
 
 
-def _is_masked_duplicate(
+def _masked_duplicates(
     session: Session,
     account: Account,
     tx_date: date,
     amount: Decimal,
     description: str,
-) -> bool:
-    """A row already in the ledger whose description is the incoming one
-    under digit-masking (issue #171, decision 44). Deterministic and
+) -> set[uuid.UUID]:
+    """Ledger rows whose descriptions match the incoming one under
+    digit-masking (issue #171, decision 44). Deterministic and
     same-source: same account, same date, same real-leg amount, feed-origin
     only, ANY status — a voided merge leg still squats the identity.
     """
@@ -1061,6 +1130,7 @@ def _is_masked_duplicate(
         .join(Posting, Posting.transaction_id == Transaction.id)
         .where(
             Posting.account_id == account.id,
+            lineage.own_bank_leg_clause(),
             Posting.amount == amount,
             Transaction.date == tx_date,
             Transaction.origin == "import",
@@ -1068,9 +1138,11 @@ def _is_masked_duplicate(
             Transaction.content_hash.is_not(None),
         )
     ).scalars()
-    return any(
-        core.masked_variant(description, candidate.description or "") for candidate in candidates
-    )
+    return {
+        candidate.id
+        for candidate in candidates
+        if core.masked_variant(description, candidate.description or "")
+    }
 
 
 @dataclass(frozen=True)
@@ -1135,6 +1207,7 @@ def _redescribed_original(
     description: str,
     listing: _PayloadListing,
     replaced: set[uuid.UUID],
+    staged: Collection[uuid.UUID] | None = None,
 ) -> Transaction | None:
     """The posted feed row that a new posted tail row re-describes, or None
     (#331, decision 74).
@@ -1159,6 +1232,7 @@ def _redescribed_original(
         .join(Posting, Posting.transaction_id == Transaction.id)
         .where(
             Posting.account_id == account.id,
+            lineage.own_bank_leg_clause(),
             Posting.amount == amount,
             Transaction.date == tx_date,
             Transaction.status == "posted",
@@ -1180,7 +1254,7 @@ def _redescribed_original(
         None,
     )
     if original is None or _pending_may_take(
-        session, account, tx_date=tx_date, amount=amount, listing=listing
+        session, account, tx_date=tx_date, amount=amount, listing=listing, staged=staged
     ):
         return None
     return original
@@ -1193,6 +1267,7 @@ def _pending_may_take(
     tx_date: date,
     amount: Decimal,
     listing: _PayloadListing,
+    staged: Collection[uuid.UUID] | None = None,
 ) -> bool:
     """An open import pending on ``account`` that the reconciler may pair with
     a posted row dated ``tx_date`` for ``amount`` (#282): the same amount,
@@ -1205,8 +1280,10 @@ def _pending_may_take(
         .join(Posting, Posting.transaction_id == Transaction.id)
         .where(
             Posting.account_id == account.id,
+            lineage.own_bank_leg_clause(),
             Posting.amount == amount,
             Transaction.status == "pending",
+            *([Transaction.id.not_in(staged)] if staged else []),
             Transaction.origin == "import",
             Transaction.date >= tx_date - window,
             Transaction.date <= tx_date + window,
@@ -1237,6 +1314,10 @@ def _reconcile_vanished_pendings(
     mapped: dict[str, Account],
     window_start: date,
     provider: Provider | None = None,
+    *,
+    raw_fetch_id: uuid.UUID,
+    masked_pending_ids: set[uuid.UUID],
+    staged: dict[uuid.UUID, Transaction] | None = None,
 ) -> int:
     """Void import pendings that vanished from the feed (DESIGN §4). The
     per-account lifecycle logic lives in ``purser.feed.reconcile``; here we
@@ -1250,5 +1331,8 @@ def _reconcile_vanished_pendings(
             account=account,
             still_pending_hashes=still_pending,
             window_start=window_start,
+            raw_fetch_id=raw_fetch_id,
+            masked_pending_ids=masked_pending_ids,
+            staged=staged,
         )
     return voided

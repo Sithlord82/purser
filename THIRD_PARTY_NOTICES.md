@@ -17,9 +17,9 @@ HTML comment.
 
 | Licence | Components |
 | --- | --- |
-| MIT | 115 |
+| MIT | 113 |
+| Apache-2.0 | 15 |
 | BSD-3-Clause | 15 |
-| Apache-2.0 | 14 |
 | ISC | 6 |
 | LGPL-3.0-only | 2 |
 | MIT OR Apache-2.0 | 2 |
@@ -70,28 +70,28 @@ Native code bundled inside these wheels:
 | argon2-cffi-bindings | 26.2.0 | MIT | https://github.com/hynek/argon2-cffi-bindings |
 | attrs | 26.1.0 | MIT | https://github.com/python-attrs/attrs |
 | beartype | 0.23.1 | MIT | https://github.com/beartype/beartype |
-| cachetools | 8.0.3 | MIT | https://github.com/tkem/cachetools/ |
+| cachetools | 8.0.5 | MIT | https://github.com/tkem/cachetools/ |
 | caio | 0.12.10 | Apache-2.0 | https://github.com/mosquito/caio/ |
 | certifi | 2026.11.20 | MPL-2.0 | https://github.com/certifi/python-certifi |
 | cffi | 2.1.1 | MIT-0 | https://github.com/python-cffi/cffi |
 | click | 8.5.1 | BSD-3-Clause | https://github.com/pallets/click/ |
-| cryptography | 50.0.2 | Apache-2.0 OR BSD-3-Clause | https://github.com/pyca/cryptography/ |
-| cyclopts | 5.5.3 | Apache-2.0 | https://github.com/BrianPugh/cyclopts |
+| cryptography | 51.0.1 | Apache-2.0 OR BSD-3-Clause | https://github.com/pyca/cryptography/ |
+| cyclopts | 5.7.5 | Apache-2.0 | https://github.com/BrianPugh/cyclopts |
 | dnspython | 2.9.2 | ISC | https://github.com/rthalley/dnspython |
 | docstring-parser | 0.18.0 | MIT | https://github.com/rr-/docstring_parser |
 | email-validator | 2.4.0 | Unlicense | https://github.com/JoshData/python-email-validator |
 | exceptiongroup | 1.3.2 | MIT | https://github.com/agronholm/exceptiongroup |
-| fastapi | 0.165.0 | MIT | https://github.com/fastapi/fastapi |
-| fastmcp | 4.2.6 | Apache-2.0 | https://github.com/PrefectHQ/fastmcp |
-| fastmcp-slim | 4.2.6 | Apache-2.0 | https://github.com/PrefectHQ/fastmcp |
+| fastapi | 0.168.0 | MIT | https://github.com/fastapi/fastapi |
+| fastmcp | 4.2.9 | Apache-2.0 | https://github.com/PrefectHQ/fastmcp |
+| fastmcp-slim | 4.2.9 | Apache-2.0 | https://github.com/PrefectHQ/fastmcp |
 | griffelib | 2.4.1 | ISC | https://github.com/mkdocstrings/griffe |
 | h11 | 0.16.0 | MIT | https://github.com/python-hyper/h11 |
 | httpcore | 1.0.9 | BSD-3-Clause | https://github.com/encode/httpcore |
-| httpcore2 | 2.16.2 | BSD-3-Clause | https://github.com/pydantic/httpx2/blob/main/src/httpcore2 |
+| httpcore2 | 2.18.1 | BSD-3-Clause | https://github.com/pydantic/httpx2/blob/main/src/httpcore2 |
 | httptools | 0.9.0 | MIT | https://github.com/MagicStack/httptools |
 | httpx | 0.29.0 | BSD-3-Clause | https://github.com/encode/httpx |
-| httpx2 | 2.16.2 | BSD-3-Clause | https://github.com/pydantic/httpx2 |
-| idna | 3.20 | BSD-3-Clause | https://github.com/kjd/idna |
+| httpx2 | 2.18.1 | BSD-3-Clause | https://github.com/pydantic/httpx2 |
+| idna | 3.22 | BSD-3-Clause | https://github.com/kjd/idna |
 | joserfc | 1.8.0 | BSD-3-Clause | https://github.com/authlib/joserfc |
 | jsonref | 1.1.0 | MIT | https://github.com/gazpachoking/jsonref |
 | jsonschema | 4.26.0 | MIT | https://github.com/python-jsonschema/jsonschema |
@@ -104,17 +104,17 @@ Native code bundled inside these wheels:
 | mcp-types | 2.3.0 | MIT | https://github.com/modelcontextprotocol/python-sdk |
 | mdurl | 0.1.2 | MIT | https://github.com/executablebooks/mdurl |
 | openapi-pydantic | 0.6.0 | MIT | https://github.com/mike-oakley/openapi-pydantic |
-| opentelemetry-api | 1.45.2 | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-python |
+| opentelemetry-api | 1.46.1 | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-python |
 | packaging | 26.4 | Apache-2.0 OR BSD-2-Clause | https://github.com/pypa/packaging |
 | pathable | 0.6.0 | Apache-2.0 | https://github.com/p1c2u/pathable |
-| platformdirs | 4.14.9 | MIT | https://github.com/tox-dev/platformdirs |
-| psycopg | 3.3.9 | LGPL-3.0-only | https://github.com/psycopg/psycopg |
-| psycopg-binary | 3.3.9 | LGPL-3.0-only | https://github.com/psycopg/psycopg |
+| platformdirs | 4.14.10 | MIT | https://github.com/tox-dev/platformdirs |
+| psycopg | 3.3.10 | LGPL-3.0-only | https://github.com/psycopg/psycopg |
+| psycopg-binary | 3.3.10 | LGPL-3.0-only | https://github.com/psycopg/psycopg |
 | py-key-value-aio | 0.5.0 | Apache-2.0 | https://pypi.org/project/py-key-value-aio/ |
 | pycparser | 3.12 | BSD-3-Clause | https://github.com/eliben/pycparser |
 | pydantic | 2.14.4 | MIT | https://github.com/pydantic/pydantic |
 | pydantic-core | 2.50.5 | MIT | https://github.com/pydantic/pydantic/tree/main/pydantic-core |
-| pydantic-settings | 2.16.3 | MIT | https://github.com/pydantic/pydantic-settings |
+| pydantic-settings | 2.16.4 | MIT | https://github.com/pydantic/pydantic-settings |
 | pygments | 2.21.0 | BSD-2-Clause | https://github.com/pygments/pygments |
 | pyjwt | 2.15.1 | MIT | https://github.com/jpadilla/pyjwt |
 | pyperclip | 1.11.0 | BSD-3-Clause | https://github.com/asweigart/pyperclip |
@@ -127,7 +127,7 @@ Native code bundled inside these wheels:
 | rich-rst | 2.2.0 | MIT | https://github.com/wasi-master/rich-rst |
 | rpds-py | 2026.9.1 | MIT | https://github.com/crate-py/rpds |
 | shellingham | 1.5.4 | ISC | https://github.com/sarugaku/shellingham |
-| sqlalchemy | 2.1.9 | MIT | https://github.com/sqlalchemy/sqlalchemy |
+| sqlalchemy | 2.1.10 | MIT | https://github.com/sqlalchemy/sqlalchemy |
 | sse-starlette | 3.7.1 | BSD-3-Clause | https://github.com/sysid/sse-starlette |
 | starlette | 1.10.0 | BSD-3-Clause | https://github.com/Kludex/starlette |
 | structlog | 26.1.0 | MIT OR Apache-2.0 | https://github.com/hynek/structlog |
@@ -137,9 +137,9 @@ Native code bundled inside these wheels:
 | typing-inspection | 0.4.5 | MIT | https://github.com/pydantic/typing-inspection |
 | tzdata | 2026.6 | Apache-2.0 | https://github.com/python/tzdata |
 | tzlocal | 5.4.5 | MIT | https://github.com/regebro/tzlocal |
-| uncalled-for | 0.6.2 | MIT | https://github.com/chrisguidry/uncalled-for |
-| uvicorn | 0.54.0 | BSD-3-Clause | https://github.com/Kludex/uvicorn |
-| uvloop | 0.23.0 | MIT OR Apache-2.0 | https://github.com/MagicStack/uvloop |
+| uncalled-for | 0.6.4 | MIT | https://github.com/chrisguidry/uncalled-for |
+| uvicorn | 0.56.0 | BSD-3-Clause | https://github.com/Kludex/uvicorn |
+| uvloop | 0.24.0 | MIT OR Apache-2.0 | https://github.com/MagicStack/uvloop |
 | watchfiles | 1.3.0 | MIT | https://github.com/samuelcolvin/watchfiles |
 | websockets | 17.4 | BSD-3-Clause | https://github.com/python-websockets/websockets |
 
@@ -158,43 +158,41 @@ because the lockfile marks them as production dependencies.
 | @floating-ui/dom | 1.8.0 | MIT | https://github.com/floating-ui/floating-ui |
 | @floating-ui/react-dom | 2.1.9 | MIT | https://github.com/floating-ui/floating-ui |
 | @floating-ui/utils | 0.2.12 | MIT | https://github.com/floating-ui/floating-ui |
-| @fontsource-variable/inter | 5.3.0 | OFL-1.1 | https://github.com/fontsource/font-files |
-| @modelcontextprotocol/client | 2.4.0 | Apache-2.0 | https://github.com/modelcontextprotocol/typescript-sdk |
-| @modelcontextprotocol/core | 2.4.0 | Apache-2.0 | https://github.com/modelcontextprotocol/typescript-sdk |
+| @fontsource-variable/inter | 5.3.1 | OFL-1.1 | https://github.com/fontsource/font-files |
+| @modelcontextprotocol/client | 2.5.0 | Apache-2.0 | https://github.com/modelcontextprotocol/typescript-sdk |
+| @modelcontextprotocol/core | 2.5.0 | Apache-2.0 | https://github.com/modelcontextprotocol/typescript-sdk |
 | @modelcontextprotocol/ext-apps | 2.0.4 | MIT | https://github.com/modelcontextprotocol/ext-apps |
-| @radix-ui/env-check | 0.0.2 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/primitive | 1.2.1 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-arrow | 1.1.18 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-collection | 1.2.1 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-compose-refs | 1.1.6 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-context | 1.3.1 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-direction | 1.2.1 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-dismissable-layer | 1.2.2 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-dropdown-menu | 2.2.2 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-focus-guards | 1.2.1 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-focus-scope | 1.3.2 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-id | 1.1.5 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-menu | 2.2.2 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-popover | 1.3.2 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-popper | 1.4.1 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-portal | 1.2.1 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-presence | 1.1.12 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-primitive | 2.2.1 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-roving-focus | 1.2.2 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-slot | 1.5.1 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-tooltip | 1.4.2 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-use-callback-ref | 1.1.6 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-use-controllable-state | 1.3.1 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-use-effect-event | 0.0.6 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-use-is-hydrated | 0.1.4 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-use-layout-effect | 1.1.5 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-use-rect | 1.1.5 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-use-size | 1.1.6 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-visually-hidden | 1.2.14 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/rect | 1.1.4 | MIT | https://github.com/radix-ui/primitives |
+| @opentelemetry/api | 1.9.1 | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-js |
+| @radix-ui/react-arrow | 1.1.20 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-collection | 1.2.3 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-compose-refs | 1.1.7 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-context | 1.3.2 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-direction | 1.2.2 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-dismissable-layer | 1.2.4 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-dropdown-menu | 2.2.4 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-focus-guards | 1.2.2 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-focus-scope | 1.3.4 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-id | 1.1.6 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-menu | 2.2.4 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-popover | 1.3.4 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-popper | 1.4.3 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-portal | 1.2.3 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-presence | 1.1.13 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-primitive | 2.2.3 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-roving-focus | 1.2.4 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-slot | 1.5.3 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-tooltip | 1.4.4 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-use-callback-ref | 1.1.7 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-use-controllable-state | 1.3.3 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-use-effect-event | 0.0.7 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-use-is-hydrated | 0.1.5 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-use-layout-effect | 1.1.6 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-use-size | 1.1.7 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-visually-hidden | 1.2.16 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/utils | 0.0.5 | MIT | https://github.com/radix-ui/primitives |
 | @standard-schema/spec | 1.1.0 | MIT | https://github.com/standard-schema/standard-schema |
-| @tanstack/query-core | 5.108.4 | MIT | https://github.com/TanStack/query |
-| @tanstack/react-query | 5.108.4 | MIT | https://github.com/TanStack/query |
+| @tanstack/query-core | 5.108.7 | MIT | https://github.com/TanStack/query |
+| @tanstack/react-query | 5.108.7 | MIT | https://github.com/TanStack/query |
 | class-variance-authority | 0.7.1 | Apache-2.0 | https://github.com/joe-bell/cva |
 | clsx | 2.1.1 | MIT | https://github.com/lukeed/clsx |
 | cookie | 1.1.1 | MIT | https://github.com/jshttp/cookie |
@@ -204,8 +202,9 @@ because the lockfile marks them as production dependencies.
 | eventsource-parser | 3.1.1 | MIT | https://github.com/rexxars/eventsource-parser |
 | get-nonce | 1.0.1 | MIT | https://github.com/theKashey/get-nonce |
 | isexe | 2.0.0 | ISC | https://github.com/isaacs/isexe |
-| jose | 6.2.18 | MIT | https://github.com/panva/jose |
-| lucide-react | 1.87.0 | ISC | https://github.com/lucide-icons/lucide |
+| jose | 6.3.1 | MIT | https://github.com/panva/jose |
+| lucide-react | 1.90.0 | ISC | https://github.com/lucide-icons/lucide |
+| marked | 18.4.1 | MIT | https://github.com/markedjs/marked |
 | openapi-fetch | 0.17.0 | MIT | https://github.com/openapi-ts/openapi-typescript |
 | openapi-typescript-helpers | 0.1.0 | MIT | https://github.com/openapi-ts/openapi-typescript |
 | path-key | 3.1.1 | MIT | https://github.com/sindresorhus/path-key |
@@ -213,7 +212,7 @@ because the lockfile marks them as production dependencies.
 | react | 19.3.1 | MIT | https://github.com/react/react |
 | react-dom | 19.3.1 | MIT | https://github.com/react/react |
 | react-remove-scroll | 2.7.2 | MIT | https://github.com/theKashey/react-remove-scroll |
-| react-remove-scroll-bar | 2.3.8 | MIT | https://github.com/theKashey/react-remove-scroll-bar |
+| react-remove-scroll-bar | 2.3.9 | MIT | https://github.com/theKashey/react-remove-scroll-bar |
 | react-router | 7.18.7 | MIT | https://github.com/remix-run/react-router |
 | react-router-dom | 7.18.7 | MIT | https://github.com/remix-run/react-router |
 | react-style-singleton | 2.2.3 | MIT | https://github.com/theKashey/react-style-singleton |
@@ -236,12 +235,12 @@ Client-side code emitted into the static docs site (`docs/dist`). The rest of
 
 | Package | Version | Licence | Source |
 | --- | --- | --- | --- |
-| @astrojs/starlight | 0.43.2 | MIT | https://github.com/withastro/starlight |
+| @astrojs/starlight | 0.43.3 | MIT | https://github.com/withastro/starlight |
 | @expressive-code/core | 0.44.4 | MIT | https://github.com/expressive-code/expressive-code |
 | @expressive-code/plugin-frames | 0.44.4 | MIT | https://github.com/expressive-code/expressive-code |
 | @expressive-code/plugin-text-markers | 0.44.4 | MIT | https://github.com/expressive-code/expressive-code |
 | @pagefind/default-ui | 1.6.0 | MIT | https://github.com/Pagefind/pagefind |
-| astro | 7.4.14 | MIT | https://github.com/withastro/astro |
+| astro | 7.5.1 | MIT | https://github.com/withastro/astro |
 | astro-expressive-code | 0.44.4 | MIT | https://github.com/expressive-code/expressive-code |
 | pagefind | 1.6.0 | MIT | https://github.com/Pagefind/pagefind |
 
@@ -279,11 +278,11 @@ descriptions are not Plaid's: Purser wrote its own, for its classifier.
 ## Licence and notice texts
 
 These packages publish no licence file in the artifact Purser installs:
-@pagefind/default-ui 1.6.0, fastmcp-slim 4.2.6, react-remove-scroll-bar 2.3.8.
-Their licence is the one in the tables above; the full text with its copyright
-lines is in the upstream source repository linked there.
+@pagefind/default-ui 1.6.0, fastmcp-slim 4.2.9. Their licence is the one in the
+tables above; the full text with its copyright lines is in the upstream source
+repository linked there.
 
-### @astrojs/starlight 0.43.2 (LICENSE)
+### @astrojs/starlight 0.43.3 (LICENSE)
 
 ```text
 MIT License
@@ -364,7 +363,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### @fontsource-variable/inter 5.3.0 (LICENSE)
+### @fontsource-variable/inter 5.3.1 (LICENSE)
 
 ```text
 Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter) Inter-Italic[opsz,wght].ttf: Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
@@ -462,9 +461,9 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
 
-### @modelcontextprotocol/client 2.4.0 (LICENSE)
+### @modelcontextprotocol/client 2.5.0 (LICENSE)
 
-Also: @modelcontextprotocol/core 2.4.0 (LICENSE); @modelcontextprotocol/ext-apps 2.0.4 (LICENSE).
+Also: @modelcontextprotocol/core 2.5.0 (LICENSE); @modelcontextprotocol/ext-apps 2.0.4 (LICENSE).
 
 ```text
 The MCP project is undergoing a licensing transition from the MIT License to the Apache License, Version 2.0 ("Apache-2.0"). All new code and specification contributions to the project are licensed under Apache-2.0. Documentation contributions (excluding specifications) are licensed under CC-BY-4.0.
@@ -685,9 +684,9 @@ CC-BY-4.0. See https://creativecommons.org/licenses/by/4.0/legalcode for
 the full license text.
 ```
 
-### @radix-ui/env-check 0.0.2 (LICENSE)
+### @radix-ui/react-arrow 1.1.20 (LICENSE)
 
-Also: @radix-ui/primitive 1.2.1 (LICENSE); @radix-ui/react-arrow 1.1.18 (LICENSE); @radix-ui/react-collection 1.2.1 (LICENSE); @radix-ui/react-compose-refs 1.1.6 (LICENSE); @radix-ui/react-context 1.3.1 (LICENSE); @radix-ui/react-direction 1.2.1 (LICENSE); @radix-ui/react-dismissable-layer 1.2.2 (LICENSE); @radix-ui/react-dropdown-menu 2.2.2 (LICENSE); @radix-ui/react-focus-guards 1.2.1 (LICENSE); @radix-ui/react-focus-scope 1.3.2 (LICENSE); @radix-ui/react-id 1.1.5 (LICENSE); @radix-ui/react-menu 2.2.2 (LICENSE); @radix-ui/react-popover 1.3.2 (LICENSE); @radix-ui/react-popper 1.4.1 (LICENSE); @radix-ui/react-portal 1.2.1 (LICENSE); @radix-ui/react-presence 1.1.12 (LICENSE); @radix-ui/react-primitive 2.2.1 (LICENSE); @radix-ui/react-roving-focus 1.2.2 (LICENSE); @radix-ui/react-slot 1.5.1 (LICENSE); @radix-ui/react-tooltip 1.4.2 (LICENSE); @radix-ui/react-use-callback-ref 1.1.6 (LICENSE); @radix-ui/react-use-controllable-state 1.3.1 (LICENSE); @radix-ui/react-use-effect-event 0.0.6 (LICENSE); @radix-ui/react-use-is-hydrated 0.1.4 (LICENSE); @radix-ui/react-use-layout-effect 1.1.5 (LICENSE); @radix-ui/react-use-rect 1.1.5 (LICENSE); @radix-ui/react-use-size 1.1.6 (LICENSE); @radix-ui/react-visually-hidden 1.2.14 (LICENSE); @radix-ui/rect 1.1.4 (LICENSE).
+Also: @radix-ui/react-collection 1.2.3 (LICENSE); @radix-ui/react-compose-refs 1.1.7 (LICENSE); @radix-ui/react-context 1.3.2 (LICENSE); @radix-ui/react-direction 1.2.2 (LICENSE); @radix-ui/react-dismissable-layer 1.2.4 (LICENSE); @radix-ui/react-dropdown-menu 2.2.4 (LICENSE); @radix-ui/react-focus-guards 1.2.2 (LICENSE); @radix-ui/react-focus-scope 1.3.4 (LICENSE); @radix-ui/react-id 1.1.6 (LICENSE); @radix-ui/react-menu 2.2.4 (LICENSE); @radix-ui/react-popover 1.3.4 (LICENSE); @radix-ui/react-popper 1.4.3 (LICENSE); @radix-ui/react-portal 1.2.3 (LICENSE); @radix-ui/react-presence 1.1.13 (LICENSE); @radix-ui/react-primitive 2.2.3 (LICENSE); @radix-ui/react-roving-focus 1.2.4 (LICENSE); @radix-ui/react-slot 1.5.3 (LICENSE); @radix-ui/react-tooltip 1.4.4 (LICENSE); @radix-ui/react-use-callback-ref 1.1.7 (LICENSE); @radix-ui/react-use-controllable-state 1.3.3 (LICENSE); @radix-ui/react-use-effect-event 0.0.7 (LICENSE); @radix-ui/react-use-is-hydrated 0.1.5 (LICENSE); @radix-ui/react-use-layout-effect 1.1.6 (LICENSE); @radix-ui/react-use-size 1.1.7 (LICENSE); @radix-ui/react-visually-hidden 1.2.16 (LICENSE); @radix-ui/utils 0.0.5 (LICENSE).
 
 ```text
 MIT License
@@ -739,9 +738,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### @tanstack/query-core 5.108.4 (LICENSE)
+### @tanstack/query-core 5.108.7 (LICENSE)
 
-Also: @tanstack/react-query 5.108.4 (LICENSE).
+Also: @tanstack/react-query 5.108.7 (LICENSE).
 
 ```text
 MIT License
@@ -1145,7 +1144,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### astro 7.4.14 (LICENSE)
+### astro 7.5.1 (LICENSE)
 
 ```text
 MIT License
@@ -1261,7 +1260,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### cachetools 8.0.3 (LICENSE)
+### cachetools 8.0.5 (LICENSE)
 
 ```text
 The MIT License (MIT)
@@ -1840,7 +1839,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### cryptography 50.0.2 (LICENSE)
+### cryptography 51.0.1 (LICENSE)
 
 ```text
 This software is made available under the terms of *either* of the licenses
@@ -1848,7 +1847,7 @@ found in LICENSE.APACHE or LICENSE.BSD. Contributions to cryptography are made
 under the terms of *both* these licenses.
 ```
 
-### cryptography 50.0.2 (LICENSE.APACHE)
+### cryptography 51.0.1 (LICENSE.APACHE)
 
 ```text
 
@@ -2055,7 +2054,7 @@ under the terms of *both* these licenses.
    limitations under the License.
 ```
 
-### cryptography 50.0.2 (LICENSE.BSD)
+### cryptography 51.0.1 (LICENSE.BSD)
 
 ```text
 Copyright (c) Individual contributors.
@@ -2087,7 +2086,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### cyclopts 5.5.3 (LICENSE)
+### cyclopts 5.7.5 (LICENSE)
 
 ```text
                                  Apache License
@@ -2548,7 +2547,7 @@ agrees to be bound by the terms and conditions of this License
 Agreement.
 ```
 
-### fastapi 0.165.0 (LICENSE)
+### fastapi 0.168.0 (LICENSE)
 
 ```text
 The MIT License (MIT)
@@ -2574,9 +2573,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### fastmcp 4.2.6 (LICENSE)
+### fastmcp 4.2.9 (LICENSE)
 
-Also: jsonschema-path 0.5.0 (LICENSE); opentelemetry-api 1.45.2 (LICENSE); pathable 0.6.0 (LICENSE); python-multipart 0.0.34 (LICENSE.txt); tzdata 2026.6 (LICENSE_APACHE).
+Also: jsonschema-path 0.5.0 (LICENSE); opentelemetry-api 1.46.1 (LICENSE); pathable 0.6.0 (LICENSE); python-multipart 0.0.34 (LICENSE.txt); tzdata 2026.6 (LICENSE_APACHE); @opentelemetry/api 1.9.1 (LICENSE).
 
 ```text
                                  Apache License
@@ -2887,7 +2886,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### httpcore2 2.16.2 (LICENSE.md)
+### httpcore2 2.18.1 (LICENSE.md)
 
 ```text
 Copyright © 2026 to present Pydantic Services Inc. and individual contributors.
@@ -3014,7 +3013,7 @@ Redistribution and use in source and binary forms, with or without modification,
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### httpx2 2.16.2 (LICENSE.md)
+### httpx2 2.18.1 (LICENSE.md)
 
 ```text
 Copyright © 2026 to present Pydantic Services Inc. and individual contributors.
@@ -3032,7 +3031,7 @@ Redistribution and use in source and binary forms, with or without modification,
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### idna 3.20 (LICENSE.md)
+### idna 3.22 (LICENSE.md)
 
 ```text
 BSD 3-Clause License
@@ -3090,7 +3089,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR
 IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### jose 6.2.18 (LICENSE.md)
+### jose 6.3.1 (LICENSE.md)
 
 ```text
 The MIT License (MIT)
@@ -3225,7 +3224,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### lucide-react 1.87.0 (LICENSE)
+### lucide-react 1.90.0 (LICENSE)
 
 ```text
 ISC License
@@ -3348,6 +3347,55 @@ HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
 WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### marked 18.4.1 (LICENSE)
+
+```text
+# License information
+
+## Contribution License Agreement
+
+If you contribute code to this project, you are implicitly allowing your code
+to be distributed under the MIT license. You are also implicitly verifying that
+all code is your original work. `</legalese>`
+
+## Marked
+
+Copyright (c) 2018+, MarkedJS (https://github.com/markedjs/)
+Copyright (c) 2011-2018, Christopher Jeffrey (https://github.com/chjj/)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+## Markdown
+
+Copyright © 2004, John Gruber
+http://daringfireball.net/
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+* Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+* Neither the name “Markdown” nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+
+This software is provided by the copyright holders and contributors “as is” and any express or implied warranties, including, but not limited to, the implied warranties of merchantability and fitness for a particular purpose are disclaimed. In no event shall the copyright owner or contributors be liable for any direct, indirect, incidental, special, exemplary, or consequential damages (including, but not limited to, procurement of substitute goods or services; loss of use, data, or profits; or business interruption) however caused and on any theory of liability, whether in contract, strict liability, or tort (including negligence or otherwise) arising in any way out of the use of this software, even if advised of the possibility of such damage.
 ```
 
 ### markupsafe 3.0.4 (LICENSE.txt)
@@ -3836,7 +3884,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### platformdirs 4.14.9 (LICENSE)
+### platformdirs 4.14.10 (LICENSE)
 
 ```text
 MIT License
@@ -3862,9 +3910,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### psycopg 3.3.9 (LICENSE.txt)
+### psycopg 3.3.10 (LICENSE.txt)
 
-Also: psycopg-binary 3.3.9 (LICENSE.txt).
+Also: psycopg-binary 3.3.10 (LICENSE.txt).
 
 ```text
                    GNU LESSER GENERAL PUBLIC LICENSE
@@ -4324,7 +4372,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### pydantic-settings 2.16.3 (LICENSE)
+### pydantic-settings 2.16.4 (LICENSE)
 
 ```text
 The MIT License (MIT)
@@ -5132,6 +5180,32 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### react-remove-scroll-bar 2.3.9 (LICENSE)
+
+```text
+MIT License
+
+Copyright (c) 2025 Anton Korzunov <thekashey@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ### react-router 7.18.7 (LICENSE.md)
 
 Also: react-router-dom 7.18.7 (LICENSE.md).
@@ -5516,7 +5590,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### sqlalchemy 2.1.9 (AUTHORS)
+### sqlalchemy 2.1.10 (AUTHORS)
 
 ```text
 SQLAlchemy was created by Michael Bayer.
@@ -5551,7 +5625,7 @@ Major contributing authors include:
 - Rodrigo Menezes
 ```
 
-### sqlalchemy 2.1.9 (LICENSE)
+### sqlalchemy 2.1.10 (LICENSE)
 
 ```text
 Copyright 2005-2026 SQLAlchemy authors and contributors <see AUTHORS file>.
@@ -6163,7 +6237,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### uncalled-for 0.6.2 (LICENSE)
+### uncalled-for 0.6.4 (LICENSE)
 
 ```text
 # Released under MIT License
@@ -6177,7 +6251,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### uvicorn 0.54.0 (LICENSE.md)
+### uvicorn 0.56.0 (LICENSE.md)
 
 ```text
 Copyright © 2017-present, [Encode OSS Ltd](https://www.encode.io/).
@@ -6209,7 +6283,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### uvloop 0.23.0 (LICENSE-APACHE)
+### uvloop 0.24.0 (LICENSE-APACHE)
 
 ```text
 Copyright (C) 2016-present the uvloop authors and contributors.
@@ -6417,7 +6491,7 @@ Copyright (C) 2016-present the uvloop authors and contributors.
    limitations under the License.
 ```
 
-### uvloop 0.23.0 (LICENSE-MIT)
+### uvloop 0.24.0 (LICENSE-MIT)
 
 ```text
 The MIT License

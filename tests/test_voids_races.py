@@ -27,6 +27,7 @@ from purser.core import matching as core_matching
 from purser.ledger import LedgerError
 from purser.models import ApiToken, Match, Transaction, TransactionVoid
 from tests.conftest import today
+from tests.revision_rows import live_revision_id
 
 
 def _setup(client: TestClient) -> None:
@@ -212,7 +213,9 @@ def _corrected_line(client: TestClient, description: str) -> tuple[uuid.UUID, uu
     """A posted row a rule or a person recategorized once: (the bank's row,
     the head that stands for it now)."""
     original = _tx(client, "-88.42", "posted", description)
-    return original, _recategorize(client, original, "expenses.groceries")
+    stable = _recategorize(client, original, "expenses.groceries")
+    assert stable == original
+    return original, uuid.UUID(live_revision_id(stable))
 
 
 def _bill(client: TestClient, description: str) -> uuid.UUID:
@@ -263,7 +266,7 @@ class TestVoidAgainstAMatchOfTheSameLine:
         with db.get_sessionmaker()() as session:
             assert session.execute(select(Match.id)).first() is None
             expected = session.get(Transaction, bill)
-            assert expected is not None and expected.status == "expected"
+            assert expected is not None and expected.status == "pending"
 
 
 class TestEveryRowOfAVoidedLine:
@@ -350,4 +353,4 @@ class TestTheMatcherPass:
             matches = session.execute(select(Match.expected_id, Match.posted_id)).all()
             assert [(m.expected_id, m.posted_id) for m in matches] == [(second, clean)]
             bill = session.get(Transaction, first)
-            assert bill is not None and bill.status == "expected"
+            assert bill is not None and bill.status == "pending"

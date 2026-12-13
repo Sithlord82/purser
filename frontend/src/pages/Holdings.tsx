@@ -6,6 +6,7 @@ import { formatDate } from "../lib/dates";
 import { formatCoinPrice, formatMoney } from "../lib/money";
 import { cn } from "../lib/utils";
 import { GainText, pctText } from "../components/HoldingsCard";
+import { HoldingLotCount, HoldingSymbol, UnvestedBlock } from "../components/HoldingLinks";
 import { PageHeader } from "../components/PageHeader";
 import { QueryState } from "../components/QueryState";
 import { StatTile } from "../components/StatTile";
@@ -72,6 +73,7 @@ function Flags({ line }: { line: Line }) {
 
 function AccountHoldings({ account }: { account: PortfolioAccount }) {
   const money = (v: string | null | undefined) => formatMoney(v, { currency: account.currency });
+  const awards = new Map(account.unvested?.map((award) => [award.symbol, award]));
   return (
     <Card role="region" aria-label={account.name}>
       <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
@@ -91,7 +93,8 @@ function AccountHoldings({ account }: { account: PortfolioAccount }) {
       {account.lines.length === 0 ? (
         <p className="text-sm text-muted-foreground">No holdings reported for this account yet.</p>
       ) : (
-        <Table>
+        <Table className={account.lines.some((line) => line.open_lots != null)
+          ? "max-sm:[&_td]:px-1.5 max-sm:[&_th]:px-1.5" : undefined}>
           <thead>
             <tr>
               <Th>Holding</Th>
@@ -107,11 +110,12 @@ function AccountHoldings({ account }: { account: PortfolioAccount }) {
             {account.lines.map((line) => (
               <tr key={`${line.symbol}-${line.position_id ?? ""}`}>
                 <Td>
-                  <span className="font-mono">{line.symbol}</span>
+                  <HoldingSymbol accountId={account.account_id} line={line} className="font-mono" />
                   {line.name && (
                     <span className="ml-2 hidden text-xs text-muted-foreground sm:inline">{line.name}</span>
                   )}
                   <Flags line={line} />
+                  <HoldingLotCount line={line} award={awards.get(line.symbol)} />
                 </Td>
                 <Td className={cn("text-right", WIDE)}>{fmtQuantity(line.quantity)}</Td>
                 <Td className={cn("text-right", WIDE)}>
@@ -145,6 +149,7 @@ function AccountHoldings({ account }: { account: PortfolioAccount }) {
           </tfoot>
         </Table>
       )}
+      <UnvestedBlock accountId={account.account_id} currency={account.currency} awards={account.unvested} />
     </Card>
   );
 }

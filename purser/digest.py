@@ -19,7 +19,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from purser import clock, webhooks
+from purser import clock, due_entries, webhooks
 from purser.models import Event, Match, Payee, Posting, Schedule, Transaction
 
 DEFAULT_MATERIALITY = Decimal("50")
@@ -418,8 +418,8 @@ def _upcoming(session: Session, today: Any) -> dict[str, Any]:
                 selectinload(Transaction.payee),
             )
             .where(
-                Transaction.status == "expected",
-                Transaction.superseded_by.is_(None),
+                due_entries.open_clause(),
+                Transaction.entry_terms.is_(None),
                 Transaction.date >= today,
                 Transaction.date <= today + timedelta(days=7),
             )
@@ -442,10 +442,22 @@ def _upcoming(session: Session, today: Any) -> dict[str, Any]:
     )
     total = Decimal(0)
     items: list[dict[str, Any]] = []
+    posted_accounts = (
+        {
+            (posted_id, account_id)
+            for posted_id, account_id in session.execute(
+                select(Posting.transaction_id, Posting.account_id).where(
+                    Posting.transaction_id.in_(settled.values())
+                )
+            )
+        }
+        if settled
+        else set()
+    )
     for tx in rows:
-        if tx.id in settled:
-            continue
         leg = _bill_leg(tx, schedules)
+        if leg is not None and (settled.get(tx.id), leg.account_id) in posted_accounts:
+            continue
         amount = Decimal(leg.amount) if leg is not None else Decimal(0)
         if amount >= 0:
             continue  # the week's bills, not expected income
@@ -606,6 +618,7 @@ def whats_new(
             "account": e.payload.get("account") or str(e.entity_id),
             "low": e.payload.get("low"),
             "date": e.payload.get("date", ""),
+            **({"threshold_kind": kind} if (kind := e.payload.get("threshold_kind")) else {}),
         }
         for e in by_type.get("forecast.shortfall", [])
     ]

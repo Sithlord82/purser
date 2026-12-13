@@ -157,8 +157,10 @@ async def forecast_daily(account: str, horizon: str) -> str:
 
     def op(session: Session) -> dict[str, Any]:
         from purser import schedules as service
+        from purser.feed.sync_window import start_forecast_snapshot
 
         _require(security.can_read, "read")
+        start_forecast_snapshot(session)
         result = service.forecast_account(session, account_ref=account, horizon_days=days)
         fc = result["forecast"]
         low = min(fc.days, key=lambda d: d.balance)
@@ -360,7 +362,7 @@ async def balance_history_series(account: str, period: str) -> str:
 
     withheld = withheld_now()
 
-    def op(session: Session) -> str:
+    def op(session: Session) -> dict[str, Any]:
         from purser import balances, ledger
 
         _require(security.can_read, "read")
@@ -398,21 +400,19 @@ async def balance_history_series(account: str, period: str) -> str:
                 daily[point["date"]] = point["balance"]
             points = [{"date": d, "balance": b} for d, b in daily.items()]
             extra["withheld"] = ["amount"]
-        return json.dumps(
-            {
-                "account": target.path,
-                "start": start.isoformat(),
-                "end": end.isoformat(),
-                "currency": target.currency.strip(),
-                "method": "postings",
-                "opening": str(opening),
-                "points": points,
-                "truncated": truncated,
-                **extra,
-            }
-        )
+        return {
+            "account": target.path,
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "currency": target.currency.strip(),
+            "method": "postings",
+            "opening": str(opening),
+            "points": points,
+            "truncated": truncated,
+            **extra,
+        }
 
-    return await _run(op)
+    return json.dumps(await _run(op))
 
 
 # --------------------------------------------------------------------------

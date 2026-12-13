@@ -1,3 +1,4 @@
+import { useAgentPageFilters } from "../agent-ui/AgentProvider";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -106,6 +107,18 @@ export default function Transactions() {
   // The query sent is the address's: it is what the person sees bookmarked.
   const sentQ = urlQ.trim();
 
+  const agentFilters = {
+    status: statusFilter,
+    ...(sentQ ? { q: sentQ } : {}),
+    ...(account ? { account } : {}),
+    ...(category ? { category } : {}),
+    ...(payee ? { payee } : {}),
+    ...(start ? { start } : {}),
+    ...(end ? { end } : {}),
+    ...(reviewOnly ? { needs_review: true } : {}),
+    ...accountQuery,
+  };
+  useAgentPageFilters(agentFilters);
   const page = useQuery({
     queryKey: ["transactions", "list", sentQ, account, category, payee, statusFilter, start, end, reviewOnly, offset, accountQuery],
     queryFn: async () => {
@@ -258,7 +271,7 @@ export default function Transactions() {
             <option value="all">All activity</option>
             <option value="posted">Posted only</option>
             <option value="pending">Pending only</option>
-            <option value="unmatched">Unmatched</option>
+            <option value="unmatched">Not cleared</option>
             <option value="upcoming">Upcoming</option>
           </select>
           <div role="group" aria-label="Dates" className="flex items-center gap-1">
@@ -350,11 +363,11 @@ export default function Transactions() {
                 key={addAccount.id}
                 account={addAccount}
                 onCancel={() => setAdding(false)}
-                onDone={(waiting) => {
+                onDone={(waiting, _ahead, transfer) => {
                   setAdding(false);
                   setSaved(
                     waiting
-                      ? "Saved. It is tagged “Manual entry” and stays out of the balance until the bank's row settles it."
+                      ? (transfer ? "Saved. It stays out of the balance until the bank's row settles it." : "Saved. It counts from its date and remains not cleared until it matches.")
                       : "Saved.",
                   );
                 }}
@@ -400,7 +413,7 @@ export default function Transactions() {
             }
             isEmpty={(data) => data.items.length === 0}
           >
-            {(data) => <RegisterTable items={data.items} prepare={prepare} />}
+            {(data) => <RegisterTable items={data.items} prepare={prepare} agentFilters={agentFilters} />}
         </QueryState>
         <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border px-4 py-3 text-[13px] text-muted-foreground sm:px-6">
           <span>

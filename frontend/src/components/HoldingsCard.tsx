@@ -8,6 +8,7 @@ import { compareMoney, formatCoinPrice, formatMoney, moneySign } from "../lib/mo
 import { plotCoordinate } from "../lib/plot";
 import { cn } from "../lib/utils";
 import { fmtQuantity } from "../pages/Positions";
+import { HoldingLotCount, HoldingSymbol, UnvestedBlock, type Unvested } from "./HoldingLinks";
 import { QueryState } from "./QueryState";
 import { Hint } from "./Tooltip";
 import { Badge, Button, Card, CardTitle, Table, Td, Th } from "./ui";
@@ -49,18 +50,36 @@ export function sortLines(lines: Line[], key: SortKey, descending: boolean): Lin
   });
 }
 
-export function GainText({ amount, pct, currency }: { amount: string | null; pct: string | null; currency: string }) {
+export function GainText({
+  amount, pct, currency, showPercentOnPhone = false,
+}: {
+  amount: string | null;
+  pct: string | null;
+  currency: string;
+  showPercentOnPhone?: boolean;
+}) {
   if (amount == null) return <span className="text-muted-foreground">—</span>;
   const sign = moneySign(amount);
   return (
     <span className={cn(sign > 0 && "text-success", sign < 0 && "text-destructive")}>
       {formatMoney(amount, { currency, signDisplay: "always" })}
       {pct != null && (
-        <span className="ml-1 hidden text-xs opacity-80 sm:inline">{pctText(pct, { sign: true })}</span>
+        <span className={cn("ml-1 text-xs", !showPercentOnPhone && "hidden sm:inline")}>{pctText(pct, { sign: true })}</span>
       )}
     </span>
   );
 }
+
+export const holdingsSummaryQuery = (accountId: string) => ({
+  queryKey: ["holdings-summary", accountId],
+  queryFn: async (): Promise<Summary> => {
+    const { data, error } = await api.GET("/accounts/{account_id}/holdings/summary", {
+      params: { path: { account_id: accountId } },
+    });
+    if (!data || error) throw new Error(errorDetail(error));
+    return data;
+  },
+});
 
 /** A brokerage account's holdings (#595), from SimpleFIN or entered in Purser:
  * the market value, unrealized gain and cash up top, an allocation bar, and
@@ -81,16 +100,8 @@ export function HoldingsCard({
     key: "market_value",
     descending: true,
   });
-  const summary = useQuery({
-    queryKey: ["holdings-summary", accountId],
-    queryFn: async () => {
-      const { data, error } = await api.GET("/accounts/{account_id}/holdings/summary", {
-        params: { path: { account_id: accountId } },
-      });
-      if (error) throw new Error(errorDetail(error));
-      return data as Summary;
-    },
-  });
+  const summary = useQuery(holdingsSummaryQuery(accountId));
+  const awards = new Map(summary.data?.unvested?.map((award) => [award.symbol, award]));
   const money = (v: string | null | undefined) => formatMoney(v, { currency });
   const toggle = (key: SortKey) =>
     setSort((s) => (s.key === key ? { key, descending: !s.descending } : { key, descending: key !== "symbol" }));
@@ -102,8 +113,8 @@ export function HoldingsCard({
           <CardTitle className="mb-0">Holdings</CardTitle>
           {summary.data?.as_of && (
             <p className="mt-0.5 text-xs text-muted-foreground">
-              As of {formatDate(summary.data.as_of)} ·{" "}
-              {summary.data.source === "manual" ? "entered in Purser" : "from SimpleFIN"}
+              As of {formatDate(summary.data.as_of)}
+              {summary.data.source === "manual" && " · entered in Purser"}
               {summary.data.closed && " · account closed"}
             </p>
           )}
@@ -172,7 +183,8 @@ export function HoldingsCard({
               </thead>
               <tbody>
                 {sortLines(data.lines, sort.key, sort.descending).map((line) => (
-                  <HoldingRow key={`${line.symbol}-${line.position_id ?? ""}`} line={line} currency={currency} />
+                  <HoldingRow key={`${line.symbol}-${line.position_id ?? ""}`} line={line} currency={currency}
+                    accountId={accountId} award={awards.get(line.symbol)} />
                 ))}
               </tbody>
               <tfoot>
@@ -201,17 +213,24 @@ export function HoldingsCard({
           </>
         )}
       </QueryState>
+      <UnvestedBlock accountId={accountId} currency={currency} awards={summary.data?.unvested} />
     </Card>
   );
 }
 
-function HoldingRow({ line, currency }: { line: Line; currency: string }) {
+function HoldingRow({ line, currency, accountId, award }: {
+  line: Line;
+  currency: string;
+  accountId: string;
+  award?: Unvested;
+}) {
   const money = (v: string | null | undefined) => formatMoney(v, { currency });
   return (
     <tr className="hover:bg-muted/50">
       <Td>
-        <div className="font-medium">{line.symbol}</div>
+        <div><HoldingSymbol accountId={accountId} line={line} className="font-medium" /></div>
         {line.name && <div className="text-xs text-muted-foreground">{line.name}</div>}
+        <HoldingLotCount line={line} award={award} />
         <div className="mt-0.5 flex flex-wrap gap-1">
           {line.kind === "crypto" && <Badge>crypto</Badge>}
           {line.stale_price && <Badge variant="amber">stale price</Badge>}

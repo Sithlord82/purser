@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from purser import expected, matching
+from purser import due_entries, expected, matching, transaction_identity
 from purser.admin.auth import ReadToken, WriteToken
 from purser.api.disclosure import Emits, disclose
 from purser.db import DbSession
@@ -79,7 +79,8 @@ _SETTLED: dict[int | str, dict[str, Any]] = {
 
 class ExpectedOut(BaseModel):
     transaction_id: uuid.UUID
-    open: bool = Field(description="still expected: every action applies only while true")
+    open: bool = Field(description="still open for planned transaction actions")
+    can_match: bool = Field(description="eligible for Find payment and matching")
     status: str
     account_id: uuid.UUID | None = Field(description="the account the row is listed on")
     account_name: str | None
@@ -216,7 +217,11 @@ def get_expected(transaction_id: uuid.UUID, token: ReadToken, session: DbSession
     (`resolution`). Any row that counts (pending or posted) reads as
     `posted`."""
     try:
-        return ExpectedOut.model_validate(expected.describe(session, transaction_id))
+        return ExpectedOut.model_validate(
+            expected.describe(
+                session, transaction_identity.resolve(session, transaction_id, role="occurrence")
+            )
+        )
     except LedgerError as exc:
         raise _handle(exc) from exc
 
@@ -261,7 +266,11 @@ def list_candidates(
     distance in date or amount. What settles on its own does not change."""
     try:
         return CandidatesOut.model_validate(
-            expected.candidates(session, tx_id=transaction_id, days=days)
+            expected.candidates(
+                session,
+                tx_id=transaction_identity.resolve(session, transaction_id, role="occurrence"),
+                days=days,
+            )
         )
     except expected.AlreadySettled:
         raise
@@ -285,8 +294,15 @@ def link_expected(
     bank row is not posted or was matched to something else meanwhile (read
     the candidates again)."""
     try:
-        match = expected.link(session, tx_id=transaction_id, posted_id=body.posted_id, token=token)
-        tx = matching._load_tx(session, transaction_id)
+        match = expected.link(
+            session,
+            tx_id=transaction_identity.resolve(session, transaction_id, role="occurrence"),
+            posted_id=transaction_identity.resolve(session, body.posted_id),
+            token=token,
+        )
+        tx = matching._load_tx(
+            session, transaction_identity.resolve(session, transaction_id, role="occurrence")
+        )
     except expected.AlreadySettled:
         raise
     except LedgerError as exc:
@@ -313,7 +329,11 @@ def settle_expected(
     payload = body or SettleIn()
     try:
         tx = expected.settle(
-            session, tx_id=transaction_id, token=token, amount=payload.amount, date=payload.date
+            session,
+            tx_id=transaction_identity.resolve(session, transaction_id, role="occurrence"),
+            token=token,
+            amount=payload.amount,
+            date=payload.date,
         )
     except expected.AlreadySettled:
         raise
@@ -332,9 +352,30 @@ def reschedule_expected(
     the rule does not move it back; the forecast and the dates the matcher
     checks follow the new date. 409 when the row is no longer open."""
     try:
-        tx = expected.reschedule(session, tx_id=transaction_id, date=body.date, token=token)
+        tx = expected.reschedule(
+            session,
+            tx_id=transaction_identity.resolve(session, transaction_id, role="occurrence"),
+            date=body.date,
+            token=token,
+        )
     except expected.AlreadySettled:
         raise
+    except LedgerError as exc:
+        raise _handle(exc) from exc
+    session.commit()
+    return _out(tx)
+
+
+@router.post("/{transaction_id}/enter")
+def enter_expected(transaction_id: uuid.UUID, token: WriteToken, session: DbSession) -> ActionOut:
+    """Enter a scheduled transaction as pending. A live match proposal keeps it planned."""
+    try:
+        tx = transaction_identity.write(
+            session,
+            transaction_id,
+            lambda exact: due_entries.enter(session, tx_id=exact, token=token),
+            role="occurrence",
+        )
     except LedgerError as exc:
         raise _handle(exc) from exc
     session.commit()
@@ -348,7 +389,11 @@ def skip_expected(transaction_id: uuid.UUID, token: WriteToken, session: DbSessi
     not come back and the series goes on; a one-time schedule is finished.
     409 when the row is no longer open."""
     try:
-        tx = expected.skip(session, tx_id=transaction_id, token=token)
+        tx = expected.skip(
+            session,
+            tx_id=transaction_identity.resolve(session, transaction_id, role="occurrence"),
+            token=token,
+        )
     except expected.AlreadySettled:
         raise
     except LedgerError as exc:
@@ -364,7 +409,11 @@ def remind_expected(transaction_id: uuid.UUID, token: WriteToken, session: DbSes
     (`remind_on`). Nothing else changes: its date, the forecast and what may
     match it are as before. 409 when the row is no longer open."""
     try:
-        tx = expected.remind(session, tx_id=transaction_id, token=token)
+        tx = expected.remind(
+            session,
+            tx_id=transaction_identity.resolve(session, transaction_id, role="occurrence"),
+            token=token,
+        )
     except expected.AlreadySettled:
         raise
     except LedgerError as exc:

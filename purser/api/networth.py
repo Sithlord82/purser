@@ -5,14 +5,14 @@ from datetime import date as date_type
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from purser import clock
 from purser import networth as service
 from purser.admin.auth import ReadToken, WriteToken
 from purser.api.disclosure import NOTHING, disclose
-from purser.api.positions import HoldingsSummaryLineOut
-from purser.db import DbSession
+from purser.api.positions import HoldingsSummaryLineOut, UnvestedOut
+from purser.db import DbSession, consistent_read
 from purser.decimals import PlainDecimal
 from purser.holdings.overlay import Holding
 from purser.ledger import LedgerError, NotFoundError
@@ -271,6 +271,7 @@ class PortfolioAccountOut(BaseModel):
     gain_pct: PlainDecimal | None
     total: PlainDecimal  # cash + market value: the account's reported balance
     lines: list[PortfolioLineOut]
+    unvested: list[UnvestedOut] = Field(default_factory=list)
 
 
 class PortfolioTotalOut(BaseModel):
@@ -304,6 +305,7 @@ def holdings_portfolio(token: ReadToken, session: DbSession) -> PortfolioOut:
 
     from purser.holdings.portfolio import portfolio
 
+    consistent_read(session)
     result = portfolio(session)
     accounts = []
     for account in result.accounts:
@@ -328,6 +330,7 @@ def holdings_portfolio(token: ReadToken, session: DbSession) -> PortfolioOut:
                 gain_pct=s.gain_pct,
                 total=s.total,
                 lines=lines,
+                unvested=[UnvestedOut.from_summary(item) for item in s.unvested],
             )
         )
     return PortfolioOut(

@@ -13,6 +13,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from sqlalchemy import Engine, text
 
+from tests.revision_rows import exact_revision, live_revision_id
 from tests.test_transfers import Harness, _event_count, two_account_payload
 
 api_amounts = st.decimals(
@@ -160,7 +161,7 @@ class TestConvertPosted:
         resp = client.patch(f"/transactions/{tx['id']}", json={"category": "[assets.savings]"})
         assert resp.status_code == 200, resp.text
         replacement = resp.json()
-        assert replacement["id"] != tx["id"]
+        assert replacement["id"] == tx["id"]
         assert replacement["is_transfer"] is True
         assert replacement["status"] == "posted"
         assert _postings_sum(migrated_engine, replacement["id"]) == 0
@@ -230,11 +231,11 @@ class TestConvertMergesAndAbsorbs:
         assert resp.status_code == 200, resp.text
         merged = resp.json()
         assert merged["is_transfer"] is True
-        assert merged["id"] not in (out_tx["id"], in_tx["id"])
+        assert merged["id"] == out_tx["id"]
         for original in (out_tx["id"], in_tx["id"]):
-            detail = client.get(f"/transactions/{original}").json()
+            detail = exact_revision(original)
             assert detail["status"] == "void"
-            assert detail["superseded_by"] == merged["id"]
+            assert detail["superseded_by_transaction_id"] == merged["id"]
         assert merged["has_linked_originals"] is True
 
     def test_merged_transfer_refuses_recategorize_until_unlinked(
@@ -294,6 +295,7 @@ class TestUnlinkWithFeed:
         ]
         assert merged["is_transfer"] is True
         assert merged["has_linked_originals"] is True
+        merged_revision = live_revision_id(merged["id"])
 
         resp = client.post(f"/transactions/{merged['id']}/unlink-transfer")
         assert resp.status_code == 200, resp.text
@@ -302,26 +304,27 @@ class TestUnlinkWithFeed:
         resurrected = body["resurrected_ids"]
         assert len(resurrected) == 2
 
+        clone_revisions = [live_revision_id(row) for row in resurrected]
         with migrated_engine.connect() as conn:
             clone_hashes = conn.execute(
                 text("SELECT content_hash, status FROM transactions WHERE id::text = ANY(:ids)"),
-                {"ids": resurrected},
+                {"ids": clone_revisions},
             ).all()
             void_hashes = conn.execute(
                 text(
                     "SELECT content_hash FROM transactions"
                     " WHERE superseded_by = :m AND id::text != ALL(:ids)"
                 ),
-                {"m": merged["id"], "ids": resurrected},
+                {"m": merged_revision, "ids": clone_revisions},
             ).scalars()
             transfer_state = conn.execute(
                 text("SELECT status, superseded_by::text FROM transactions WHERE id = :m"),
-                {"m": merged["id"]},
+                {"m": merged_revision},
             ).one()
         assert all(h is not None and s == "posted" for h, s in clone_hashes)
         assert all(h is None for h in void_hashes)
         assert transfer_state.status == "void"
-        assert transfer_state.superseded_by in resurrected
+        assert transfer_state.superseded_by in clone_revisions
 
         # Re-import: the moved hashes keep idempotency — zero new rows.
         result = harness.sync(connection_id)
@@ -394,7 +397,7 @@ class TestUnlinkWithFeed:
         )
         assert convert.status_code == 200, convert.text
         assert convert.json()["id"] == manual["id"]
-        assert client.get(f"/transactions/{resurrected_id}").json()["status"] == "void"
+        assert exact_revision(resurrected_id)["status"] == "void"
 
     def test_unlink_without_linked_originals_rejected(
         self, seeded: dict[str, str], client: TestClient

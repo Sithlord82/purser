@@ -140,6 +140,7 @@ def record(
             replacement_id = uuid.UUID(raw)
         elif isinstance(raw, uuid.UUID):
             replacement_id = raw
+    from purser.agent_ui.live_changes import collect
     from purser.sharing import account_ids, identity, summarize
 
     with session.no_autoflush:
@@ -149,8 +150,10 @@ def record(
         accounts = account_ids(session, change_summary)
         if entity_type == "account" and entity_id and entity_id not in accounts:
             accounts.append(entity_id)
+    audit_id = uuid.uuid4()
     session.add(
         AuditLog(
+            id=audit_id,
             actor_token_id=actor_token_id,
             action=action,
             entity_type=entity_type,
@@ -168,6 +171,7 @@ def record(
             data_types=change_summary["data_types"],
         )
     )
+    collect(session, audit_id)
 
 
 def clip_values(mapping: dict[str, Any]) -> dict[str, Any] | None:

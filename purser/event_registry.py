@@ -149,12 +149,16 @@ _TRANSFER_MERGE = (
 _SPLIT_BACKING = "seq transaction_id line"
 
 TYPES: tuple[EventType, ...] = (
+    _t("agent_request.queued", "request_id mode kinds[] follow_up"),
+    _t("agent_request.answered", "request_id mode outcome reported_changes"),
     # -- accounts ---------------------------------------------------------------
     _t("account.closed", "path closed_at"),
     _t("account.reopened", "path"),
     _t("account.deleted", "path"),
     _t("account.moved", "path from_path accounts_moved"),
     _t("account.feed_rows_purged", "path transactions_deleted"),
+    _t("loan.terms_set", "account account_id operation"),
+    _t("loan.rate_changed", "account account_id operation effective_on"),
     _t(
         "account.retired_rows_purged",
         "path batches[] rows[] transactions_voided transactions_deleted transactions_restored",
@@ -295,7 +299,8 @@ TYPES: tuple[EventType, ...] = (
     _t("transfer.confirmed", _TRANSFER_MERGE, amounts="remainder"),
     _t("transfer.auto_linked", _TRANSFER_MERGE, amounts="remainder"),
     _t("transfer.candidate", "pair_key outgoing_id incoming_id", amounts="amount"),
-    _t("transfer.converted", "transfer_id account counterparty_account"),
+    _t("transfer.converted", "transfer_id account counterparty_account automated"),
+    _t("transfer.bank_posted", "account_id raw_fetch_id date"),
     _t("transfer.absorbed", "transfer_id absorbed_id absorbed_status content_hash signal"),
     _t(
         "transfer.unlinked",
@@ -329,8 +334,9 @@ TYPES: tuple[EventType, ...] = (
     _t("bill.late", "date aging_days", amounts="amount", payees="payee"),
     _t(
         "forecast.shortfall",
-        "key account date",
-        decimals={"low": "a projected balance", "min_balance": "an account's floor, a balance"},
+        "key account date threshold_kind",
+        amounts="min_balance",
+        decimals={"low": "a projected balance"},
     ),
     _t(
         "budget.threshold",

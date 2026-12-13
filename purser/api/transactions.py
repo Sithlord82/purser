@@ -6,18 +6,20 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from purser import audit, balances, ledger, splits
+from purser import audit, balances, clock, ledger, splits, transaction_identity
 from purser import history as history_service
+from purser.admin import security
 from purser.admin.auth import ReadToken, WriteToken
 from purser.api.disclosure import NOTHING, Emits, disclose
 from purser.api.posting_accounts import PostingAccountsQuery
+from purser.clearing import ClearingMark, ClearingStatus
 from purser.core import ledger as core
-from purser.db import DbSession
+from purser.db import DbSession, consistent_read
 from purser.decimals import PlainDecimal
 from purser.logging import get_logger
 from purser.models import Posting, Transaction
@@ -213,6 +215,17 @@ class TransactionOut(BaseModel):
         "counts it), before_feed, no_feed or imported. Filled by the "
         "register list; null elsewhere.",
     )
+    waiting_for_bank: bool | None = Field(
+        default=None,
+        description="This pending entry uses expected-entry actions until its bank row matches.",
+    )
+    clearing_status: ClearingStatus | None = Field(
+        default=None,
+        description="Bank clearing mark for this account, or null when no mark applies.",
+    )
+    clearing_date: date_type | None = Field(
+        default=None, description="The date explained by the clearing mark."
+    )
     unmatched: Literal["hand_entry", "transfer_side", "split_entry"] | None = Field(
         default=None,
         description="Why the row is still waiting for the bank's row (decision 225; the rows "
@@ -235,7 +248,7 @@ class TransactionOut(BaseModel):
         "amount is for), POST /transactions/{id}/edit-preview then /edit-apply once it is "
         "posted. false on every other row. Filled by the list and the detail.",
     )
-    # 'rule' | 'deterministic' | 'ai' | 'hand_entry' (a settled hand entry gave it,
+    # 'rule' | 'deterministic' | 'ai' | 'hand_entry' (a settled manual transaction gave it,
     # decision 177) | 'person' (a person's choice on the pending row it posted
     # from, #824 round 3) | 'schedule' (a settled schedule occurrence gave it,
     # decision 189) | 'match_undone' (an undone match gave back a category no
@@ -327,6 +340,8 @@ class TransactionOut(BaseModel):
         split_entry: str | None = None,
         unmatched: str | None = None,
         transfer_editable: bool = False,
+        clearing_mark: ClearingMark | None = None,
+        waiting_for_bank: bool = False,
     ) -> "TransactionOut":
         """``securities_trade_locked`` None (a caller that did not look):
         a securities trade reads as locked, the safe answer."""
@@ -367,7 +382,7 @@ class TransactionOut(BaseModel):
             category_path = virtual[0].account.path
         remainder_amount = virtual[0].amount if shape is core.TransferShape.SPLIT else None
         return cls(
-            id=t.id,
+            id=transaction_identity.outward_id(t),
             date=t.date,
             payee=t.payee.name if t.payee else None,
             description=t.description,
@@ -388,6 +403,9 @@ class TransactionOut(BaseModel):
             merge=MergeRecordOut(**merge) if merge is not None else None,
             split_entry=split_entry,
             unmatched=unmatched,
+            waiting_for_bank=waiting_for_bank,
+            clearing_status=clearing_mark.status if clearing_mark is not None else None,
+            clearing_date=clearing_mark.date if clearing_mark is not None else None,
             # Unlink undoes a transfer; a split's backing rows come back
             # through removing the split.
             has_linked_originals=has_linked_originals and is_transfer,
@@ -417,6 +435,7 @@ class SplitLineOut(BaseModel):
 
     target: str = Field(description="category path, or [account path] for an account line")
     kind: Literal["category", "account"]
+    takes_difference: bool = False
     amount: PlainDecimal = Field(
         description="the line's share of the row's amount (flat-form sign)"
     )
@@ -469,8 +488,6 @@ class TransactionDetail(TransactionOut):
     postings: list[PostingOut]
     content_hash: str | None
     source_fetch_id: uuid.UUID | None
-    superseded_by: uuid.UUID | None
-    reverses_id: uuid.UUID | None
     created_by: uuid.UUID | None
     suggestion_id: uuid.UUID | None = Field(
         default=None,
@@ -485,6 +502,8 @@ class TransactionDetail(TransactionOut):
         t: Transaction,
         *,
         has_linked_originals: bool = False,
+        perspective_account_id: uuid.UUID | None = None,
+        balance: Decimal | None = None,
         review_reason: str | None = None,
         split_lines: list[dict[str, Any]] | None = None,
         securities_trade_locked: bool | None = None,
@@ -492,11 +511,17 @@ class TransactionDetail(TransactionOut):
         void: Any = None,
         merge: dict[str, Any] | None = None,
         transfer_editable: bool = False,
+        clearing_mark: ClearingMark | None = None,
+        waiting_for_bank: bool = False,
     ) -> "TransactionDetail":
         base = TransactionOut.from_model(
             t,
+            perspective_account_id=perspective_account_id,
+            balance=balance,
             has_linked_originals=has_linked_originals,
             transfer_editable=transfer_editable,
+            clearing_mark=clearing_mark,
+            waiting_for_bank=waiting_for_bank,
             review_reason=review_reason,
             securities_trade_locked=securities_trade_locked,
             balance_adjustment=balance_adjustment,
@@ -515,8 +540,6 @@ class TransactionDetail(TransactionOut):
             postings=[PostingOut.from_model(p, with_path=True) for p in t.postings],
             content_hash=t.content_hash,
             source_fetch_id=t.source_fetch_id,
-            superseded_by=t.superseded_by,
-            reverses_id=t.reverses_id,
             created_by=t.created_by,
         )
 
@@ -587,7 +610,10 @@ class TransactionCreate(BaseModel):
     date: date_type
     payee: str | None = None
     description: str | None = None
-    status: Literal["expected", "pending", "posted"] = "pending"
+    status: Literal["expected", "pending", "posted"] = Field(
+        default="pending",
+        description="A manual transaction is pending through today and expected if dated ahead.",
+    )
 
 
 class TransferCreate(BaseModel):
@@ -660,14 +686,25 @@ def _handle(exc: ledger.LedgerError) -> HTTPException:
     return HTTPException(code, str(exc))
 
 
-def _detail(session: Session, tx_id: uuid.UUID) -> TransactionDetail:
+def _detail(
+    session: Session,
+    tx_id: uuid.UUID,
+    perspective: uuid.UUID | None = None,
+    *,
+    today: date_type | None = None,
+) -> TransactionDetail:
+    from purser import clearing, due_entries, transfers, voids
     from purser import review as review_service
-    from purser import transfers, voids
 
     tx = ledger.get_transaction(session, tx_id)
     locked, adjusted = _trade_flags(session, [tx])
+    marks = clearing.classify(session, [tx], today or clock.ledger_today())
     return TransactionDetail.from_model_detail(
         tx,
+        perspective_account_id=perspective,
+        balance=balances.balances_for_transactions(session, perspective, [tx.id]).get(tx.id)
+        if perspective is not None
+        else None,
         has_linked_originals=transfers.has_linked_originals(session, tx.id),
         review_reason=review_service.review_reasons(session, [tx.id]).get(tx.id),
         split_lines=_split_lines(session, tx) if tx.split_account_id else None,
@@ -676,11 +713,15 @@ def _detail(session: Session, tx_id: uuid.UUID) -> TransactionDetail:
         void=voids.describe(session, [tx.id]).get(tx.id),
         merge=_merge_fields(session, [tx], None)[0].get(tx.id),
         transfer_editable=tx.id in transfers.hand_made_unbacked(session, [tx]),
+        clearing_mark=clearing.from_perspective(tx, perspective, marks),
+        waiting_for_bank=tx.id in due_entries.waiting_for_bank(session, [tx]),
     )
 
 
 def _merge_fields(
-    session: Session, rows: list[Transaction], perspective_account_id: uuid.UUID | None
+    session: Session,
+    rows: list[Transaction],
+    perspective_account_id: uuid.UUID | None,
 ) -> tuple[dict[uuid.UUID, dict[str, Any]], dict[uuid.UUID, str]]:
     """A page's merge records (row id -> what it covers) and, seen from
     ``perspective_account_id``, the state of each split entry still on it
@@ -708,8 +749,11 @@ def _merge_fields(
                     continue
                 if cover is None:
                     cover = merges.coverage(session, entry.account)
-                states[t.id] = merges.entry_state(entry, cover)
-                break
+                state = merges.entry_state(entry, cover)
+                if state == "waiting":
+                    states[t.id] = state
+                    break
+                states.setdefault(t.id, state)
     return records, states
 
 
@@ -986,21 +1030,16 @@ def search_transactions(
                 "void, and three values that are views, not stored statuses. hand_entered: "
                 "the open expected rows no schedule made that a person or an agent entered "
                 "(origin human or agent), waiting for the bank's row to match them (a manual "
-                "import's uncleared rows are not among them). unmatched: actual entries "
-                "still waiting for the bank's row (each row's `unmatched` says which): hand "
-                "entries dated today or earlier, pending transfers a person or an agent made "
-                "whose side on a bank-fed account no bank row backs yet, and splits with an "
-                "[Account] line still waiting for that account's row; with `account` naming "
-                "a real account, the waiting side or line is on that account. upcoming: "
-                "plans, every open expected row that is not an actual hand entry (schedule "
-                "occurrences, a file import's uncleared rows, hand entries dated after "
-                "today). status=pending&status=posted&status=unmatched is the register's "
-                "All activity, status=unmatched its Unmatched view and status=upcoming its "
+                "import's uncleared rows are not among them). unmatched: the Not cleared view "
+                "through today, including entries waiting for the bank and rows pending at the "
+                "bank on an account whose online balance excludes them. With account naming a "
+                "real account, only its side is considered. upcoming: plans and transactions "
+                "dated after today. status=pending&status=posted&status=unmatched is All "
+                "activity through today, status=unmatched is Not cleared and status=upcoming is "
                 "Upcoming view. expected already includes every expected row."
             ),
         ),
     ] = None,
-    include_collapsed: Annotated[bool, Query()] = False,
     include_voided: Annotated[
         bool,
         Query(
@@ -1023,36 +1062,48 @@ def search_transactions(
     # SQL OFFSET is a bigint: a larger value is a 422, not a 500 (#940).
     offset: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
 ) -> SearchPage:
-    perspective_account_id: uuid.UUID | None = None
-    if account is not None:
+    from purser import clearing
+    from purser.search.textcache import consistent_search
+
+    today = clock.ledger_today()
+    suggestion = None
+    disclosure = getattr(request.state, "disclosure", None)
+    withheld = disclosure.requested if disclosure is not None else frozenset()
+    with consistent_search(session, q) as text_store:
+        perspective_account_id: uuid.UUID | None = None
+        if account is not None:
+            try:
+                perspective = ledger.resolve_account(session, account)
+            except ledger.LedgerError as exc:
+                raise _handle(exc) from exc
+            # Categories are virtual and have no running-balance rows by
+            # construction (DESIGN §3.5), so a category perspective yields a
+            # blank Balance column either way — skip the lookup rather than
+            # issue a query that can only come back empty.
+            perspective_account_id = None if perspective.is_virtual else perspective.id
         try:
-            perspective = ledger.resolve_account(session, account)
+            rows, total = ledger.search_transactions(
+                session,
+                account_ref=account,
+                category_subtree=category,
+                payee=payee,
+                q=q,
+                start=start,
+                end=end,
+                statuses=status_in,
+                needs_review=needs_review,
+                include_voided=include_voided,
+                posting_accounts=posting_accounts,
+                limit=limit,
+                offset=offset,
+                today=today,
+                snapshot_read=True,
+                text_store=text_store,
+            )
         except ledger.LedgerError as exc:
             raise _handle(exc) from exc
-        # Categories are virtual and have no running-balance rows by
-        # construction (DESIGN §3.5), so a category perspective yields a
-        # blank Balance column either way — skip the lookup rather than
-        # issue a query that can only come back empty.
-        perspective_account_id = None if perspective.is_virtual else perspective.id
-    try:
-        rows, total = ledger.search_transactions(
-            session,
-            account_ref=account,
-            category_subtree=category,
-            payee=payee,
-            q=q,
-            start=start,
-            end=end,
-            statuses=status_in,
-            include_collapsed=include_collapsed,
-            needs_review=needs_review,
-            include_voided=include_voided,
-            posting_accounts=posting_accounts,
-            limit=limit,
-            offset=offset,
-        )
-    except ledger.LedgerError as exc:
-        raise _handle(exc) from exc
+        if q and total == 0 and not withheld & {"payee", "description"}:
+            suggestion = ledger.did_you_mean(session, q, snapshot_read=True, text_store=text_store)
     balances_map: dict[uuid.UUID, PlainDecimal] = {}
     if rows and perspective_account_id is not None:
         balances_map = balances.balances_for_transactions(
@@ -1122,21 +1173,16 @@ def search_transactions(
     from purser import voids
 
     void_info = voids.describe(session, [t.id for t in rows])
-    from purser import split_backing
+    from purser import due_entries, split_backing
 
     waiting = split_backing.unbacked_waiting(session, rows)
     records, entry_states = _merge_fields(session, rows, perspective_account_id)
     briefs = _split_briefs(session, rows)
     split_cards = _open_split_cards(session, rows)
     # Why each of the page's rows is unmatched, by the filter's own tests.
-    waiting_for_bank = ledger.unmatched_kinds(session, rows, perspective_account_id)
-    suggestion = None
-    disclosure = getattr(request.state, "disclosure", None)
-    withheld = disclosure.requested if disclosure is not None else frozenset()
-    if q and total == 0 and not withheld & {"payee", "description"}:
-        # A word from the ledger's own text: never offered to a caller that
-        # withholds payees or descriptions.
-        suggestion = ledger.did_you_mean(session, q)
+    unmatched = ledger.unmatched_kinds(session, rows, perspective_account_id, today=today)
+    waiting_for_bank = due_entries.waiting_for_bank(session, rows)
+    marks = clearing.classify(session, rows, today)
     return SearchPage(
         items=[
             TransactionOut.from_model(
@@ -1154,7 +1200,9 @@ def search_transactions(
                 split_card_id=split_cards.get(t.id),
                 merge=records.get(t.id),
                 split_entry=entry_states.get(t.id),
-                unmatched=waiting_for_bank.get(t.id),
+                unmatched=unmatched.get(t.id),
+                waiting_for_bank=t.id in waiting_for_bank,
+                clearing_mark=clearing.from_perspective(t, perspective_account_id, marks),
                 transfer_editable=t.id in editable,
             )
             for t in rows
@@ -1365,11 +1413,10 @@ def categorize(body: CategorizeIn, token: WriteToken, session: DbSession) -> Cat
     and a replacement, one audit row each) and answers `changed`,
     `unchanged` or `refused` with the reason; a refused row never stops the
     others. A `[account]` transfer target, a split, a transfer, a row on a
-    closed account and a row that is not the current one are refused.
+    closed account are refused.
     Every row it names stays locked until the call ends, changed or not:
     a bank sync that meets one can deadlock with it, and the 409 that
-    ends it is safe to retry. A retry after a lost answer refuses the posted rows the first
-    call changed ("a later row replaced this one"). `batch_id` ties the
+    ends it is safe to retry. A retry after a lost answer finds the current row. `batch_id` ties the
     call's audit rows together (GET /audit?request_id=, admin). `dry_run`
     checks every row the same way and writes nothing."""
     from purser import categorize as categorize_service
@@ -1423,7 +1470,13 @@ def selection(
             status.HTTP_403_FORBIDDEN, "a presented selection is for a signed-in person"
         )
     try:
-        return [_detail(session, tx_id) for tx_id in dict.fromkeys(ids)]
+        resolved = transaction_identity.resolve_many(session, ids)
+        missing = next((tx_id for tx_id in ids if tx_id not in resolved), None)
+        if missing is not None:
+            raise ledger.NotFoundError(f"transaction {missing} not found")
+        return [
+            _detail(session, tx_id) for tx_id in dict.fromkeys(resolved[value] for value in ids)
+        ]
     except ledger.LedgerError as exc:
         raise _handle(exc) from exc
 
@@ -1456,9 +1509,19 @@ def selection(
         )
     ],
 )
-def get_transaction(tx_id: uuid.UUID, token: ReadToken, session: DbSession) -> TransactionDetail:
+def get_transaction(
+    tx_id: uuid.UUID,
+    token: ReadToken,
+    session: DbSession,
+    account: Annotated[str | None, Query(description="show the signed leg on this account")] = None,
+) -> TransactionDetail:
+    today = clock.ledger_today()
+    consistent_read(session)
     try:
-        return _detail(session, tx_id)
+        perspective = ledger.resolve_account(session, account).id if account else None
+        return _detail(
+            session, transaction_identity.resolve(session, tx_id), perspective, today=today
+        )
     except ledger.LedgerError as exc:
         raise _handle(exc) from exc
 
@@ -1507,10 +1570,14 @@ def transaction_history(
         raise _handle(exc) from exc
 
 
-@router.patch("/{tx_id}")
+@router.patch(
+    "/{tx_id}",
+    response_model=SavedTransactionDetail,
+    responses={204: {"description": "Transaction updated by a write-only token."}},
+)
 def update_transaction(
     tx_id: uuid.UUID, body: TransactionUpdate, token: WriteToken, session: DbSession
-) -> SavedTransactionDetail:
+) -> SavedTransactionDetail | Response:
     """pending/expected edit in place; posted becomes an atomic
     reversal + replacement pair. category='[account]'
     converts the row to a transfer; a plain category on a transfer converts
@@ -1520,14 +1587,14 @@ def update_transaction(
     direction; a posted or bank-linked transfer is refused with how to
     correct it. securities_trade=true marks a feed-holdings brokerage row a
     securities trade and proposes a rule for rows like it in the inbox
-    (`suggestion_id`). The answer lists the row's transfer candidates
-    (`transfer_candidates`, decision 242)."""
+    (`suggestion_id`). With read scope the answer lists the row's transfer
+    candidates (`transfer_candidates`, decision 242)."""
     from purser import suggestions
 
-    try:
-        tx = ledger.update_transaction(
+    def edit(exact: uuid.UUID) -> Transaction:
+        return ledger.update_transaction(
             session,
-            tx_id=tx_id,
+            tx_id=exact,
             token=token,
             date=body.date,
             amount=body.amount,
@@ -1536,7 +1603,11 @@ def update_transaction(
             description=body.description,
             account_ref=body.account,
             securities_trade=body.securities_trade,
+            addressed_as=tx_id,
         )
+
+    try:
+        tx = transaction_identity.write(session, tx_id, edit)
         proposed = (
             suggestions.propose_trade_rule(session, tx=tx, token=token)
             if body.securities_trade
@@ -1545,6 +1616,8 @@ def update_transaction(
     except ledger.LedgerError as exc:
         raise _handle(exc) from exc
     session.commit()
+    if not security.can_read(token.scopes):
+        return Response(status_code=204)
     detail = _saved(session, tx.id)
     detail.suggestion_id = proposed.id if proposed is not None else None
     return detail
@@ -1553,8 +1626,12 @@ def update_transaction(
 @router.post("/{tx_id}/post")
 def post_transaction(tx_id: uuid.UUID, token: WriteToken, session: DbSession) -> TransactionDetail:
     try:
-        tx = ledger.transition_status(
-            session, tx_id=tx_id, new_status=core.Status.POSTED, token=token
+        tx = transaction_identity.write(
+            session,
+            tx_id,
+            lambda exact: ledger.transition_status(
+                session, tx_id=exact, new_status=core.Status.POSTED, token=token, addressed_as=tx_id
+            ),
         )
     except ledger.LedgerError as exc:
         raise _handle(exc) from exc
@@ -1576,7 +1653,11 @@ def unlink_transfer(tx_id: uuid.UUID, token: WriteToken, session: DbSession) -> 
     from purser import transfers
 
     try:
-        result = transfers.unlink_transfer(session, transfer_id=tx_id, token=token)
+        result = transaction_identity.write(
+            session,
+            tx_id,
+            lambda exact: transfers.unlink_transfer(session, transfer_id=exact, token=token),
+        )
     except ledger.LedgerError as exc:
         raise _handle(exc) from exc
     session.commit()
@@ -1596,6 +1677,10 @@ class SplitLineIn(BaseModel):
         " money out); the lines sum to the row's amount",
     )
     memo: str | None = Field(default=None, max_length=splits.MAX_MEMO_CHARS)
+    takes_difference: bool | None = Field(
+        default=None,
+        description="category line that takes any difference when the bank row replaces this split",
+    )
     backing_ids: list[uuid.UUID] = Field(
         default_factory=list,
         max_length=splits.MAX_BACKING_ROWS,
@@ -1615,10 +1700,7 @@ class SplitIn(BaseModel):
 class SplitResult(BaseModel):
     """What a split write did (or, with `dry_run`, would do)."""
 
-    transaction_id: uuid.UUID = Field(
-        description="the split row now (a posted row's replacement; the same row when only "
-        "backing changed)"
-    )
+    transaction_id: uuid.UUID = Field(description="the split transaction's stable ID")
     replaces_id: uuid.UUID | None = None
     dry_run: bool = False
     status: str | None = None
@@ -1671,23 +1753,30 @@ def split_transaction(
     `dry_run` validates and writes nothing."""
     from purser import splits
 
-    try:
-        result = splits.split_transaction(
+    def split(exact: uuid.UUID) -> dict[str, Any]:
+        backing = transaction_identity.resolve_many(
+            session, {row for line in body.lines for row in line.backing_ids}, role="backing"
+        )
+        return splits.split_transaction(
             session,
-            tx_id=tx_id,
+            tx_id=exact,
             lines=[
                 splits.LineInput(
                     target=line.category,
                     amount=line.amount,
                     memo=line.memo,
-                    backing_ids=tuple(line.backing_ids),
+                    backing_ids=tuple(backing.get(row, row) for row in line.backing_ids),
                     backing_supplied="backing_ids" in line.model_fields_set,
+                    takes_difference=bool(line.takes_difference),
                 )
                 for line in body.lines
             ],
             token=token,
             dry_run=body.dry_run,
         )
+
+    try:
+        result = transaction_identity.write(session, tx_id, split)
     except ledger.LedgerError as exc:
         raise _handle(exc) from exc
     if body.dry_run:
@@ -1729,8 +1818,12 @@ def unsplit_transaction(
     from purser import splits
 
     try:
-        result = splits.unsplit_transaction(
-            session, tx_id=tx_id, token=token, category_ref=category, dry_run=dry_run
+        result = transaction_identity.write(
+            session,
+            tx_id,
+            lambda exact: splits.unsplit_transaction(
+                session, tx_id=exact, token=token, category_ref=category, dry_run=dry_run
+            ),
         )
     except ledger.LedgerError as exc:
         raise _handle(exc) from exc
@@ -1769,6 +1862,7 @@ def split_backing_candidates(
     from purser import splits
 
     try:
+        tx_id = transaction_identity.resolve(session, tx_id)
         found = splits.backing_candidates(session, tx_id=tx_id, account_ref=account, amount=amount)
     except ledger.LedgerError as exc:
         raise _handle(exc) from exc
@@ -1851,7 +1945,8 @@ def void_transaction(
       (void the row that stands now), a row a
       match settles (reject or unmatch it first) and a closed account's row.
     - **pending**: voided; a match it held is settled as before. The reason
-      is optional.
+      is optional. A manual transaction or occurrence waiting for its bank
+      row uses the expected-entry path with no body.
     - **expected**: skipped; the slot stays filled. No body.
 
     Undo with `POST /transactions/{id}/restore`."""
@@ -1859,14 +1954,23 @@ def void_transaction(
 
     payload = body or VoidIn()
     try:
-        outcome = voids.void(
+        outcome = transaction_identity.write(
             session,
-            tx_id=tx_id,
-            token=token,
-            reason=payload.reason,
-            duplicate_of=payload.duplicate_of,
-            note=payload.note,
-            dry_run=payload.dry_run,
+            tx_id,
+            lambda exact: voids.void(
+                session,
+                tx_id=exact,
+                token=token,
+                reason=payload.reason,
+                duplicate_of=(
+                    transaction_identity.resolve(session, payload.duplicate_of)
+                    if payload.duplicate_of is not None
+                    else None
+                ),
+                note=payload.note,
+                dry_run=payload.dry_run,
+                addressed_as=tx_id,
+            ),
         )
     except ledger.LedgerError as exc:
         raise _handle(exc) from exc
@@ -1901,7 +2005,12 @@ def restore_transaction(tx_id: uuid.UUID, token: WriteToken, session: DbSession)
     from purser import voids
 
     try:
-        outcome = voids.restore(session, tx_id=tx_id, token=token)
+        outcome = transaction_identity.write(
+            session,
+            tx_id,
+            lambda exact: voids.restore(session, tx_id=exact, token=token),
+            role="restore",
+        )
     except ledger.LedgerError as exc:
         raise _handle(exc) from exc
     session.commit()
@@ -1958,6 +2067,7 @@ def accept_adjustment(
     from purser import reconciliation
 
     try:
+        tx_id = transaction_identity.resolve(session, tx_id)
         accepted = reconciliation.accept_adjustment(
             session, tx_id=tx_id, token=token, note=body.note if body else None
         )
@@ -1984,7 +2094,11 @@ def reset_instance(tx_id: uuid.UUID, token: WriteToken, session: DbSession) -> T
     from purser import schedules
 
     try:
-        tx = schedules.reset_instance(session, tx_id=tx_id, token=token)
+        tx = transaction_identity.write(
+            session,
+            tx_id,
+            lambda exact: schedules.reset_instance(session, tx_id=exact, token=token),
+        )
     except ledger.LedgerError as exc:
         raise _handle(exc) from exc
     session.commit()

@@ -13,7 +13,7 @@
  *   row. What it shows is exactly what the API returned (lib/transactionHistory). */
 
 import { useEffect, useId, useRef, useState, type PointerEvent, type ReactNode, type RefObject } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useInfiniteQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { CircleHelp, FileText, History, KeyRound, Landmark, UserRound, X } from "lucide-react";
 import type { components } from "../../api/schema";
@@ -45,6 +45,8 @@ export const HOVER_CLOSE_MS = 200;
 type Mode = "preview" | "pinned";
 
 export function RowHistoryButton({ t }: { t: Pick<TransactionOut, "id" | "payee" | "description" | "date"> }) {
+  const [params, setParams] = useSearchParams();
+  const openFromLink = params.get("row_history") === "1" && params.get("transaction") === t.id;
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<Mode>("pinned");
   // The mode the popover had when it last closed: a preview hands no focus
@@ -71,6 +73,14 @@ export function RowHistoryButton({ t }: { t: Pick<TransactionOut, "id" | "payee"
     setMode("pinned");
     setOpen(true);
   };
+  useEffect(() => {
+    if (!openFromLink) return;
+    openPinned();
+    setParams((current) => {
+      current.delete("row_history");
+      return current;
+    }, { replace: true });
+  }, [openFromLink, setParams]);
   // A preview the person then clicks becomes pinned: focus moves in now,
   // since Radix moves it only when the popover opens.
   const wasPinned = useRef(false);

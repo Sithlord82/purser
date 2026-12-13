@@ -17,6 +17,7 @@ from alembic import command
 from alembic.config import Config
 
 import purser.config
+from purser import crypto
 from tests.conftest import TEST_ENCRYPTION_KEY
 
 SCRATCH = "purser_schedule_lines"
@@ -54,10 +55,10 @@ def _schedule(conn: sa.Connection) -> object:
     return conn.execute(
         sa.text(
             "INSERT INTO schedules (name_enc, account_id, rrule, dtstart, amount_type, amount,"
-            " source) VALUES ('\\x00', :a, 'FREQ=MONTHLY', current_date, 'fixed', 100, 'manual')"
+            " source) VALUES (:name, :a, 'FREQ=MONTHLY', current_date, 'fixed', 100, 'manual')"
             " RETURNING id"
         ),
-        {"a": account},
+        {"a": account, "name": crypto.encrypt("Example schedule")},
     ).scalar_one()
 
 
@@ -96,3 +97,42 @@ def test_upgrade_and_downgrade(scratch_db: tuple[Config, sa.Engine]) -> None:
             ).scalars()
         )
     assert not {"on_difference", "difference_account_id"} & columns
+
+
+def test_forward_upgrade_captures_existing_pending_lines(
+    scratch_db: tuple[Config, sa.Engine],
+) -> None:
+    cfg, engine = scratch_db
+    command.upgrade(cfg, "0115")
+    with engine.begin() as conn:
+        schedule_id = _schedule(conn)
+        conn.execute(
+            sa.text(
+                "INSERT INTO schedule_lines (schedule_id, position, amount) VALUES"
+                " (:s, 0, 60), (:s, 1, 40)"
+            ),
+            {"s": schedule_id},
+        )
+        entry = conn.execute(
+            sa.text(
+                "INSERT INTO transactions (date, schedule_id, status, origin)"
+                " VALUES (current_date, :s, 'pending', 'system') RETURNING id"
+            ),
+            {"s": schedule_id},
+        ).scalar_one()
+    command.upgrade(cfg, "head")
+    with engine.connect() as conn:
+        snapshot = conn.execute(
+            sa.text("SELECT entry_terms_enc FROM transactions WHERE id = :id"), {"id": entry}
+        ).scalar_one()
+        assert [line["amount"] for line in crypto.decrypt_json(snapshot)["lines"]] == [
+            "60.0000",
+            "40.0000",
+        ]
+        assert conn.execute(
+            sa.text(
+                "SELECT from_loan_terms FROM schedule_lines "
+                "WHERE schedule_id = :s ORDER BY position"
+            ),
+            {"s": schedule_id},
+        ).scalars().all() == [False, False]

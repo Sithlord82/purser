@@ -42,13 +42,14 @@ export function statusToParam(value: RegisterStatus): string {
   return value === "all" ? "" : value;
 }
 
-/** An entry made ahead of the bank (#824): an expected row no schedule made
+/** An entry made ahead of the bank (#824): an expected or pending row no schedule made
  * that a person or an agent entered, waiting for the bank's row to match it
  * (the server's `status=hand_entered`). The copy an undone match leaves of
  * one keeps its origin, so it is one too; a manual import's uncleared rows
  * are plain expected rows. */
-export function isHandEntry(t: Pick<TransactionOut, "status" | "schedule_id" | "origin">): boolean {
-  return t.status === "expected" && !t.schedule_id && (t.origin === "human" || t.origin === "agent");
+export function isHandEntry(t: Pick<TransactionOut, "status" | "schedule_id" | "origin"> & Partial<Pick<TransactionOut, "is_transfer">>): boolean {
+  return (t.status === "expected" || (t.status === "pending" && !t.is_transfer)) &&
+    !t.schedule_id && (t.origin === "human" || t.origin === "agent");
 }
 
 /** The view an expected row is listed in, for a link to it: a hand entry
@@ -57,6 +58,7 @@ export function isHandEntry(t: Pick<TransactionOut, "status" | "schedule_id" | "
 export function expectedRowView(
   t: Pick<TransactionOut, "status" | "schedule_id" | "origin" | "date">,
   today: string,
-): "unmatched" | "upcoming" {
+): "pending" | "unmatched" | "upcoming" {
+  if (t.status === "pending") return "pending";
   return isHandEntry(t) && t.date <= today ? "unmatched" : "upcoming";
 }

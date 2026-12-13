@@ -133,8 +133,7 @@ class Settings(BaseSettings):
     ai_timeout_seconds: int = 30
     # The model's confidence floor (#694, decision 141): an AI category guess
     # below it is not applied, so the row stays uncategorized and needs
-    # review. An `[account]` answer also needs at least 0.85
-    # (categorize.BRACKET_MIN_CONFIDENCE). 0 to 1.
+    # review. 0 to 1.
     ai_min_confidence: float = Field(default=0.7, ge=0, le=1)
     # The most transactions the automatic categorization pass (after a sync,
     # POST /categorize/run) and asks by an API token (POST /categorize/ask,

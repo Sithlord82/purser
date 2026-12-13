@@ -11,11 +11,34 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from purser import clock, equity, ledger, transaction_identity
+from purser.api.assets import equity_summary
+from purser.db import consistent_read
 from purser.mcp import asking
 from purser.mcp._registry import _amount, _principal, _run, _token_row, audited_tool
-from purser.privacy import Emits
+from purser.privacy import NOTHING, Emits
 
 _CHANGE_EMITS = Emits(amount=("amount",), balance=("balance",))
+
+
+@audited_tool(kind="read", entity="account", scope="read", emits=NOTHING)
+async def account_equity(account: str) -> dict[str, Any]:
+    """Read what built the equity in one property account (UUID or path).
+
+    Returns value, combined secured debt, equity and ownership percentages,
+    with the down payment, net principal paid down, changes in value and
+    improvements when the ledger establishes a starting day. Includes the
+    net reduction in secured debt this year when positive. Money and
+    percentages are decimal strings. Mixed currencies have no combined total.
+    """
+
+    def op(session: Session) -> dict[str, Any]:
+        consistent_read(session)
+        asset = ledger.resolve_account(session, account)
+        report = equity.read_ledger(session, asset, as_of=clock.ledger_today())
+        return equity_summary(asset, report).model_dump(mode="json", exclude_none=True)
+
+    return await _run(op)
 
 
 def _change_out(session: Session, change: Any) -> dict[str, Any]:
@@ -105,7 +128,7 @@ async def reverse_value_change(transaction_id: str) -> dict[str, Any]:
         principal = _principal()
         change = assets.reverse_value_change(
             session,
-            transaction_id=uuid.UUID(transaction_id),
+            transaction_id=transaction_identity.resolve(session, uuid.UUID(transaction_id)),
             token=_token_row(session, principal),
         )
         return _change_out(session, change)

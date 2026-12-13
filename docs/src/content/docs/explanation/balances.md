@@ -153,23 +153,27 @@ A loan is a ledger like any other account: its balance is its register, so a
 payment you enter, an interest charge and the lender's own rows all count, and
 the balance on any date is what the register says on that date.
 
-A loan with a lender feed follows the lender, the way an asset with a bank feed
-follows its bank: after each sync its balance is the lender's figure. When the
-lender's figure differs from the register on the day of the sync, Purser posts
-the difference as one dated row labelled **Balance the lender reported**. An
-entry you make on such a loan is kept, but the row of the next sync on or after
-the entry's date brings the balance back to the lender's figure (an entry dated
-in the future counts until then); rows the lender sends import as usual,
-and the row covers whatever they and your entries leave the register short
-of. A loan with no feed counts every entry you make. These rows are filed
-against `equity.revaluation`, like an asset's change in value: never spending
-or income.
+Purser updates the lender's portion of a mapped loan balance on each
+sync with a dated row labelled **Balance the lender reported**. Rows the
+lender sends import as usual. Uncleared split lines continue to count
+while they wait for the lender's own bank rows. This includes lines from
+splits you make by editing a file-imported transaction. The register lists
+them for [Merge or Keep](../../how-to/split-transactions/#settle-an-account-line).
+Once you Keep a line, the next sync can adjust for it. The adjustment is
+a balance change outside spending and income.
 
 To state the balance yourself, reconcile the loan to the lender's figure, with
 the amount owed as the statement prints it (positive), or record a change in
 ledger sign (negative when the amount owed grew): see
 [Reconcile an account](../../how-to/reconcile-an-account/). A wrong change is
 undone by its reversal.
+
+Loan terms predict the payoff, and the register decides the balance. The
+Payoff chart starts at the balance dated today. A future-dated posting
+takes effect in the projection on its ledger date. The account headline
+continues to show the ordinary live balance. Pick a dedicated interest
+category to track what you have paid. See
+[Track a mortgage or loan](../../how-to/track-a-loan/).
 
 ## For agents
 

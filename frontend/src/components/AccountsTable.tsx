@@ -1,3 +1,4 @@
+import { Pickable } from "../agent-ui/Pickable";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -192,7 +193,8 @@ export function GroupedAccountsTable({
             </tr>
             {open &&
               g.rows.map((a) => (
-                <tr key={a.id} className="hover:bg-muted/50">
+                <Pickable key={a.id} anchor={{ kind: "account", account_id: a.id }} label={`Account · ${a.name}`}>
+                <tr className="hover:bg-muted/50">
                   <Td>
                     <span className="flex items-center gap-2 pl-2">
                       <span className="text-muted-foreground">
@@ -220,6 +222,7 @@ export function GroupedAccountsTable({
                   )}
                   <Td className="text-right">{formatMoney(a.balance, { currency: a.currency })}</Td>
                 </tr>
+                </Pickable>
               ))}
           </tbody>
         );

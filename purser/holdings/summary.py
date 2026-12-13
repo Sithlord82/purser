@@ -21,13 +21,14 @@ from sqlalchemy.orm import Session
 
 from purser import appsettings, clock
 from purser.core import holdings as core
+from purser.holdings import awards, lots
 from purser.models import Account, Position
 
 _HUNDRED = Decimal(100)
 _PCT = Decimal("0.01")
 
 
-def _pct(part: Decimal, whole: Decimal) -> Decimal | None:
+def percent(part: Decimal, whole: Decimal) -> Decimal | None:
     """``part`` as a percent of ``whole`` to two places; None when ``whole``
     is not positive (a share of nothing, or of a negative total, means
     nothing)."""
@@ -57,6 +58,7 @@ class SummaryLine:
     unpriceable: bool
     value_out_of_range: bool
     kind: str = "security"  # the symbol's type: security | crypto (#1211)
+    open_lots: int | None = None  # only a manual position can have a lot count
 
 
 @dataclass(frozen=True)
@@ -73,6 +75,7 @@ class HoldingsSummary:
     gain_pct: Decimal | None
     total: Decimal
     lines: list[SummaryLine]
+    unvested: list[awards.Unvested]
 
 
 def summarize(session: Session, account: Account) -> HoldingsSummary:
@@ -99,6 +102,18 @@ def summarize(session: Session, account: Account) -> HoldingsSummary:
                 select(Position.id, Position.name).where(Position.id.in_(position_ids))
             )
         }
+    manual = account.holdings_source == "manual"
+    lot_counts = lots.open_lot_counts(session, position_ids, today=today) if manual else {}
+    unvested = (
+        awards.summarize_awards(
+            session,
+            awards.award_views(session, account, today=today),
+            today=today,
+            include_zero=True,
+        )
+        if manual
+        else []
+    )
 
     from purser.holdings.service import symbol_kinds
 
@@ -138,14 +153,17 @@ def summarize(session: Session, account: Account) -> HoldingsSummary:
                 market_value=h.market_value,
                 cost_basis=h.cost_basis,
                 unrealized_gain=gain,
-                gain_pct=_pct(gain, h.cost_basis) if gain is not None and h.cost_basis else None,
-                weight_pct=_pct(h.market_value, total) if h.market_value is not None else None,
+                gain_pct=percent(gain, h.cost_basis) if gain is not None and h.cost_basis else None,
+                weight_pct=percent(h.market_value, total) if h.market_value is not None else None,
                 in_transit=h.in_transit,
                 stale_price=core.stale(h.price_as_of, today, stale_days),
                 no_price=h.market_value is None and not out_of_range and not h.unpriceable,
                 unpriceable=h.unpriceable,
                 value_out_of_range=out_of_range,
                 kind=kinds.get(h.symbol, "security"),
+                open_lots=lot_counts.get(h.position_id, 0)
+                if manual and h.source == "manual" and h.position_id is not None
+                else None,
             )
         )
     lines.sort(key=lambda line: (-(line.market_value or Decimal(0)), line.symbol))
@@ -156,11 +174,12 @@ def summarize(session: Session, account: Account) -> HoldingsSummary:
         source=rows[0].source if rows else account.holdings_source,
         closed=account.closed_at is not None,
         cash=cash,
-        cash_weight_pct=_pct(cash, total),
+        cash_weight_pct=percent(cash, total),
         market_value=market,
         cost_basis=basis_total if any_gain else None,
         unrealized_gain=gain_total if any_gain else None,
-        gain_pct=_pct(gain_total, basis_total) if any_gain else None,
+        gain_pct=percent(gain_total, basis_total) if any_gain else None,
         total=total,
         lines=lines,
+        unvested=unvested,
     )

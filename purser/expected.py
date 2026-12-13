@@ -41,7 +41,7 @@ from typing import Any
 from sqlalchemy import ColumnElement, and_, select
 from sqlalchemy.orm import Session
 
-from purser import appsettings, audit, clock, hand_entries, matching
+from purser import appsettings, audit, clock, due_entries, hand_entries, matching
 from purser import ledger as ledger_service
 from purser.admin import security
 from purser.core import forecasting as core_forecasting
@@ -127,13 +127,18 @@ def attention_of(tx: Transaction, today: date_type, *, proposed: bool) -> str | 
     it), or left out until a later ledger day. THE rule: the counts
     (``matching.late_expected_count``), the picture and the web app agree
     through it."""
-    if proposed or not hand_entries.is_late(tx, today) or reminded(tx, today):
+    if (
+        tx.entry_terms is not None
+        or proposed
+        or not hand_entries.is_late(tx, today)
+        or reminded(tx, today)
+    ):
         return None
     return UNMATCHED_ENTRY if hand_entries.waits_for_the_bank(tx) else LATE_BILL
 
 
 def is_open(tx: Transaction) -> bool:
-    return tx.status == core.Status.EXPECTED.value and tx.superseded_by is None
+    return due_entries.is_open(tx)
 
 
 def flow_of(tx: Transaction, leg: Posting | None) -> str:
@@ -202,7 +207,7 @@ def resolution(session: Session, tx: Transaction) -> dict[str, Any] | None:
     schedule changed and released the slot) or ``changed`` (anything else,
     such as a match that was undone since: the open copy is listed in its
     place)."""
-    if is_open(tx):
+    if is_open(tx) and tx.entry_terms is None:
         return None
     if tx.status != core.Status.VOID.value:
         leg = matching.listed_leg(session, tx)
@@ -259,7 +264,7 @@ def describe(session: Session, tx_id: uuid.UUID) -> dict[str, Any]:
     schedule = session.get(Schedule, tx.schedule_id) if tx.schedule_id else None
     leg = matching.listed_leg(session, tx)
     others = [p for p in matching._real_legs(tx) if leg is None or p.id != leg.id]
-    open_ = is_open(tx)
+    open_ = is_open(tx) and tx.entry_terms is None
     proposed = open_ and (
         session.execute(
             select(Match.id).where(Match.expected_id == tx.id, Match.state == "proposed")
@@ -270,6 +275,7 @@ def describe(session: Session, tx_id: uuid.UUID) -> dict[str, Any]:
     return {
         "transaction_id": tx.id,
         "open": open_,
+        "can_match": matching.is_open(session, tx),
         "status": tx.status,
         "account_id": leg.account_id if leg else None,
         "account_name": leg.account.name if leg else None,
@@ -337,7 +343,7 @@ def candidates(session: Session, *, tx_id: uuid.UUID, days: int | None = None) -
     whether it is inside the automatic window. At most ``CANDIDATES_SHOWN``
     rows; ``truncated`` says more were found."""
     tx = matching._load_tx(session, tx_id)
-    if not is_open(tx):
+    if not matching.is_open(session, tx):
         found = resolution(session, tx)
         assert found is not None
         raise AlreadySettled(tx.id, found)
@@ -349,11 +355,11 @@ def candidates(session: Session, *, tx_id: uuid.UUID, days: int | None = None) -
     payee_rule = matching._payee_rule(session, tx)
     claimed = ledger_service.trade_cash_lineage_set(session)
     ranked: dict[uuid.UUID, tuple[tuple[int, float, int], dict[str, Any]]] = {}
-    for leg in matching._real_legs(tx):
+    for leg, pool in matching.candidate_pools(session, tx, claimed, days=days):
         ei = matching._match_input(tx, leg.account_id)
         if ei is None:
             continue
-        for row in matching._candidates_for(session, leg.account_id, tx.date, claimed, days=days):
+        for row in pool:
             if row.status != core.Status.POSTED.value:
                 continue
             ci = matching._match_input(row, leg.account_id)
@@ -397,7 +403,16 @@ def candidates(session: Session, *, tx_id: uuid.UUID, days: int | None = None) -
 # ---------------------------------------------------------------------------
 
 
-def _open(session: Session, tx_id: uuid.UUID, token: ApiToken, what: str) -> Transaction:
+def _open(
+    session: Session,
+    tx_id: uuid.UUID,
+    token: ApiToken,
+    what: str,
+    *,
+    allow_entered: bool = False,
+    edits_date: bool = False,
+    enters: bool = False,
+) -> Transaction:
     """The row, locked and read afresh, when it is still open; else
     ``AlreadySettled``. Every action starts here: the lock is the one a
     match decision and the status funnel take on an expected row
@@ -405,8 +420,18 @@ def _open(session: Session, tx_id: uuid.UUID, token: ApiToken, what: str) -> Tra
     sees what the first did."""
     if not security.can_write(token.scopes):
         raise LedgerError(f"{what} requires write scope")
+    candidate = ledger_service.get_transaction(session, tx_id)
+    if due_entries.is_plan(candidate) and candidate.schedule_id is not None:
+        # A date edit can enter the occurrence, and so does posting it when its
+        # schedule has lines (decision 308): both write to the entry's accounts.
+        if edits_date or (enters and due_entries.has_lines(session, candidate.schedule_id)):
+            due_entries.lock_entry_accounts(session, candidate)
+        due_entries.lock_schedule(session, candidate.schedule_id)
     tx = ledger_service.lock_transaction(session, tx_id)
-    if not is_open(tx):
+    open_for_action = (
+        matching.is_open(session, tx) if allow_entered else is_open(tx) and tx.entry_terms is None
+    )
+    if not open_for_action:
         found = resolution(session, tx)
         assert found is not None
         raise AlreadySettled(tx.id, found)
@@ -421,7 +446,8 @@ def link(session: Session, *, tx_id: uuid.UUID, posted_id: uuid.UUID, token: Api
     every match decision locks it, and must be posted. A bank row another
     match took meanwhile is refused in words (422): the candidates are read
     again."""
-    _open(session, tx_id, token, "matching")
+    matching.lock_entry_account(session, ledger_service.get_transaction(session, tx_id))
+    _open(session, tx_id, token, "matching", allow_entered=True)
     matching.lock_bank_line(session, posted_id)
     bank_row = ledger_service.lock_transaction(session, posted_id)
     if bank_row.status != core.Status.POSTED.value:
@@ -451,7 +477,9 @@ def settle(
     found and linked, or the bank's row would count it twice), a date after
     the ledger day (it has not been paid yet), and an amount that would turn
     a payment into a deposit or the reverse."""
-    tx = _open(session, tx_id, token, "posting a transaction")
+    tx = _open(
+        session, tx_id, token, "posting a transaction", edits_date=date is not None, enters=True
+    )
     if connected(tx):
         raise LedgerError("this account has a bank feed; find and link its payment")
     if (date or tx.date) > clock.ledger_today():
@@ -485,18 +513,22 @@ def reschedule(
     (``occurrence_date``) and is pinned, so the rule neither moves it back
     nor makes a second instance, and every other occurrence is untouched.
     The forecast and the matcher both read the row's date, so both follow."""
-    tx = _open(session, tx_id, token, "editing a transaction")
+    tx = _open(session, tx_id, token, "editing a transaction", edits_date=True)
     if date == tx.date:
         return tx
     return ledger_service.update_transaction(session, tx_id=tx.id, token=token, date=date)
 
 
-def skip(session: Session, *, tx_id: uuid.UUID, token: ApiToken) -> Transaction:
+def skip(
+    session: Session, *, tx_id: uuid.UUID, token: ApiToken, schedule_only: bool = False
+) -> Transaction:
     """Skip this occurrence, or cancel a one-time payment: the row is voided
     through the status funnel. A schedule's slot stays filled, so the
     occurrence does not come back and the series goes on; a one-time
     schedule is finished (decision 211)."""
     tx = _open(session, tx_id, token, "skipping a transaction")
+    if schedule_only and tx.schedule_id is None:
+        raise LedgerError("not a live schedule instance")
     return ledger_service.transition_status(
         session, tx_id=tx.id, new_status=core.Status.VOID, token=token
     )

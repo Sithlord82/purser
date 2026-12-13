@@ -1,3 +1,4 @@
+import { usePickable } from "../../agent-ui/Pickable";
 import { useId } from "react";
 import { QueryState } from "../../components/QueryState";
 import { Card } from "../../components/ui";
@@ -47,8 +48,12 @@ export function MonthChart({
   const first = monthOf(period.start);
   const last = monthOf(period.end);
 
+  const chart = usePickable<HTMLDivElement>(
+    { kind: "chart", chart: "spending", ...(category ? { category } : {}), range: span, series: [what] },
+    `Chart · ${what} by month · ${longMonth(months[0])} to ${longMonth(months[months.length - 1])}`,
+  );
   return (
-    <Card className="space-y-4">
+    <Card {...chart.props} className="space-y-4">
       <section aria-labelledby={`${selectId}-title`} className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">

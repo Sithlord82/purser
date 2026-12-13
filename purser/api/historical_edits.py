@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from purser import historical_edits as edits
 from purser import ledger
+from purser.admin import security
 from purser.admin.auth import WriteToken
 from purser.db import DbSession
 from purser.decimals import PlainDecimal
@@ -71,7 +72,9 @@ def _error(exc: ledger.LedgerError) -> HTTPException:
 def preview_historical_edit(
     tx_id: uuid.UUID, body: HistoricalEditIn, token: WriteToken, session: DbSession
 ) -> Any:
-    """Review posted source entries, bank matches that must be removed, and exact account deltas."""
+    """Review posted source entries, required match removals and account deltas (read and write)."""
+    if not security.can_read(token.scopes):
+        raise HTTPException(403, "Previewing a posted edit requires read scope")
     try:
         return edits.preview(session, tx_id, body, token)
     except ledger.LedgerError as exc:

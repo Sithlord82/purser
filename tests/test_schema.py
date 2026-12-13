@@ -14,6 +14,9 @@ from purser.db import get_sessionmaker
 from tests.conftest import LEDGER_CURRENCIES, balanced_multi_currency
 
 EXPECTED_TABLES = {
+    "agent_requests",
+    "agent_request_claims",
+    "agent_request_entries",
     "users",
     "api_tokens",
     "connections",

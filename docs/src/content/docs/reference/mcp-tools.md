@@ -57,9 +57,10 @@ bank_snapshot carries the latest bank-reported and available balances,
 their currency, source timestamp/precision, ingestion time and freshness,
 under the same read scope. Available balance is separate (e.g. remaining
 credit on a card). Its comparison reports live posted and pending-inclusive
-totals over ALL recorded dates, the effective/learned/pinned basis and exact
-bank-minus-ledger difference; matches_either_basis is the separate alert
-policy. Null means unknown/unavailable, never zero. Even with as_of, this
+totals through today, the effective/learned/pinned basis, the Purser balance
+minus online balance, the not-cleared count and total, and what no
+transaction explains. matches_either_basis is the separate alert policy.
+Null means unknown/unavailable, never zero. Even with as_of, this
 snapshot is LATEST, not historical bank truth. For a balance over TIME,
 call balance_history instead of looping this.
 
@@ -67,6 +68,56 @@ call balance_history instead of looping this.
 | --- | --- | --- | --- |
 | `account` | string | yes | — |
 | `as_of` | string \| null | no | `null` |
+
+## account_equity
+
+**Read property equity and what built it** · read-only: yes · destructive: no · idempotent: yes · open world: no
+
+Read what built the equity in one property account (UUID or path).
+
+Returns value, combined secured debt, equity and ownership percentages,
+with the down payment, net principal paid down, changes in value and
+improvements when the ledger establishes a starting day. Includes the
+net reduction in secured debt this year when positive. Money and
+percentages are decimal strings. Mixed currencies have no combined total.
+
+| Parameter | Type | Required | Default |
+| --- | --- | --- | --- |
+| `account` | string | yes | — |
+
+## agent_request_changes
+
+**Inspect agent request changes** · read-only: yes · destructive: no · idempotent: yes · open world: no
+
+Read the reported changes, the token's ledger audit record during its
+claim windows, and any individual undo tool calls. Overlap means another
+request was being held at the same time.
+
+withhold: fields to leave out of this answer — any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.
+
+| Parameter | Type | Required | Default |
+| --- | --- | --- | --- |
+| `id` | string | yes | — |
+| `withhold` | array of string \| null | no | `null` |
+
+## answer_agent_request
+
+**Answer an agent request** · read-only: no · destructive: no · idempotent: yes · open world: no
+
+Answer a request and complete your claim. On a change request pass
+changes as a list of kind, id and note (empty when nothing changed).
+On a question you can suggest a change. Any reply added during your
+claim goes back in the queue as a follow-up.
+
+| Parameter | Type | Required | Default |
+| --- | --- | --- | --- |
+| `id` | string | yes | — |
+| `claim_id` | string | yes | — |
+| `text` | string | yes | — |
+| `changes` | array of object \| null | no | `null` |
+| `refs` | array of object \| null | no | `null` |
+| `suggested_change` | string \| null | no | `null` |
+| `outcome` | string | no | `"answered"` |
 
 ## attention_details
 
@@ -241,6 +292,21 @@ slow host send smaller batches. dry_run=true checks every row and writes nothing
 | `category` | string \| null | no | `null` |
 | `dry_run` | boolean | no | `false` |
 
+## claim_agent_request
+
+**Claim an agent request** · read-only: no · destructive: no · idempotent: yes · open world: no
+
+Claim a request for 15 minutes and read its prompt and thread. Pass the
+returned claim_id to progress, answer or release calls. Only one token can
+hold this request. Your token can hold several requests.
+
+withhold: fields to leave out of this answer — any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.
+
+| Parameter | Type | Required | Default |
+| --- | --- | --- | --- |
+| `id` | string | yes | — |
+| `withhold` | array of string \| null | no | `null` |
+
 ## confirm_transfer
 
 **Confirm a transfer** · read-only: no · destructive: yes · idempotent: no · open world: no
@@ -375,7 +441,9 @@ kind='match' suggestion, review_reason price_changed when only the
 amount differs: after accepting it, set the new amount with
 update_schedule(amount=...) if the price changed. A proposal keeps the
 amount_match it is sent (unset: the kind's default). The answer names
-the schedule's amount_match. autopost_policy is stored, no effect.
+the schedule's amount_match. autopost_policy defaults to auto_post, which
+enters an occurrence on its due date. Use wait_for_match to leave it
+planned until enter_instance or a bank match.
 
 payee_match names the bank's own text when the payee is not how the bank
 writes it: equals (payee_match_text is the bank row's payee or its
@@ -388,6 +456,8 @@ lines splits each settled bank row, as split_transaction's lines
 ({category, amount, memo}; two or more): a paycheck's gross, taxes and
 [401k]. Or lines_from=<transaction id> copies a split on the account.
 A fixed schedule sent lines without amount expects their total.
+Set from_loan_terms=true on the [Loan] and its interest category lines
+to calculate the pair at entry. Their amounts set the combined payment.
 on_difference says where a differing bank amount goes: line (default;
 onto the line difference_target names, else the largest in the row's
 direction), category (an extra line to the category difference_target
@@ -407,7 +477,7 @@ row in category, so forecasts and budgets are unchanged.
 | `category` | string \| null | no | `null` |
 | `dtstart` | string \| null | no | `null` |
 | `estimate_basis` | string \| null | no | `null` |
-| `autopost_policy` | string | no | `"wait_for_match"` |
+| `autopost_policy` | string | no | `"auto_post"` |
 | `counterparty_account` | string \| null | no | `null` |
 | `note` | string \| null | no | `null` |
 | `propose` | boolean | no | `false` |
@@ -611,6 +681,17 @@ not a schedule: decide it with decide_suggestion.
 | `schedule_id` | string | yes | — |
 | `action` | string | no | `"end"` |
 
+## enter_instance
+
+**Enter a scheduled transaction** · read-only: no · destructive: no · idempotent: yes · open world: no
+
+Book a planned scheduled transaction as pending (write scope).
+A live match proposal keeps the transaction planned and returns status=expected.
+
+| Parameter | Type | Required | Default |
+| --- | --- | --- | --- |
+| `transaction_id` | string | yes | — |
+
 ## feed_status
 
 **Bank feed status** · read-only: yes · destructive: no · idempotent: yes · open world: no
@@ -783,6 +864,7 @@ free to correct them, and the account's reconciliation in the Purser UI
 stops listing them. Changes no balance. Only when
 the person says the row will not come; unmerge with the returned
 merge_id takes it back. entries as for merge_split_entries.
+A preview requires read scope. A write-only caller receives a merge receipt.
 
 withhold: fields to leave out of this answer — any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.
 
@@ -804,19 +886,40 @@ last_reconciled_on: the newest date it was reconciled to, among the
 reconciliations that still stand (information only). A hand-valued
 asset (type property) carries asset_kind (house, car, ...) and, when
 it secures loans, equity (its value plus those loans, ledger sign)
-with secured_loans (their paths); a secured loan carries secured_by
+with secured_loans (their paths). Equity is null for mixed currencies.
+A secured loan carries secured_by
 (the asset's path). An asset whose value is older than its
 revalue_after_days carries value_stale=true and last_valued. Every
 asset carries gain (the sum of its changes in value) and
 money_put_in (its purchase and transfers); together they are its
-value.
+value. Credit cards carry credit_limit as a decimal string or null when
+unset. A loan with terms carries loan_annual_rate, loan_required_payment,
+and loan_projected_payoff_on from the balance dated today.
+
+withhold: fields to leave out of this answer — any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.
 
 include: ["external_ids"] returns the bank's account and connection identifiers, which are left out unless asked for.
 
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
 | `include_balances` | boolean | no | `true` |
+| `withhold` | array of string \| null | no | `null` |
 | `include` | array of string \| null | no | `null` |
+
+## list_agent_requests
+
+**List agent requests** · read-only: yes · destructive: no · idempotent: yes · open world: no
+
+Poll for requests from the Purser UI. Queued requests are oldest first.
+Each item carries its ID, mode, anchor kinds, and a short text preview.
+
+withhold: fields to leave out of this answer — any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.
+
+| Parameter | Type | Required | Default |
+| --- | --- | --- | --- |
+| `status` | string | no | `"queued"` |
+| `limit` | integer | no | `30` |
+| `withhold` | array of string \| null | no | `null` |
 
 ## list_awards
 
@@ -1026,7 +1129,8 @@ fields create_schedule and update_schedule take. A schedule with split
 lines also carries lines, on_difference and difference_target; one with
 an end carries ends_on (the last day an occurrence can fall on), and a
 one-time schedule once: true. One that names the bank's text carries
-payee_match (equals | contains) and payee_match_text.
+payee_match (equals | contains) and payee_match_text. autopost_policy
+says whether occurrences enter the pending ledger on their due dates.
 
 withhold: fields to leave out of this answer — any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.
 
@@ -1098,11 +1202,11 @@ withhold: fields to leave out of this answer — any of payee (payees become sta
 
 **Unmatched transactions** · read-only: yes · destructive: no · idempotent: yes · open world: no
 
-Unmatched report with aging. direction=expected -> expected rows,
-late ones with late=true (past their date; a purchase a person or an
-agent entered by hand after the fact only once its date is further back
+Unmatched report with aging. direction=expected includes expected and
+due pending rows awaiting settlement. Late rows have late=true. A manual
+transaction recorded after the fact is late once its date is further back
 than the household's entry match window, 5 days unless changed, plus 2
-for the bank row to arrive; keep rows by late, not by aging_days);
+for the bank row to arrive. Filter using late.
 direction=posted -> unexpected spend to triage. A late row
 needs_attention lists today carries attention: late_bill, or
 unmatched_entry for an entry recorded after the fact; one left out until
@@ -1119,6 +1223,29 @@ withhold: fields to leave out of this answer — any of payee (payees become sta
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
 | `direction` | string | no | `"expected"` |
+| `withhold` | array of string \| null | no | `null` |
+
+## loan_payoff
+
+**Compare loan payoff plans** · read-only: yes · destructive: no · idempotent: yes · open world: no
+
+Compare the required payments and existing payment schedules from the
+balance dated today. Returns paid and remaining interest, payoff dates and
+differences. Try an extra amount each payment, a one-time payment with its
+date, a recast after it, or a rate at the next adjustable-rate change.
+Money and rates use decimal strings, dates use YYYY-MM-DD. A what-if leaves
+the loan and schedules as they were.
+
+withhold: fields to leave out of this answer — any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.
+
+| Parameter | Type | Required | Default |
+| --- | --- | --- | --- |
+| `account` | string | yes | — |
+| `extra` | string | no | `"0"` |
+| `once_amount` | string \| null | no | `null` |
+| `once_on` | string \| null | no | `null` |
+| `recast` | boolean | no | `false` |
+| `rate` | string \| null | no | `null` |
 | `withhold` | array of string \| null | no | `null` |
 
 ## map_feed_accounts
@@ -1172,15 +1299,16 @@ bank's account ids and balances are never shown.
 
 **Match an expected transaction** · read-only: no · destructive: yes · idempotent: yes · open world: no
 
-Manually match an expected transaction to a posted one (write scope)
-— "mark paid". Open proposals also wait in list_suggestions
+Match an expected or due pending transaction to its bank row
+(write scope). Open proposals also wait in list_suggestions
 (kind='match'), decided with decide_suggestion; calling match with
 expected_id and proposed_posted_id (from list_unmatched) confirms the
 proposal in place too, and can pair a bank row a rejected proposal
-named. A posted row proposed for a different expected is refused,
-naming it. The bank row takes the expected row's category (a hand
-entry's or a schedule occurrence's) unless a person or an agent chose
-its category.
+named. A bank row proposed for a different transaction is refused,
+naming it. An exact amount match applies a manual transaction's split to
+the bank row, and a match at a different amount keeps the bank row's
+category. Scheduled occurrences use the schedule's split rules. For a flat transaction,
+an existing bank category chosen by a person or agent takes priority.
 
 withhold: fields to leave out of this answer — any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.
 
@@ -1210,8 +1338,9 @@ line on the account); row_ids: the account's bank rows. Their totals
 must be equal exactly. The rows become the record in the account's
 register, on the bank's dates, listing what they cover; balances,
 income and spending do not change. Ask the person before merging
-entries they did not name; dry_run=true shows the merge and writes
-nothing. unmerge undoes it exactly. For one entry and one row,
+entries they did not name. dry_run=true requires read scope and writes
+nothing. A write-only caller receives a merge receipt. unmerge undoes
+it exactly. For one entry and one row,
 create_rule, link_earlier and confirm_links make the transfer_link rule
 that settles entries like it on its own, as confirm_transfer does.
 
@@ -1241,7 +1370,7 @@ groups: one per type with something in it, in this order, each with
 level, title and help. Problems (level problem): late_bills (planned
 payments, deposits and transfers past their date with nothing recorded
 yet: a schedule's occurrence, a one-off planned ahead, an uncleared
-imported row), unmatched_entries (a purchase entered by hand after the
+imported row), unmatched_entries (a manual transaction recorded after the
 fact that no bank row has matched, only the entry match window plus 2
 days past it (7 by default): nothing is owed, its bank row is what is
 missing), reconciliation_adjustments, sign_changes (sign_change: the bank re-sent
@@ -1414,6 +1543,19 @@ withhold: fields to leave out of this answer — any of payee (payees become sta
 | `transaction_id` | string | yes | — |
 | `days` | integer \| null | no | `null` |
 | `withhold` | array of string \| null | no | `null` |
+
+## post_agent_activity
+
+**Post agent activity** · read-only: no · destructive: no · idempotent: no · open world: no
+
+Post a short progress line and renew your claim's lease. When working
+on several requests, report when you switch between them.
+
+| Parameter | Type | Required | Default |
+| --- | --- | --- | --- |
+| `id` | string | yes | — |
+| `claim_id` | string | yes | — |
+| `text` | string | yes | — |
 
 ## present
 
@@ -1615,20 +1757,22 @@ transactions you choose, with or without a category (write scope; 1 to
 100 ids a call). Use it when the person asks for the model's answer on
 particular rows; when you know the category yourself, set it with
 update_transaction. Each transaction is one request from Purser to that
-provider (its payee, description and amount, and the category and
-account names). The model is asked directly: rules and earlier choices
+provider (its payee, description and amount, plus the category paths and
+their descriptions). A row held for a scheduled transfer is skipped.
+The model can answer transfer. Purser records the answer, leaves the
+category as it was, and handles linking through its own transfer matching.
+The model is asked directly: rules and earlier choices
 for the payee are not consulted. Each transaction sent, dry runs
 included, counts toward the daily limit automatic categorization uses:
 the call is refused when the limit is 0 or already reached, and past
 the limit the rest answer not_asked (limit: left_out, remaining_today,
-resets_at). An
-answer is applied only at or above the
-confidence floor (at least 0.85 for a transfer, shown as [account path]):
+resets_at). A category answer applies at or above the confidence floor:
 a pending transaction changes in place, a posted one becomes a reversal
-plus a replacement, and current_id is the transaction that carries the
-category now. results has one entry per id, in order, with outcome:
+plus a replacement. current_id is the stable ID of the transaction with
+the updated category. results has one entry per id, in order, with outcome:
 changed (old_category, new_category, confidence), unchanged (the model
-chose the category it has), below_confidence (suggested_category,
+chose the category it has), transfer (the model identified a transfer),
+below_confidence (suggested_category,
 confidence, threshold; nothing written), no_answer (the reply was
 unusable), refused (the transaction cannot take the answer; reason),
 skipped (never sent: a split, a transfer, a securities trade, a balance
@@ -1825,6 +1969,24 @@ forward and turns stale after the staleness threshold).
 | `symbol` | string | yes | — |
 | `date` | string | yes | — |
 | `close` | string | yes | — |
+
+## record_rate_change
+
+**Record a loan rate change** · read-only: no · destructive: yes · idempotent: yes · open world: no
+
+Record a lender's rate and optional required principal-and-interest payment
+from an effective date (YYYY-MM-DD). Requires write scope. Give annual rate
+as a percentage decimal string and payment as a money decimal string. With no
+payment, Purser works out a new one over the installments left. Announced
+future rate changes can be recorded in advance.
+
+| Parameter | Type | Required | Default |
+| --- | --- | --- | --- |
+| `account` | string | yes | — |
+| `effective_on` | string | yes | — |
+| `annual_rate` | string | yes | — |
+| `payment` | string \| null | no | `null` |
+| `note` | string \| null | no | `null` |
 
 ## record_sale
 
@@ -2073,6 +2235,18 @@ ledger are skipped. Uses one of the day's 24 fetches.
 | `end` | string \| null | no | `null` |
 | `accounts` | array of string \| null | no | `null` |
 | `connection_id` | string \| null | no | `null` |
+
+## release_agent_request
+
+**Release an agent request** · read-only: no · destructive: no · idempotent: yes · open world: no
+
+Return a request to the queue. Optionally give the person a short reason.
+
+| Parameter | Type | Required | Default |
+| --- | --- | --- | --- |
+| `id` | string | yes | — |
+| `claim_id` | string | yes | — |
+| `reason` | string \| null | no | `null` |
 
 ## remind_tomorrow
 
@@ -2324,12 +2498,12 @@ did_you_mean.
 
 status: pending, posted (the default pair), expected, void, and three
 views: hand_entered (open entries a person or an agent made, waiting for
-the bank's row), unmatched (actual entries still waiting for the bank's
-row: hand entries dated today or earlier, hand-made pending transfers
-whose side on a bank-fed account no bank row backs yet, splits with an
-[account] line waiting for that account's row; with `account`, the
-waiting side is on it) and upcoming (plans: every other open expected
-row, schedule occurrences and hand entries dated ahead among them).
+the bank's row), unmatched (the Not cleared view through today, including
+entries waiting for the bank and bank-pending rows when the account's
+online balance leaves them out), and upcoming (plans and transactions
+dated after today). With an account the filter uses that account's side.
+clearing_status and clearing_date describe the displayed side when a
+mark applies.
 
 include_voided=true also lists the zero rows voids left (void_transaction;
 each carries `voided` with its reason); they are hidden by default
@@ -2351,23 +2525,49 @@ withhold: fields to leave out of this answer — any of payee (payees become sta
 | `include_voided` | boolean | no | `false` |
 | `withhold` | array of string \| null | no | `null` |
 
+## set_loan_terms
+
+**Set loan terms** · read-only: no · destructive: yes · idempotent: yes · open world: no
+
+Describe a loan from its closing disclosure or statement. Requires write scope.
+Dates are YYYY-MM-DD. Supply decimal strings for money and annual percentage
+rates, such as "6.375". Leave required_payment empty to have Purser work
+out principal and interest. Use an expense category dedicated to this
+loan's interest. The loan balance and register stay as recorded.
+
+| Parameter | Type | Required | Default |
+| --- | --- | --- | --- |
+| `account` | string | yes | — |
+| `original_amount` | string | yes | — |
+| `started_on` | string | yes | — |
+| `term_months` | integer | yes | — |
+| `annual_rate` | string | yes | — |
+| `kind` | string | no | `"other"` |
+| `first_payment_on` | string \| null | no | `null` |
+| `payment_frequency` | string | no | `"monthly"` |
+| `interest_method` | string \| null | no | `null` |
+| `required_payment` | string \| null | no | `null` |
+| `interest_category_id` | string \| null | no | `null` |
+| `adjustable` | object \| null | no | `null` |
+| `interest_only_until` | string \| null | no | `null` |
+| `balloon_on` | string \| null | no | `null` |
+
 ## set_starting_balance
 
 **Set a starting balance** · read-only: no · destructive: yes · idempotent: yes · open world: no
 
 Start a bank-fed checking, savings, cash or credit-card account from
 the balance its bank reported in the latest sync (write scope). Use it
-when account_balance shows bank_snapshot.comparison.difference far from
-zero on an account that has no starting balance yet: a bank feed brings
-about three months of transactions and nothing from before them.
+to set or verify an account's starting balance. The feed usually only
+brings about three months of its transactions.
 You pass only the account. Purser takes the bank's figure, date, sign and
 basis, and posts ONE entry for the difference against the system account
 equity.opening_balances (neither income nor spending), dated the day
 before the account's earliest transaction.
-Afterwards the comparison's difference is zero. Purser keeps the entry in
-step by itself: when older history is imported it gives way by exactly
-those rows, so do not correct it. Mapping a new account in the UI does
-this by default, so most accounts already have one.
+Verify setup from this operation's status. The dated account_balance
+comparison can differ from setup when there are bank pendings or future
+postings. The entry gives way by the amount of older history imported.
+Mapping a new account in the Purser UI does this by default.
 Safe to repeat: status is set (this call), unchanged (it already had
 one), removed or none. Amounts are ledger sign (a card is negative when
 owed). It is refused, with the reason, when the bank's balance cannot be
@@ -2508,10 +2708,15 @@ Unnamed, the entry waits for its row, which Purser matches on its own
 when certain (one exact row) or offers as a split_backing suggestion;
 several entries for one row is merge_split_entries. The result lists,
 for each waiting account line, exact-amount candidates. The row keeps
-the bank's amount; a posted row becomes a reversal + replacement
-(transaction_id in the result is the new row), a pending one you
-entered changes in place, and the bank's pending row is refused until
-it posts. Edits keep compatible settled lines. Changing a settled leg
+the bank's amount and transaction ID. A posted row becomes a reversal
+and replacement. A pending split changes in place. Account lines can
+clear on their own account before or after the main row. A split on a
+pending row carries only when Purser links the posted row to it. A
+matched manual transaction's lines carry. Set takes_difference=true
+on one category line to assign any difference to it. The default uses
+the largest category line in the transaction's direction. Account lines
+keep their amounts and clearing state. Edits keep compatible settled lines.
+Changing a settled leg
 requires a reviewed historical edit through REST, or unmerging first.
 dry_run=true validates and writes nothing. A split is never a transfer;
 unsplit_transaction removes it.
@@ -2588,7 +2793,8 @@ Undo a merge exactly (write scope): each bank row gets back the
 category it had, and each split entry is back on its account, waiting
 for a row again. A one-to-one match Purser made and you undo is
 remembered: it is never matched automatically again. Also ends a
-keep_split_entries record. dry_run=true writes nothing.
+keep_split_entries record. dry_run=true requires read scope and writes
+nothing. A write-only caller receives a merge receipt.
 
 withhold: fields to leave out of this answer — any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.
 
@@ -2605,7 +2811,7 @@ withhold: fields to leave out of this answer — any of payee (payees become sta
 Remove a split (write scope): the row goes back to a single category —
 category, else the uncategorized placeholder. Refused while a merge
 settles one of its lines (unmerge first). A posted split becomes a
-reversal + replacement (transaction_id is the new row). dry_run=true
+reversal and replacement under the same transaction ID. dry_run=true
 writes nothing.
 
 withhold: fields to leave out of this answer — any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.
@@ -2647,10 +2853,11 @@ hidden=true. min_balance is the account's floor, a decimal string in
 ledger sign: use it when the user says "warn me if checking goes under
 $500" (min_balance="500.00"). Each night Purser projects the next 30 days
 and emits a forecast.shortfall event when the projection drops below the
-floor; forecast_balance shows it as min_balance. A credit card is
-negative when owed, so "warn me past $4,500 owed" is "-4500.00".
-min_balance="" clears the floor and stops the warnings. Checking,
-savings, cash and credit-card accounts only. Categories are renamed in
+floor. min_balance="" clears the floor. Checking, savings and cash
+accounts only. credit_limit is a positive decimal string in the card's
+currency, such as "10000.00". Credit cards only. The nightly forecast
+emits forecast.shortfall when the projected amount owed goes over it.
+credit_limit="" clears it. Categories are renamed in
 the app, not here, and moving an account to another path is done in the
 app too.
 statement_close_day, on a credit card, is the day of the month its
@@ -2662,6 +2869,8 @@ of past statements. card_statement_cycle suggests the day from the
 card's history; set it only when the user confirms or a statement says
 so.
 
+withhold: fields to leave out of this answer — any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.
+
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
 | `account` | string | yes | — |
@@ -2669,11 +2878,13 @@ so.
 | `description` | string \| null | no | `null` |
 | `hidden` | boolean \| null | no | `null` |
 | `min_balance` | string \| null | no | `null` |
+| `credit_limit` | string \| null | no | `null` |
 | `asset_kind` | string \| null | no | `null` |
 | `secured_by` | string \| null | no | `null` |
 | `revalue_after_days` | integer \| null | no | `null` |
 | `balance_true_up` | boolean \| null | no | `null` |
 | `statement_close_day` | integer \| null | no | `null` |
+| `withhold` | array of string \| null | no | `null` |
 
 ## update_award_vest
 
@@ -2943,7 +3154,8 @@ another row (reason=information_only, e.g. interest itemized beside a
 loan payment that includes it), or another reason (reason=other with a
 note). The row is corrected to zero: it stays in the ledger as history
 and a sync never brings it back. A pending row may be voided with no
-reason; an expected row is skipped (prefer skip_instance).
+reason. An expected entry or one still waiting for its bank row is
+skipped without a reason (prefer skip_instance for a schedule).
 
 Void only a row that should not exist at all. A row in the wrong category
 is recategorized (update_transaction); never void a row to hide a balance

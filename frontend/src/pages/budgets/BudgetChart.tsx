@@ -6,7 +6,10 @@
  * accessible equivalent, and each bar's row shows its amounts as a Hint on
  * hover (visual only: the svg is one image to a screen reader). */
 
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
+import { usePickable } from "../../agent-ui/Pickable";
+import { budgetLineLabel } from "../../agent-ui/labels";
+import type { Anchor } from "../../agent-ui/types";
 import { formatMoney, moneySign } from "../../lib/money";
 import { useWidth } from "../../lib/useWidth";
 import { Hint } from "../../components/Tooltip";
@@ -39,15 +42,31 @@ export function barDescription(line: StatusLine, name: string): string {
   return parts.join(", ");
 }
 
+function BudgetBar({
+  anchor,
+  label,
+  hint,
+  ...props
+}: ComponentProps<"g"> & { anchor?: Anchor; label: string; hint: string }) {
+  const pickable = usePickable<SVGGElement>(anchor, label);
+  return (
+    <Hint announced align="start" text={hint}>
+      <g {...props} {...pickable.props} />
+    </Hint>
+  );
+}
+
 export function BudgetChart({
   groups,
   name,
   period,
+  anchorContext,
 }: {
   groups: ChartGroup[];
   name: PathName;
   /** The period in words, for the summary: "November 2026". */
   period: string;
+  anchorContext?: { budgetId: string; period: string };
 }) {
   const [ref, width] = useWidth<HTMLDivElement>();
   const shown = groups.filter((g) => g.lines.length > 0);
@@ -78,13 +97,21 @@ export function BudgetChart({
       const nameChars = Math.floor((width - amounts.length * CHAR_W - 16) / CHAR_W);
       const beyond = Math.max(bar.actual, bar.scheduledEnd) > bar.track + 0.5;
       rows.push(
-        <Hint key={line.category} announced align="start" text={barDescription(line, label)}>
-          <g
-            transform={`translate(0 ${y})`}
-            data-testid="budget-bar"
-            data-category={line.category}
-            data-state={line.state}
-          >
+        <BudgetBar
+          key={line.category}
+          anchor={anchorContext ? {
+            kind: "budget_line",
+            budget_id: anchorContext.budgetId,
+            category: line.category,
+            period: anchorContext.period,
+          } : undefined}
+          label={budgetLineLabel(label, anchorContext?.period ?? period)}
+          hint={barDescription(line, label)}
+          transform={`translate(0 ${y})`}
+          data-testid="budget-bar"
+          data-category={line.category}
+          data-state={line.state}
+        >
             {/* The whole row takes the pointer, so its Hint opens beside a short bar too. */}
             <rect x={0} y={0} width={width} height={ROW_H - 4} fill="transparent" />
             <text x={0} y={13} fontSize={12} fill="currentColor">
@@ -149,8 +176,7 @@ export function BudgetChart({
                 strokeDasharray="3 2"
               />
             )}
-          </g>
-        </Hint>,
+        </BudgetBar>,
       );
       y += ROW_H;
     }

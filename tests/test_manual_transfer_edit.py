@@ -24,6 +24,7 @@ from sqlalchemy import Engine, select, text
 import purser.db
 from purser.models import AuditLog
 from tests.conftest import today
+from tests.revision_rows import live_revision_id
 from tests.test_matching import _imported
 
 D = Decimal
@@ -218,7 +219,7 @@ class TestPosted:
 
         result = _ok(_apply(client, transfer, body, seen))
         head = result["transaction_id"]
-        assert head != transfer
+        assert head == transfer
         detail = _ok(client.get(f"/transactions/{head}"))
         assert detail["is_transfer"] is True and detail["status"] == "posted"
         assert (detail["date"], detail["payee"], detail["description"]) == (
@@ -234,7 +235,7 @@ class TestPosted:
                     "SELECT r.reverses_id, h.reverses_id = r.id FROM transactions h "
                     "JOIN transactions r ON r.id = h.reverses_id WHERE h.id = :h"
                 ),
-                {"h": head},
+                {"h": live_revision_id(head)},
             ).one()
         assert str(chain[0]) == transfer and chain[1] is True
         # Each register shows the one corrected row.
@@ -302,7 +303,7 @@ class TestPosted:
     def test_a_label_edit_stays_one_request(self, client: TestClient) -> None:
         transfer = _transfer(client, "100.00", "posted")
         edited = _ok(client.patch(f"/transactions/{transfer}", json={"description": "Holiday"}))
-        assert edited["id"] != transfer and edited["description"] == "Holiday"
+        assert edited["id"] == transfer and edited["description"] == "Holiday"
         assert _legs(client, edited["id"]) == {CHECKING: D("-100.00"), SAVINGS: D("100.00")}
 
 
@@ -387,6 +388,7 @@ class TestTransferEditable:
                 "/schedules",
                 json={
                     "name": "Monthly saving",
+                    "autopost_policy": "wait_for_match",
                     "account": CHECKING,
                     "counterparty_account": SAVINGS,
                     "rrule": "FREQ=MONTHLY",

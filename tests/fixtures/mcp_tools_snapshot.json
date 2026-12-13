@@ -37,7 +37,7 @@
   {
     "name": "account_balance",
     "title": "Account balance",
-    "description": "Point-in-time balance of one real account (UUID or path). Open\nbrokerage accounts add their latest\nholdings market value on top of the postings basis (method\n'postings+holdings'); everything else answers from the STORED running\nbalances alone (method 'postings'; register semantics: chain-head\npending+posted rows). as_of is an ISO date, default today; 0 before the\naccount's first activity; closed accounts answer their whole history.\nbank_snapshot carries the latest bank-reported and available balances,\ntheir currency, source timestamp/precision, ingestion time and freshness,\nunder the same read scope. Available balance is separate (e.g. remaining\ncredit on a card). Its comparison reports live posted and pending-inclusive\ntotals over ALL recorded dates, the effective/learned/pinned basis and exact\nbank-minus-ledger difference; matches_either_basis is the separate alert\npolicy. Null means unknown/unavailable, never zero. Even with as_of, this\nsnapshot is LATEST, not historical bank truth. For a balance over TIME,\ncall balance_history instead of looping this.",
+    "description": "Point-in-time balance of one real account (UUID or path). Open\nbrokerage accounts add their latest\nholdings market value on top of the postings basis (method\n'postings+holdings'); everything else answers from the STORED running\nbalances alone (method 'postings'; register semantics: chain-head\npending+posted rows). as_of is an ISO date, default today; 0 before the\naccount's first activity; closed accounts answer their whole history.\nbank_snapshot carries the latest bank-reported and available balances,\ntheir currency, source timestamp/precision, ingestion time and freshness,\nunder the same read scope. Available balance is separate (e.g. remaining\ncredit on a card). Its comparison reports live posted and pending-inclusive\ntotals through today, the effective/learned/pinned basis, the Purser balance\nminus online balance, the not-cleared count and total, and what no\ntransaction explains. matches_either_basis is the separate alert policy.\nNull means unknown/unavailable, never zero. Even with as_of, this\nsnapshot is LATEST, not historical bank truth. For a balance over TIME,\ncall balance_history instead of looping this.",
     "annotations": {
       "title": "Account balance",
       "readOnlyHint": true,
@@ -65,6 +65,206 @@
       },
       "required": [
         "account"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "account_equity",
+    "title": "Read property equity and what built it",
+    "description": "Read what built the equity in one property account (UUID or path).\n\nReturns value, combined secured debt, equity and ownership percentages,\nwith the down payment, net principal paid down, changes in value and\nimprovements when the ledger establishes a starting day. Includes the\nnet reduction in secured debt this year when positive. Money and\npercentages are decimal strings. Mixed currencies have no combined total.",
+    "annotations": {
+      "title": "Read property equity and what built it",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "account": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "agent_request_changes",
+    "title": "Inspect agent request changes",
+    "description": "Read the reported changes, the token's ledger audit record during its\nclaim windows, and any individual undo tool calls. Overlap means another\nrequest was being held at the same time.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
+    "annotations": {
+      "title": "Inspect agent request changes",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "withhold": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "answer_agent_request",
+    "title": "Answer an agent request",
+    "description": "Answer a request and complete your claim. On a change request pass\nchanges as a list of kind, id and note (empty when nothing changed).\nOn a question you can suggest a change. Any reply added during your\nclaim goes back in the queue as a follow-up.",
+    "annotations": {
+      "title": "Answer an agent request",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "claim_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 8000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "changes": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "transaction",
+                      "account",
+                      "budget",
+                      "schedule",
+                      "rule",
+                      "category",
+                      "holding"
+                    ],
+                    "type": "string"
+                  },
+                  "id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "note": {
+                    "maxLength": 200,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "id",
+                  "note"
+                ],
+                "type": "object"
+              },
+              "maxItems": 200,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "refs": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "transaction",
+                      "account",
+                      "budget",
+                      "schedule",
+                      "rule",
+                      "category",
+                      "holding"
+                    ],
+                    "type": "string"
+                  },
+                  "id": {
+                    "format": "uuid",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "id"
+                ],
+                "type": "object"
+              },
+              "maxItems": 50,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "suggested_change": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "outcome": {
+          "enum": [
+            "answered",
+            "could_not"
+          ],
+          "type": "string",
+          "default": "answered"
+        }
+      },
+      "required": [
+        "id",
+        "claim_id",
+        "text"
       ],
       "type": "object"
     }
@@ -375,6 +575,45 @@
     }
   },
   {
+    "name": "claim_agent_request",
+    "title": "Claim an agent request",
+    "description": "Claim a request for 15 minutes and read its prompt and thread. Pass the\nreturned claim_id to progress, answer or release calls. Only one token can\nhold this request. Your token can hold several requests.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
+    "annotations": {
+      "title": "Claim an agent request",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "withhold": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "name": "confirm_transfer",
     "title": "Confirm a transfer",
     "description": "Confirm an opposite-amount pair as one transfer (write scope).\nPosted cross-account pairs within the household's transfer window (5 days\nunless changed in Settings) that carry a transfer signal (a transfer\nkeyword, the counterparty account's name, a transfer_link rule, or an\ninstance of an active transfer schedule) auto-link at import and in the\nnightly sweep, unless the household's matching option is Recommend; pairs\nWITHOUT a signal, and every pair under Recommend, stay candidates and need\nthis explicit confirm, as do pairs up to 7 days apart; this confirm takes\nany pair, whatever its dates (a recent pair of POSTED rows also waits in\nlist_suggestions as a kind='transfer_pair' card, which decide_suggestion\naccepts the same way or rejects as not a transfer; confirming the pair\nhere accepts its card \u2014 a pair with a pending row has no card). Either id\nmay be a transfer waiting for its other side: the bank row then joins it.\nA row already matched to an expected transfer still pairs with that\ntransfer's other side, and the match moves onto the confirmed transfer. An\nid of a row corrected since you read it (the categorize pass corrects\nuncategorized posted rows) is followed to its replacement, the same bank\nline.\n\nSplit loan payment: when the cash leg pays more than the principal leg\nthe loan account shows (the rest is interest or fees), pass\nremainder_category = the expense category for that part (e.g.\nexpenses.fees.interest). Both bank legs keep their exact amounts, the\ndifference becomes one posting to that category, and no full-payment\nloan leg is invented. The incoming (principal) amount must be positive\nand smaller than the outgoing (cash) amount; the result then also\ncarries remainder and remainder_category. Never automatic; unlinking\nthe transfer restores both bank rows.\n\nA rule to link pairs like this automatically from now on: the answer\nsays repeats=true, with the drafted rule as a sentence, when the pattern\nrepeats (the payee was on another transfer of the pair in the last 400\ndays, or the rule would link another pair now): ask the person whether\nto link it automatically. create_rule=true creates that transfer_link\nrule, active, starting on this pair's date (rule_id in the answer);\nlink_earlier=true with confirm_links=N starts it with no date and links\nevery pair it covers now, later ones included (preview_link_rule answers\nN as earlier). No second rule when one covers the pair (covered_by).\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
@@ -506,7 +745,7 @@
   {
     "name": "create_schedule",
     "title": "Create a schedule",
-    "description": "Create a bill/income schedule (e.g. from a parsed statement email).\nIt is created active. When you are acting on your own initiative rather\nthan on the user's request (a pattern you noticed), pass propose=true:\nit lands as a suggestion for the user to decide, and is refused when the\naccount already has a schedule for that payee or counterparty (the error\nnames it). note (200 characters or fewer) is a proposal's evidence for\nthe person deciding it, such as the statement line you read; it shows on\nthe suggestion's card. A direct create keeps no note.\n\npayee is who is paid or pays (required for a flat schedule unless memo is\nsent); memo is an optional free-text note. The schedule's label (its\ninstances' description) is the memo, else the payee, else a transfer's\ncounterparty account. name is the older single field: sent without memo\nit becomes a transfer's memo, a flat schedule's payee when payee is\nomitted, or otherwise its memo \u2014 prefer payee and memo.\n\nrrule is RFC 5545 (FREQ=MONTHLY;BYMONTHDAY=6,20 is semi-monthly); dtstart\n(YYYY-MM-DD) anchors it \u2014 pass the last real occurrence so anchor-sensitive\nrules count from it. ends_on (YYYY-MM-DD) is the last day an occurrence can\nfall on (a loan's last payment); never write UNTIL by hand. once: true,\nwithout rrule or ends_on, is a one-time payment on dtstart (required).\namount is the schedule account's leg (negative = money out); required\nfor amount_type=fixed, the fallback for amount_type=estimated\n(estimate_basis last | rolling_avg_3 | rolling_avg_12 from confirmed\nmatches, or counterparty_balance = pay the counterparty's full reported\nbalance, for card payments).\n\nA recurring TRANSFER \u2014 card payment, loan payment, 529/IRA contribution \u2014\nnames the other real account as counterparty_account instead of a\ncategory; its instances are two-leg expected transfers. The schedule is\nitself the signal that links its bank rows (the same two accounts, exactly\nthe instance amount, both sides within the household's transfer window\nof the instance \u2014 also when\nthe sides post on different days), and the confirmed transfer settles the\ninstance once.\n\nA payment to a CREDIT CARD that has a statement closing day\n(update_account statement_close_day) can be sized from the statement\ncycle: payment_amount = statement_balance (what the statement showed,\nless credits since), minimum_due (a recorded statement's minimum, else\namount), fixed (amount, never more than the statement) or\ncurrent_balance; later_estimate sizes the payments after the next =\nstatement_average (the average of the last later_window statements,\ndefault 6), same_cycle_last_year or fixed (amount). An estimated payment\nto a card with a closing day defaults to statement_balance and\nstatement_average.\n\namount_match says how far a bank row's amount may differ for the match\nto be certain: exact = the same amount; within = at most within_amount\n(money) or within_percent of the scheduled amount; any = any amount.\nUnset: exact for a fixed amount, any for an estimated one (utilities,\ninterest, card payments sized from a statement). The payee must agree,\nno other bank row may be as likely, and the dates must be within\nmatch_days (0-5, default 3). A certain match settles on its own unless\nthe household's matching option is Recommend; anything else waits as a\nkind='match' suggestion, review_reason price_changed when only the\namount differs: after accepting it, set the new amount with\nupdate_schedule(amount=...) if the price changed. A proposal keeps the\namount_match it is sent (unset: the kind's default). The answer names\nthe schedule's amount_match. autopost_policy is stored, no effect.\n\npayee_match names the bank's own text when the payee is not how the bank\nwrites it: equals (payee_match_text is the bank row's payee or its\ndescription) or contains (a whole-word run in either); case and\npunctuation are ignored. Once set it is mandatory: a bank row that fails\nit is never matched to this schedule, and one that passes agrees on who.\nUnset: automatic, the payee's similarity.\n\nlines splits each settled bank row, as split_transaction's lines\n({category, amount, memo}; two or more): a paycheck's gross, taxes and\n[401k]. Or lines_from=<transaction id> copies a split on the account.\nA fixed schedule sent lines without amount expects their total.\non_difference says where a differing bank amount goes: line (default;\nonto the line difference_target names, else the largest in the row's\ndirection), category (an extra line to the category difference_target\nnames) or ask (a split card to accept or edit). The occurrence stays one\nrow in category, so forecasts and budgets are unchanged.",
+    "description": "Create a bill/income schedule (e.g. from a parsed statement email).\nIt is created active. When you are acting on your own initiative rather\nthan on the user's request (a pattern you noticed), pass propose=true:\nit lands as a suggestion for the user to decide, and is refused when the\naccount already has a schedule for that payee or counterparty (the error\nnames it). note (200 characters or fewer) is a proposal's evidence for\nthe person deciding it, such as the statement line you read; it shows on\nthe suggestion's card. A direct create keeps no note.\n\npayee is who is paid or pays (required for a flat schedule unless memo is\nsent); memo is an optional free-text note. The schedule's label (its\ninstances' description) is the memo, else the payee, else a transfer's\ncounterparty account. name is the older single field: sent without memo\nit becomes a transfer's memo, a flat schedule's payee when payee is\nomitted, or otherwise its memo \u2014 prefer payee and memo.\n\nrrule is RFC 5545 (FREQ=MONTHLY;BYMONTHDAY=6,20 is semi-monthly); dtstart\n(YYYY-MM-DD) anchors it \u2014 pass the last real occurrence so anchor-sensitive\nrules count from it. ends_on (YYYY-MM-DD) is the last day an occurrence can\nfall on (a loan's last payment); never write UNTIL by hand. once: true,\nwithout rrule or ends_on, is a one-time payment on dtstart (required).\namount is the schedule account's leg (negative = money out); required\nfor amount_type=fixed, the fallback for amount_type=estimated\n(estimate_basis last | rolling_avg_3 | rolling_avg_12 from confirmed\nmatches, or counterparty_balance = pay the counterparty's full reported\nbalance, for card payments).\n\nA recurring TRANSFER \u2014 card payment, loan payment, 529/IRA contribution \u2014\nnames the other real account as counterparty_account instead of a\ncategory; its instances are two-leg expected transfers. The schedule is\nitself the signal that links its bank rows (the same two accounts, exactly\nthe instance amount, both sides within the household's transfer window\nof the instance \u2014 also when\nthe sides post on different days), and the confirmed transfer settles the\ninstance once.\n\nA payment to a CREDIT CARD that has a statement closing day\n(update_account statement_close_day) can be sized from the statement\ncycle: payment_amount = statement_balance (what the statement showed,\nless credits since), minimum_due (a recorded statement's minimum, else\namount), fixed (amount, never more than the statement) or\ncurrent_balance; later_estimate sizes the payments after the next =\nstatement_average (the average of the last later_window statements,\ndefault 6), same_cycle_last_year or fixed (amount). An estimated payment\nto a card with a closing day defaults to statement_balance and\nstatement_average.\n\namount_match says how far a bank row's amount may differ for the match\nto be certain: exact = the same amount; within = at most within_amount\n(money) or within_percent of the scheduled amount; any = any amount.\nUnset: exact for a fixed amount, any for an estimated one (utilities,\ninterest, card payments sized from a statement). The payee must agree,\nno other bank row may be as likely, and the dates must be within\nmatch_days (0-5, default 3). A certain match settles on its own unless\nthe household's matching option is Recommend; anything else waits as a\nkind='match' suggestion, review_reason price_changed when only the\namount differs: after accepting it, set the new amount with\nupdate_schedule(amount=...) if the price changed. A proposal keeps the\namount_match it is sent (unset: the kind's default). The answer names\nthe schedule's amount_match. autopost_policy defaults to auto_post, which\nenters an occurrence on its due date. Use wait_for_match to leave it\nplanned until enter_instance or a bank match.\n\npayee_match names the bank's own text when the payee is not how the bank\nwrites it: equals (payee_match_text is the bank row's payee or its\ndescription) or contains (a whole-word run in either); case and\npunctuation are ignored. Once set it is mandatory: a bank row that fails\nit is never matched to this schedule, and one that passes agrees on who.\nUnset: automatic, the payee's similarity.\n\nlines splits each settled bank row, as split_transaction's lines\n({category, amount, memo}; two or more): a paycheck's gross, taxes and\n[401k]. Or lines_from=<transaction id> copies a split on the account.\nA fixed schedule sent lines without amount expects their total.\nSet from_loan_terms=true on the [Loan] and its interest category lines\nto calculate the pair at entry. Their amounts set the combined payment.\non_difference says where a differing bank amount goes: line (default;\nonto the line difference_target names, else the largest in the row's\ndirection), category (an extra line to the category difference_target\nnames) or ask (a split card to accept or edit). The occurrence stays one\nrow in category, so forecasts and budgets are unchanged.",
     "annotations": {
       "title": "Create a schedule",
       "readOnlyHint": false,
@@ -617,7 +856,7 @@
           "default": null
         },
         "autopost_policy": {
-          "default": "wait_for_match",
+          "default": "auto_post",
           "type": "string"
         },
         "counterparty_account": {
@@ -1187,6 +1426,30 @@
     }
   },
   {
+    "name": "enter_instance",
+    "title": "Enter a scheduled transaction",
+    "description": "Book a planned scheduled transaction as pending (write scope).\nA live match proposal keeps the transaction planned and returns status=expected.",
+    "annotations": {
+      "title": "Enter a scheduled transaction",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "transaction_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "transaction_id"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "name": "feed_status",
     "title": "Bank feed status",
     "description": "Bank feed health in one look: one line per bank login with its\nprovider (simplefin) and status ok, needs_login or error, how\nmany accounts it delivers and how many feed a ledger account. A login\nthat needs the person carries action: simplefin_bridge (sign in again at\nSimpleFIN Bridge), or another action a provider reports (tell the\nperson what it says; you cannot act on it). When SimpleFIN Bridge\nrefused Purser's own access, every login of that connection reads\nneeds_login with that issue and action simplefin_bridge (renew the\naccess at the Bridge). A login whose holdings did\nnot arrive shows its issue with\nstatus error, and not_read for accounts this version does not read.\nThen only the accounts that need\nattention: not_connected (a feed account no ledger account takes, e.g. a\nnewly opened one; one the user chose to ignore is not listed), stale Nd\n(the bank balance has not updated for N days), an act.* code (the bank\nfailed to deliver it), cash_mismatch D (the provider's cash and the balance\nless holdings differ by D, so no cash adjustment was made), unvested_holdings\n(holdings counted at their vested figures, so the account reads below\nthe broker's balance), ambiguous_id.\nAccount numbers are never shown. Use it for \"did a new account show up?\" or \"which bank needs\nme?\". A not_connected account carries a ref: map_feed_accounts maps it.\nNever ask the person for a bank password; they sign in on the feed's or\nthe bank's own page.",
@@ -1415,7 +1678,7 @@
   {
     "name": "keep_split_entries",
     "title": "Keep split entries",
-    "description": "Keep split entries as they are (write scope): the account's feed will\nnever send their row (a plan that does not report contributions, or\nhistory from before the feed: get_transaction marks such a line\nno_counterpart). They stop waiting: a brokerage's balance check is then\nfree to correct them, and the account's reconciliation in the Purser UI\nstops listing them. Changes no balance. Only when\nthe person says the row will not come; unmerge with the returned\nmerge_id takes it back. entries as for merge_split_entries.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
+    "description": "Keep split entries as they are (write scope): the account's feed will\nnever send their row (a plan that does not report contributions, or\nhistory from before the feed: get_transaction marks such a line\nno_counterpart). They stop waiting: a brokerage's balance check is then\nfree to correct them, and the account's reconciliation in the Purser UI\nstops listing them. Changes no balance. Only when\nthe person says the row will not come; unmerge with the returned\nmerge_id takes it back. entries as for merge_split_entries.\nA preview requires read scope. A write-only caller receives a merge receipt.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
     "annotations": {
       "title": "Keep split entries",
       "readOnlyHint": false,
@@ -1461,7 +1724,7 @@
   {
     "name": "list_accounts",
     "title": "List accounts",
-    "description": "Real accounts with current balances (pending+posted). Brokerage accounts\nadd their latest holdings market value on top of the postings sum\n(balance_method='postings+holdings', with the snapshot's\nbalance_as_of date). A reconciled account carries\nlast_reconciled_on: the newest date it was reconciled to, among the\nreconciliations that still stand (information only). A hand-valued\nasset (type property) carries asset_kind (house, car, ...) and, when\nit secures loans, equity (its value plus those loans, ledger sign)\nwith secured_loans (their paths); a secured loan carries secured_by\n(the asset's path). An asset whose value is older than its\nrevalue_after_days carries value_stale=true and last_valued. Every\nasset carries gain (the sum of its changes in value) and\nmoney_put_in (its purchase and transfers); together they are its\nvalue.\n\ninclude: [\"external_ids\"] returns the bank's account and connection identifiers, which are left out unless asked for.",
+    "description": "Real accounts with current balances (pending+posted). Brokerage accounts\nadd their latest holdings market value on top of the postings sum\n(balance_method='postings+holdings', with the snapshot's\nbalance_as_of date). A reconciled account carries\nlast_reconciled_on: the newest date it was reconciled to, among the\nreconciliations that still stand (information only). A hand-valued\nasset (type property) carries asset_kind (house, car, ...) and, when\nit secures loans, equity (its value plus those loans, ledger sign)\nwith secured_loans (their paths). Equity is null for mixed currencies.\nA secured loan carries secured_by\n(the asset's path). An asset whose value is older than its\nrevalue_after_days carries value_stale=true and last_valued. Every\nasset carries gain (the sum of its changes in value) and\nmoney_put_in (its purchase and transfers); together they are its\nvalue. Credit cards carry credit_limit as a decimal string or null when\nunset. A loan with terms carries loan_annual_rate, loan_required_payment,\nand loan_projected_payoff_on from the balance dated today.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.\n\ninclude: [\"external_ids\"] returns the bank's account and connection identifiers, which are left out unless asked for.",
     "annotations": {
       "title": "List accounts",
       "readOnlyHint": true,
@@ -1476,7 +1739,70 @@
           "default": true,
           "type": "boolean"
         },
+        "withhold": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "include": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "list_agent_requests",
+    "title": "List agent requests",
+    "description": "Poll for requests from the Purser UI. Queued requests are oldest first.\nEach item carries its ID, mode, anchor kinds, and a short text preview.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
+    "annotations": {
+      "title": "List agent requests",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": [
+            "queued",
+            "claimed",
+            "answered",
+            "expired",
+            "cleared"
+          ],
+          "type": "string",
+          "default": "queued"
+        },
+        "limit": {
+          "default": 30,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "withhold": {
           "anyOf": [
             {
               "items": {
@@ -1837,7 +2163,7 @@
   {
     "name": "list_schedules",
     "title": "List schedules",
-    "description": "Bill/income schedules with next due dates. name is the label (memo,\nelse payee, else the transfer counterparty); payee and memo are the\nfields create_schedule and update_schedule take. A schedule with split\nlines also carries lines, on_difference and difference_target; one with\nan end carries ends_on (the last day an occurrence can fall on), and a\none-time schedule once: true. One that names the bank's text carries\npayee_match (equals | contains) and payee_match_text.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
+    "description": "Bill/income schedules with next due dates. name is the label (memo,\nelse payee, else the transfer counterparty); payee and memo are the\nfields create_schedule and update_schedule take. A schedule with split\nlines also carries lines, on_difference and difference_target; one with\nan end carries ends_on (the last day an occurrence can fall on), and a\none-time schedule once: true. One that names the bank's text carries\npayee_match (equals | contains) and payee_match_text. autopost_policy\nsays whether occurrences enter the pending ledger on their due dates.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
     "annotations": {
       "title": "List schedules",
       "readOnlyHint": true,
@@ -1950,7 +2276,7 @@
   {
     "name": "list_unmatched",
     "title": "Unmatched transactions",
-    "description": "Unmatched report with aging. direction=expected -> expected rows,\nlate ones with late=true (past their date; a purchase a person or an\nagent entered by hand after the fact only once its date is further back\nthan the household's entry match window, 5 days unless changed, plus 2\nfor the bank row to arrive; keep rows by late, not by aging_days);\ndirection=posted -> unexpected spend to triage. A late row\nneeds_attention lists today carries attention: late_bill, or\nunmatched_entry for an entry recorded after the fact; one left out until\ntomorrow (remind_tomorrow) carries remind_on instead. An expected row the\nmatcher has proposed a bank row for carries has_proposed_match,\nproposed_posted_id (that bank row's id) and proposal_id (the proposal's\nid); both keys are absent otherwise. The proposal waits in\nlist_suggestions (kind='match') for decide_suggestion; match with\nexpected_id = transaction_id and posted_id = proposed_posted_id also\nconfirms it.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
+    "description": "Unmatched report with aging. direction=expected includes expected and\ndue pending rows awaiting settlement. Late rows have late=true. A manual\ntransaction recorded after the fact is late once its date is further back\nthan the household's entry match window, 5 days unless changed, plus 2\nfor the bank row to arrive. Filter using late.\ndirection=posted -> unexpected spend to triage. A late row\nneeds_attention lists today carries attention: late_bill, or\nunmatched_entry for an entry recorded after the fact; one left out until\ntomorrow (remind_tomorrow) carries remind_on instead. An expected row the\nmatcher has proposed a bank row for carries has_proposed_match,\nproposed_posted_id (that bank row's id) and proposal_id (the proposal's\nid); both keys are absent otherwise. The proposal waits in\nlist_suggestions (kind='match') for decide_suggestion; match with\nexpected_id = transaction_id and posted_id = proposed_posted_id also\nconfirms it.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
     "annotations": {
       "title": "Unmatched transactions",
       "readOnlyHint": true,
@@ -1980,6 +2306,85 @@
           "default": null
         }
       },
+      "type": "object"
+    }
+  },
+  {
+    "name": "loan_payoff",
+    "title": "Compare loan payoff plans",
+    "description": "Compare the required payments and existing payment schedules from the\nbalance dated today. Returns paid and remaining interest, payoff dates and\ndifferences. Try an extra amount each payment, a one-time payment with its\ndate, a recast after it, or a rate at the next adjustable-rate change.\nMoney and rates use decimal strings, dates use YYYY-MM-DD. A what-if leaves\nthe loan and schedules as they were.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
+    "annotations": {
+      "title": "Compare loan payoff plans",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "extra": {
+          "default": "0",
+          "type": "string"
+        },
+        "once_amount": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "once_on": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "recast": {
+          "default": false,
+          "type": "boolean"
+        },
+        "rate": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "withhold": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "account"
+      ],
       "type": "object"
     }
   },
@@ -2023,7 +2428,7 @@
   {
     "name": "match",
     "title": "Match an expected transaction",
-    "description": "Manually match an expected transaction to a posted one (write scope)\n\u2014 \"mark paid\". Open proposals also wait in list_suggestions\n(kind='match'), decided with decide_suggestion; calling match with\nexpected_id and proposed_posted_id (from list_unmatched) confirms the\nproposal in place too, and can pair a bank row a rejected proposal\nnamed. A posted row proposed for a different expected is refused,\nnaming it. The bank row takes the expected row's category (a hand\nentry's or a schedule occurrence's) unless a person or an agent chose\nits category.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
+    "description": "Match an expected or due pending transaction to its bank row\n(write scope). Open proposals also wait in list_suggestions\n(kind='match'), decided with decide_suggestion; calling match with\nexpected_id and proposed_posted_id (from list_unmatched) confirms the\nproposal in place too, and can pair a bank row a rejected proposal\nnamed. A bank row proposed for a different transaction is refused,\nnaming it. An exact amount match applies a manual transaction's split to\nthe bank row, and a match at a different amount keeps the bank row's\ncategory. Scheduled occurrences use the schedule's split rules. For a flat transaction,\nan existing bank category chosen by a person or agent takes priority.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
     "annotations": {
       "title": "Match an expected transaction",
       "readOnlyHint": false,
@@ -2065,7 +2470,7 @@
   {
     "name": "merge_split_entries",
     "title": "Merge split entries with bank rows",
-    "description": "Merge split entries with the bank rows that settle them (write scope).\nA split entry is a split's [Account] line ([assets.retirement_401k]\n-100.00): it counts on that account at once, until that account's own\nbank row arrives. When ONE row (or one sync's set of rows, a feed that\nsends one per fund) covers SEVERAL entries \u2014 a regular paycheck and a\nbonus check paid the same day, one plan contribution for both \u2014 Purser\nnever merges them itself: needs_attention (type split_entries) lists the\ncombinations the evidence supports (a row and the entries dated within\nits window that sum exactly to it) and you merge one here when the\nperson agrees. One row for one entry is\nusually matched by Purser itself. entries: [{transaction_id, line?}]\n(the split; line, counting from 1, only when the split has more than one\nline on the account); row_ids: the account's bank rows. Their totals\nmust be equal exactly. The rows become the record in the account's\nregister, on the bank's dates, listing what they cover; balances,\nincome and spending do not change. Ask the person before merging\nentries they did not name; dry_run=true shows the merge and writes\nnothing. unmerge undoes it exactly. For one entry and one row,\ncreate_rule, link_earlier and confirm_links make the transfer_link rule\nthat settles entries like it on its own, as confirm_transfer does.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
+    "description": "Merge split entries with the bank rows that settle them (write scope).\nA split entry is a split's [Account] line ([assets.retirement_401k]\n-100.00): it counts on that account at once, until that account's own\nbank row arrives. When ONE row (or one sync's set of rows, a feed that\nsends one per fund) covers SEVERAL entries \u2014 a regular paycheck and a\nbonus check paid the same day, one plan contribution for both \u2014 Purser\nnever merges them itself: needs_attention (type split_entries) lists the\ncombinations the evidence supports (a row and the entries dated within\nits window that sum exactly to it) and you merge one here when the\nperson agrees. One row for one entry is\nusually matched by Purser itself. entries: [{transaction_id, line?}]\n(the split; line, counting from 1, only when the split has more than one\nline on the account); row_ids: the account's bank rows. Their totals\nmust be equal exactly. The rows become the record in the account's\nregister, on the bank's dates, listing what they cover; balances,\nincome and spending do not change. Ask the person before merging\nentries they did not name. dry_run=true requires read scope and writes\nnothing. A write-only caller receives a merge receipt. unmerge undoes\nit exactly. For one entry and one row,\ncreate_rule, link_earlier and confirm_links make the transfer_link rule\nthat settles entries like it on its own, as confirm_transfer does.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
     "annotations": {
       "title": "Merge split entries with bank rows",
       "readOnlyHint": false,
@@ -2148,7 +2553,7 @@
   {
     "name": "needs_attention",
     "title": "Needs attention",
-    "description": "Everything that waits for the person, in one read: the web app's\nNeeds attention page as data, with a link and the allowed actions on\nevery item. Use it to show someone what to decide (in a messaging app,\none message per item with its actions as buttons).\n\ngroups: one per type with something in it, in this order, each with\nlevel, title and help. Problems (level problem): late_bills (planned\npayments, deposits and transfers past their date with nothing recorded\nyet: a schedule's occurrence, a one-off planned ahead, an uncleared\nimported row), unmatched_entries (a purchase entered by hand after the\nfact that no bank row has matched, only the entry match window plus 2\ndays past it (7 by default): nothing is owed, its bank row is what is\nmissing), reconciliation_adjustments, sign_changes (sign_change: the bank re-sent\nrows with the opposite sign, so it may have changed how it signs\namounts; the item carries pairs, advice and the account's settings_url;\ntell the person, never change a setting yourself; Acknowledge once they\nhave seen it), bank_connections (a bank login that needs the person: its\ninstitution, provider, code and action: simplefin_bridge, sign\nin again at SimpleFIN Bridge; another action, as a provider reports it;\ncode con.access, with no institution: SimpleFIN Bridge refused Purser's\nown access, renew it there; no actions: tell the person, never ask for a\nbank password),\nrules_to_closed_accounts (an active rule whose target account is closed,\nso it files nothing: rule, account and message; no actions: the person\nreopens the account or changes the rule). To decide\n(decide):\npayment_variations (suggestion kind match),\npossible_transfers (transfer_pair, then split_backing: a row that may be\nthe other side of a split's account line), split_entries (below),\nuncategorized (bank rows with no category), then any suggestion kind\nadded later (its own type, no actions). Recommendations (recommended,\noptional): recommended_schedules (schedule), category_rules (split, then\ntransfer_link, then trade_rule; when the person wants none of a type's\ncards, dismiss_recommendation rejects them all for good, given its\ncount), uncategorized_other (rows with no\ncategory that need no review, such as imported history: count 1, one\nitem with rows, oldest_date, newest_date and q, the search_transactions\nq that lists them; categorize them with update_transaction or a rule;\nits actions, Snooze 30d and Don't show this again, are\ndismiss_recommendation calls, for when the person says so). Done for\nyou (done):\nconfirmed_automatically (what schedules' rules confirmed and the rows the\nimport matched to a split entry in the last 7 days; nothing to decide \u2014\nunmerge undoes a split_backing item's merge). split_entries (decide):\none item per account whose bank rows support a merge of several split\nentries. combinations (the first 3; combination_count when more): each\nis one unconfirmed bank row (row) and two or more waiting entries dated\nwithin the row's window whose amounts sum exactly to it (entries, each\nwith days_from_row), with total, difference (0) and same_payee. Show\nthe person that evidence; Merge (merge_split_entries, dry_run=true\nfirst) needs entries ([{transaction_id, line}]) and row_ids (the row's\ntransaction_id) of the combination they choose. Purser never merges\none itself. undone counts merges the bank's change of a pending row\ntook back this week.\n\ntotal counts the problem and decide types: what the web app shows on\nits Needs attention link. Uncategorized adds only its rows dated within\nits window (days, the attention_uncategorized_days setting): its count\nis every row, counted the recent ones. Every group has count and counted\n(what it adds to total; 0 for recommended and done); levels sums them\nper level, each with its title and help line. The review types carry\naccounts (with their register links).\n\nEach group lists its first items (at most limit, 1 to 10, default 3,\nfitted to the response budget; truncated when the budget left one out):\na type of several suggestion kinds lists its kinds in order (kinds:\neach kind's count), each oldest first, and every suggestion item names\nits kind. more is the existing call that lists the rest: list_suggestions\nwith sort=oldest and offset for the first kind with items left (page on\nwith offset; then call it for each later kind in kinds with offset 0),\nlist_unmatched (keep rows by attention: late_bill or unmatched_entry),\nreview_batch with the type's reason and offset (page on with offset, 25\na call).\n\nEvery item has url (opens Purser on that item; ids only) and\nactions: [{label, tool, arguments, needs?}]. Each action is a complete\ncall of the named tool: call it with arguments as given, adding a value\nfor every name in needs (a category path for update_transaction, the bank\nrow's id as posted_id for match). Labels are fixed words (the Purser UI's\nbuttons) and never carry a payee, description or amount, so use them as\nbutton text. A late bill's first action follows its account: with a bank\nfeed \"Find payment\" (\"Find deposit\", \"Find transfer\"; match, needs\nposted_id: payment_candidates lists the bank rows to choose from, best\nfirst, and the person compares payee, date and amount before you\nmatch), with none \"Mark paid\" (\"Mark received\", \"Record transfer\";\nsettle_expected, needs the amount and date actually paid). Then \"Change\nexpected date\" (reschedule_expected, needs date: this payment only),\n\"Skip this payment\" (an occurrence of a series) or \"Cancel planned\npayment\" (a one-time one), and \"Remind me tomorrow\" (remind_tomorrow:\noff this list until the next day, nothing else changes). An unmatched\nentry has \"Find transaction\" (or the Mark paid call where no bank feeds\nits account). A row settled since this read is refused, saying what\nsettled it. A decision missing from actions (editing a draft first,\nactivating a draft rule, undo) is made through url.\n\naccount (id or path) narrows every type to one account; kind keeps one\ntype (a type key above; an old group key such as match is read as the\ntype it became, and review, which became two, is refused). total and\nlevels always cover every type (of the account, when given), whatever\nkind keeps; with kind the headline\nleads with that type and its counts, then says the whole picture as\n\"Everything together: ...\".\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
+    "description": "Everything that waits for the person, in one read: the web app's\nNeeds attention page as data, with a link and the allowed actions on\nevery item. Use it to show someone what to decide (in a messaging app,\none message per item with its actions as buttons).\n\ngroups: one per type with something in it, in this order, each with\nlevel, title and help. Problems (level problem): late_bills (planned\npayments, deposits and transfers past their date with nothing recorded\nyet: a schedule's occurrence, a one-off planned ahead, an uncleared\nimported row), unmatched_entries (a manual transaction recorded after the\nfact that no bank row has matched, only the entry match window plus 2\ndays past it (7 by default): nothing is owed, its bank row is what is\nmissing), reconciliation_adjustments, sign_changes (sign_change: the bank re-sent\nrows with the opposite sign, so it may have changed how it signs\namounts; the item carries pairs, advice and the account's settings_url;\ntell the person, never change a setting yourself; Acknowledge once they\nhave seen it), bank_connections (a bank login that needs the person: its\ninstitution, provider, code and action: simplefin_bridge, sign\nin again at SimpleFIN Bridge; another action, as a provider reports it;\ncode con.access, with no institution: SimpleFIN Bridge refused Purser's\nown access, renew it there; no actions: tell the person, never ask for a\nbank password),\nrules_to_closed_accounts (an active rule whose target account is closed,\nso it files nothing: rule, account and message; no actions: the person\nreopens the account or changes the rule). To decide\n(decide):\npayment_variations (suggestion kind match),\npossible_transfers (transfer_pair, then split_backing: a row that may be\nthe other side of a split's account line), split_entries (below),\nuncategorized (bank rows with no category), then any suggestion kind\nadded later (its own type, no actions). Recommendations (recommended,\noptional): recommended_schedules (schedule), category_rules (split, then\ntransfer_link, then trade_rule; when the person wants none of a type's\ncards, dismiss_recommendation rejects them all for good, given its\ncount), uncategorized_other (rows with no\ncategory that need no review, such as imported history: count 1, one\nitem with rows, oldest_date, newest_date and q, the search_transactions\nq that lists them; categorize them with update_transaction or a rule;\nits actions, Snooze 30d and Don't show this again, are\ndismiss_recommendation calls, for when the person says so). Done for\nyou (done):\nconfirmed_automatically (what schedules' rules confirmed and the rows the\nimport matched to a split entry in the last 7 days; nothing to decide \u2014\nunmerge undoes a split_backing item's merge). split_entries (decide):\none item per account whose bank rows support a merge of several split\nentries. combinations (the first 3; combination_count when more): each\nis one unconfirmed bank row (row) and two or more waiting entries dated\nwithin the row's window whose amounts sum exactly to it (entries, each\nwith days_from_row), with total, difference (0) and same_payee. Show\nthe person that evidence; Merge (merge_split_entries, dry_run=true\nfirst) needs entries ([{transaction_id, line}]) and row_ids (the row's\ntransaction_id) of the combination they choose. Purser never merges\none itself. undone counts merges the bank's change of a pending row\ntook back this week.\n\ntotal counts the problem and decide types: what the web app shows on\nits Needs attention link. Uncategorized adds only its rows dated within\nits window (days, the attention_uncategorized_days setting): its count\nis every row, counted the recent ones. Every group has count and counted\n(what it adds to total; 0 for recommended and done); levels sums them\nper level, each with its title and help line. The review types carry\naccounts (with their register links).\n\nEach group lists its first items (at most limit, 1 to 10, default 3,\nfitted to the response budget; truncated when the budget left one out):\na type of several suggestion kinds lists its kinds in order (kinds:\neach kind's count), each oldest first, and every suggestion item names\nits kind. more is the existing call that lists the rest: list_suggestions\nwith sort=oldest and offset for the first kind with items left (page on\nwith offset; then call it for each later kind in kinds with offset 0),\nlist_unmatched (keep rows by attention: late_bill or unmatched_entry),\nreview_batch with the type's reason and offset (page on with offset, 25\na call).\n\nEvery item has url (opens Purser on that item; ids only) and\nactions: [{label, tool, arguments, needs?}]. Each action is a complete\ncall of the named tool: call it with arguments as given, adding a value\nfor every name in needs (a category path for update_transaction, the bank\nrow's id as posted_id for match). Labels are fixed words (the Purser UI's\nbuttons) and never carry a payee, description or amount, so use them as\nbutton text. A late bill's first action follows its account: with a bank\nfeed \"Find payment\" (\"Find deposit\", \"Find transfer\"; match, needs\nposted_id: payment_candidates lists the bank rows to choose from, best\nfirst, and the person compares payee, date and amount before you\nmatch), with none \"Mark paid\" (\"Mark received\", \"Record transfer\";\nsettle_expected, needs the amount and date actually paid). Then \"Change\nexpected date\" (reschedule_expected, needs date: this payment only),\n\"Skip this payment\" (an occurrence of a series) or \"Cancel planned\npayment\" (a one-time one), and \"Remind me tomorrow\" (remind_tomorrow:\noff this list until the next day, nothing else changes). An unmatched\nentry has \"Find transaction\" (or the Mark paid call where no bank feeds\nits account). A row settled since this read is refused, saying what\nsettled it. A decision missing from actions (editing a draft first,\nactivating a draft rule, undo) is made through url.\n\naccount (id or path) narrows every type to one account; kind keeps one\ntype (a type key above; an old group key such as match is read as the\ntype it became, and review, which became two, is refused). total and\nlevels always cover every type (of the account, when given), whatever\nkind keeps; with kind the headline\nleads with that type and its counts, then says the whole picture as\n\"Everything together: ...\".\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
     "annotations": {
       "title": "Needs attention",
       "readOnlyHint": true,
@@ -2362,6 +2767,42 @@
       },
       "required": [
         "transaction_id"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "post_agent_activity",
+    "title": "Post agent activity",
+    "description": "Post a short progress line and renew your claim's lease. When working\non several requests, report when you switch between them.",
+    "annotations": {
+      "title": "Post agent activity",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "claim_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "claim_id",
+        "text"
       ],
       "type": "object"
     }
@@ -2886,7 +3327,7 @@
   {
     "name": "recategorize_with_ai",
     "title": "Ask the AI to categorize",
-    "description": "Ask the AI provider the person configured to categorize the\ntransactions you choose, with or without a category (write scope; 1 to\n100 ids a call). Use it when the person asks for the model's answer on\nparticular rows; when you know the category yourself, set it with\nupdate_transaction. Each transaction is one request from Purser to that\nprovider (its payee, description and amount, and the category and\naccount names). The model is asked directly: rules and earlier choices\nfor the payee are not consulted. Each transaction sent, dry runs\nincluded, counts toward the daily limit automatic categorization uses:\nthe call is refused when the limit is 0 or already reached, and past\nthe limit the rest answer not_asked (limit: left_out, remaining_today,\nresets_at). An\nanswer is applied only at or above the\nconfidence floor (at least 0.85 for a transfer, shown as [account path]):\na pending transaction changes in place, a posted one becomes a reversal\nplus a replacement, and current_id is the transaction that carries the\ncategory now. results has one entry per id, in order, with outcome:\nchanged (old_category, new_category, confidence), unchanged (the model\nchose the category it has), below_confidence (suggested_category,\nconfidence, threshold; nothing written), no_answer (the reply was\nunusable), refused (the transaction cannot take the answer; reason),\nskipped (never sent: a split, a transfer, a securities trade, a balance\nadjustment or starting balance, a closed account, a replaced or unknown\ntransaction; reason) or not_asked (never sent: today's limit was\nreached, or the provider failed and provider_error says how; reason).\ncounts totals the outcomes and asked is how many the provider answered.\ndry_run=true asks and answers without changing any category; each\nanswer is still recorded. Refused when no AI provider is\nconfigured (Settings -> Categories -> AI categorization).",
+    "description": "Ask the AI provider the person configured to categorize the\ntransactions you choose, with or without a category (write scope; 1 to\n100 ids a call). Use it when the person asks for the model's answer on\nparticular rows; when you know the category yourself, set it with\nupdate_transaction. Each transaction is one request from Purser to that\nprovider (its payee, description and amount, plus the category paths and\ntheir descriptions). A row held for a scheduled transfer is skipped.\nThe model can answer transfer. Purser records the answer, leaves the\ncategory as it was, and handles linking through its own transfer matching.\nThe model is asked directly: rules and earlier choices\nfor the payee are not consulted. Each transaction sent, dry runs\nincluded, counts toward the daily limit automatic categorization uses:\nthe call is refused when the limit is 0 or already reached, and past\nthe limit the rest answer not_asked (limit: left_out, remaining_today,\nresets_at). A category answer applies at or above the confidence floor:\na pending transaction changes in place, a posted one becomes a reversal\nplus a replacement. current_id is the stable ID of the transaction with\nthe updated category. results has one entry per id, in order, with outcome:\nchanged (old_category, new_category, confidence), unchanged (the model\nchose the category it has), transfer (the model identified a transfer),\nbelow_confidence (suggested_category,\nconfidence, threshold; nothing written), no_answer (the reply was\nunusable), refused (the transaction cannot take the answer; reason),\nskipped (never sent: a split, a transfer, a securities trade, a balance\nadjustment or starting balance, a closed account, a replaced or unknown\ntransaction; reason) or not_asked (never sent: today's limit was\nreached, or the provider failed and provider_error says how; reason).\ncounts totals the outcomes and asked is how many the provider answered.\ndry_run=true asks and answers without changing any category; each\nanswer is still recorded. Refused when no AI provider is\nconfigured (Settings -> Categories -> AI categorization).",
     "annotations": {
       "title": "Ask the AI to categorize",
       "readOnlyHint": false,
@@ -3269,6 +3710,60 @@
         "symbol",
         "date",
         "close"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "record_rate_change",
+    "title": "Record a loan rate change",
+    "description": "Record a lender's rate and optional required principal-and-interest payment\nfrom an effective date (YYYY-MM-DD). Requires write scope. Give annual rate\nas a percentage decimal string and payment as a money decimal string. With no\npayment, Purser works out a new one over the installments left. Announced\nfuture rate changes can be recorded in advance.",
+    "annotations": {
+      "title": "Record a loan rate change",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "effective_on": {
+          "type": "string"
+        },
+        "annual_rate": {
+          "type": "string"
+        },
+        "payment": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "account",
+        "effective_on",
+        "annual_rate"
       ],
       "type": "object"
     }
@@ -3942,6 +4437,48 @@
     }
   },
   {
+    "name": "release_agent_request",
+    "title": "Release an agent request",
+    "description": "Return a request to the queue. Optionally give the person a short reason.",
+    "annotations": {
+      "title": "Release an agent request",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "claim_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id",
+        "claim_id"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "name": "remind_tomorrow",
     "title": "Remind me tomorrow",
     "description": "Leave a late bill or an unmatched entry out of needs_attention until\nthe next ledger day (write scope): \"Remind me tomorrow\". Nothing else\nchanges: its date, the forecast and what may match it are as before, and\nlist_unmatched still lists it (with remind_on). It is listed again from\nremind_on if it is still open.",
@@ -4379,7 +4916,7 @@
   {
     "name": "search_transactions",
     "title": "Search transactions",
-    "description": "Filtered, paginated flat transactions (compact). When `account` names a\nreal account each row also carries `balance` \u2014 the stored running balance\nafter that transaction from that account's perspective, the same number\nthe register's Balance column shows. It is RECORDED, not computed: never\nderive a balance by summing rows. With that account, `amount` is its\nsigned net movement, including zero. Amount and direction searches use\nthat net. For totals use spending_summary \u2014 do not sum these rows yourself.\n\nTransfers carry `counterparty` (the other account's path). With no\nperspective their `amount` is the outgoing leg's amount and\n`counterparty` is the receiving account. A plain transfer has no\ncategory; a split loan payment (confirm_transfer with remainder_category)\ncarries its interest/fee category as `category` and that posting's amount\nas `remainder`. Other multi-posting rows are not transfers. A split row\ncarries `split` \u2014 its number of lines (categories and [account] lines)\n\u2014 and no `category`, and is never a transfer; get_transaction lists its\nlines, split_transaction edits them.\n\nq: words all found in payee, description or memo (\"phrase\"; -word\nexcludes; word~ allows one typo; payee: desc: memo: scope one;\npayee:py_... is that payee), plus account:, category:, amount:>100 or\n10..20 (magnitude; is:debit|credit), date:2026-10 or 2026-01..2026-03,\nstatus:pending,posted, [-]is:needs-review. One word with no hits may add\ndid_you_mean.\n\nstatus: pending, posted (the default pair), expected, void, and three\nviews: hand_entered (open entries a person or an agent made, waiting for\nthe bank's row), unmatched (actual entries still waiting for the bank's\nrow: hand entries dated today or earlier, hand-made pending transfers\nwhose side on a bank-fed account no bank row backs yet, splits with an\n[account] line waiting for that account's row; with `account`, the\nwaiting side is on it) and upcoming (plans: every other open expected\nrow, schedule occurrences and hand entries dated ahead among them).\n\ninclude_voided=true also lists the zero rows voids left (void_transaction;\neach carries `voided` with its reason); they are hidden by default\nbecause they move nothing.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
+    "description": "Filtered, paginated flat transactions (compact). When `account` names a\nreal account each row also carries `balance` \u2014 the stored running balance\nafter that transaction from that account's perspective, the same number\nthe register's Balance column shows. It is RECORDED, not computed: never\nderive a balance by summing rows. With that account, `amount` is its\nsigned net movement, including zero. Amount and direction searches use\nthat net. For totals use spending_summary \u2014 do not sum these rows yourself.\n\nTransfers carry `counterparty` (the other account's path). With no\nperspective their `amount` is the outgoing leg's amount and\n`counterparty` is the receiving account. A plain transfer has no\ncategory; a split loan payment (confirm_transfer with remainder_category)\ncarries its interest/fee category as `category` and that posting's amount\nas `remainder`. Other multi-posting rows are not transfers. A split row\ncarries `split` \u2014 its number of lines (categories and [account] lines)\n\u2014 and no `category`, and is never a transfer; get_transaction lists its\nlines, split_transaction edits them.\n\nq: words all found in payee, description or memo (\"phrase\"; -word\nexcludes; word~ allows one typo; payee: desc: memo: scope one;\npayee:py_... is that payee), plus account:, category:, amount:>100 or\n10..20 (magnitude; is:debit|credit), date:2026-10 or 2026-01..2026-03,\nstatus:pending,posted, [-]is:needs-review. One word with no hits may add\ndid_you_mean.\n\nstatus: pending, posted (the default pair), expected, void, and three\nviews: hand_entered (open entries a person or an agent made, waiting for\nthe bank's row), unmatched (the Not cleared view through today, including\nentries waiting for the bank and bank-pending rows when the account's\nonline balance leaves them out), and upcoming (plans and transactions\ndated after today). With an account the filter uses that account's side.\nclearing_status and clearing_date describe the displayed side when a\nmark applies.\n\ninclude_voided=true also lists the zero rows voids left (void_transaction;\neach carries `voided` with its reason); they are hidden by default\nbecause they move nothing.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
     "annotations": {
       "title": "Search transactions",
       "readOnlyHint": true,
@@ -4501,9 +5038,155 @@
     }
   },
   {
+    "name": "set_loan_terms",
+    "title": "Set loan terms",
+    "description": "Describe a loan from its closing disclosure or statement. Requires write scope.\nDates are YYYY-MM-DD. Supply decimal strings for money and annual percentage\nrates, such as \"6.375\". Leave required_payment empty to have Purser work\nout principal and interest. Use an expense category dedicated to this\nloan's interest. The loan balance and register stay as recorded.",
+    "annotations": {
+      "title": "Set loan terms",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "original_amount": {
+          "type": "string"
+        },
+        "started_on": {
+          "type": "string"
+        },
+        "term_months": {
+          "type": "integer"
+        },
+        "annual_rate": {
+          "type": "string"
+        },
+        "kind": {
+          "default": "other",
+          "enum": [
+            "mortgage",
+            "heloc",
+            "home_equity",
+            "auto",
+            "student",
+            "personal",
+            "other"
+          ],
+          "type": "string"
+        },
+        "first_payment_on": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "payment_frequency": {
+          "default": "monthly",
+          "enum": [
+            "monthly",
+            "semimonthly",
+            "biweekly",
+            "weekly"
+          ],
+          "type": "string"
+        },
+        "interest_method": {
+          "anyOf": [
+            {
+              "enum": [
+                "monthly",
+                "daily_simple",
+                "semiannual_compound"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "required_payment": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "interest_category_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "adjustable": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "interest_only_until": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "balloon_on": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "account",
+        "original_amount",
+        "started_on",
+        "term_months",
+        "annual_rate"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "name": "set_starting_balance",
     "title": "Set a starting balance",
-    "description": "Start a bank-fed checking, savings, cash or credit-card account from\nthe balance its bank reported in the latest sync (write scope). Use it\nwhen account_balance shows bank_snapshot.comparison.difference far from\nzero on an account that has no starting balance yet: a bank feed brings\nabout three months of transactions and nothing from before them.\nYou pass only the account. Purser takes the bank's figure, date, sign and\nbasis, and posts ONE entry for the difference against the system account\nequity.opening_balances (neither income nor spending), dated the day\nbefore the account's earliest transaction.\nAfterwards the comparison's difference is zero. Purser keeps the entry in\nstep by itself: when older history is imported it gives way by exactly\nthose rows, so do not correct it. Mapping a new account in the UI does\nthis by default, so most accounts already have one.\nSafe to repeat: status is set (this call), unchanged (it already had\none), removed or none. Amounts are ledger sign (a card is negative when\nowed). It is refused, with the reason, when the bank's balance cannot be\nused (no balance, stale, another currency, not this account type).\nremove=true takes the starting balance out again.\nreset=true sets an existing one again in place, counting the ledger as\nit is now: what a void_transaction refusal (\"cannot tell what the\nstarting balance counted\") asks for on a bank or card account (on a\nbrokerage account it asks for remove=true instead). dry_run=true answers\nthe same without writing.",
+    "description": "Start a bank-fed checking, savings, cash or credit-card account from\nthe balance its bank reported in the latest sync (write scope). Use it\nto set or verify an account's starting balance. The feed usually only\nbrings about three months of its transactions.\nYou pass only the account. Purser takes the bank's figure, date, sign and\nbasis, and posts ONE entry for the difference against the system account\nequity.opening_balances (neither income nor spending), dated the day\nbefore the account's earliest transaction.\nVerify setup from this operation's status. The dated account_balance\ncomparison can differ from setup when there are bank pendings or future\npostings. The entry gives way by the amount of older history imported.\nMapping a new account in the Purser UI does this by default.\nSafe to repeat: status is set (this call), unchanged (it already had\none), removed or none. Amounts are ledger sign (a card is negative when\nowed). It is refused, with the reason, when the bank's balance cannot be\nused (no balance, stale, another currency, not this account type).\nremove=true takes the starting balance out again.\nreset=true sets an existing one again in place, counting the ledger as\nit is now: what a void_transaction refusal (\"cannot tell what the\nstarting balance counted\") asks for on a bank or card account (on a\nbrokerage account it asks for remove=true instead). dry_run=true answers\nthe same without writing.",
     "annotations": {
       "title": "Set a starting balance",
       "readOnlyHint": false,
@@ -4823,7 +5506,7 @@
   {
     "name": "split_transaction",
     "title": "Split a transaction",
-    "description": "Split a transaction across categories and accounts, Quicken style, or\nreplace the lines of a split (write scope). Each line is\n{category, amount, memo?, backing_ids?}: category is a category path\n(expenses.taxes.federal) or an account in brackets ([assets.retirement_401k])\nfor money that went to another account; amount is the line's share of\nthe row's amount in the row's sign (negative = money out) and the lines\nmust add up to the row's amount exactly \u2014 two to 50 lines, none zero,\nnever the row's own account; a memo is at most 500 characters. A\npaycheck deposit of 2500.00: gross income.salary 4000.00, taxes\n-900.00, [401k] -600.00 (the 401k account then shows +600.00 at once: a\nsplit entry). An account line's backing_ids name that account's own\nbank rows (summing exactly to the line's leg, i.e. its amount negated;\nat most 50 across the lines): the line and the rows become a merge, so\nthe money counts once and the rows are the record on the bank's dates.\nUnnamed, the entry waits for its row, which Purser matches on its own\nwhen certain (one exact row) or offers as a split_backing suggestion;\nseveral entries for one row is merge_split_entries. The result lists,\nfor each waiting account line, exact-amount candidates. The row keeps\nthe bank's amount; a posted row becomes a reversal + replacement\n(transaction_id in the result is the new row), a pending one you\nentered changes in place, and the bank's pending row is refused until\nit posts. Edits keep compatible settled lines. Changing a settled leg\nrequires a reviewed historical edit through REST, or unmerging first.\ndry_run=true validates and writes nothing. A split is never a transfer;\nunsplit_transaction removes it.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
+    "description": "Split a transaction across categories and accounts, Quicken style, or\nreplace the lines of a split (write scope). Each line is\n{category, amount, memo?, backing_ids?}: category is a category path\n(expenses.taxes.federal) or an account in brackets ([assets.retirement_401k])\nfor money that went to another account; amount is the line's share of\nthe row's amount in the row's sign (negative = money out) and the lines\nmust add up to the row's amount exactly \u2014 two to 50 lines, none zero,\nnever the row's own account; a memo is at most 500 characters. A\npaycheck deposit of 2500.00: gross income.salary 4000.00, taxes\n-900.00, [401k] -600.00 (the 401k account then shows +600.00 at once: a\nsplit entry). An account line's backing_ids name that account's own\nbank rows (summing exactly to the line's leg, i.e. its amount negated;\nat most 50 across the lines): the line and the rows become a merge, so\nthe money counts once and the rows are the record on the bank's dates.\nUnnamed, the entry waits for its row, which Purser matches on its own\nwhen certain (one exact row) or offers as a split_backing suggestion;\nseveral entries for one row is merge_split_entries. The result lists,\nfor each waiting account line, exact-amount candidates. The row keeps\nthe bank's amount and transaction ID. A posted row becomes a reversal\nand replacement. A pending split changes in place. Account lines can\nclear on their own account before or after the main row. A split on a\npending row carries only when Purser links the posted row to it. A\nmatched manual transaction's lines carry. Set takes_difference=true\non one category line to assign any difference to it. The default uses\nthe largest category line in the transaction's direction. Account lines\nkeep their amounts and clearing state. Edits keep compatible settled lines.\nChanging a settled leg\nrequires a reviewed historical edit through REST, or unmerging first.\ndry_run=true validates and writes nothing. A split is never a transfer;\nunsplit_transaction removes it.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
     "annotations": {
       "title": "Split a transaction",
       "readOnlyHint": false,
@@ -4960,7 +5643,7 @@
   {
     "name": "unmerge",
     "title": "Undo a merge",
-    "description": "Undo a merge exactly (write scope): each bank row gets back the\ncategory it had, and each split entry is back on its account, waiting\nfor a row again. A one-to-one match Purser made and you undo is\nremembered: it is never matched automatically again. Also ends a\nkeep_split_entries record. dry_run=true writes nothing.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
+    "description": "Undo a merge exactly (write scope): each bank row gets back the\ncategory it had, and each split entry is back on its account, waiting\nfor a row again. A one-to-one match Purser made and you undo is\nremembered: it is never matched automatically again. Also ends a\nkeep_split_entries record. dry_run=true requires read scope and writes\nnothing. A write-only caller receives a merge receipt.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
     "annotations": {
       "title": "Undo a merge",
       "readOnlyHint": false,
@@ -5002,7 +5685,7 @@
   {
     "name": "unsplit_transaction",
     "title": "Remove a split",
-    "description": "Remove a split (write scope): the row goes back to a single category \u2014\ncategory, else the uncategorized placeholder. Refused while a merge\nsettles one of its lines (unmerge first). A posted split becomes a\nreversal + replacement (transaction_id is the new row). dry_run=true\nwrites nothing.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
+    "description": "Remove a split (write scope): the row goes back to a single category \u2014\ncategory, else the uncategorized placeholder. Refused while a merge\nsettles one of its lines (unmerge first). A posted split becomes a\nreversal and replacement under the same transaction ID. dry_run=true\nwrites nothing.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
     "annotations": {
       "title": "Remove a split",
       "readOnlyHint": false,
@@ -5055,7 +5738,7 @@
   {
     "name": "update_account",
     "title": "Update an account",
-    "description": "Rename, re-describe or hide a real account, or set its floor (write\nscope); only the fields sent change. asset_kind sets what a hand-valued\nasset (type property) is: house, land, car, boat, rv, jewelry, art,\nequipment or other (a label and an icon only). secured_by, on a loan,\nnames the hand-valued asset that secures it (its path or id; \"\" clears\nit), so the asset reports its equity. revalue_after_days, on an asset,\nis how many days its value may go without an update before Purser calls\nit stale (asset.stale, whats_new.stale_assets); 0 turns that off.\nbalance_true_up, on a brokerage account whose holdings come from the\nfeed, switches the balance true-up (on by default): after each sync\nPurser posts a labelled \"Balance adjustment\" against Securities trade so\nthe account's cash plus holdings equal the balance the broker reported\nin the same fetch (it covers a buy row the broker never sent). false\nstops future adjustments; past ones stay.\nname is the display name only: the account's path, which tools, rules\nand outside integrations use to find it, never changes, so a rename breaks\nnothing that refers to the account. The name is also\nwhat transfer auto-link looks for in bank text (a row that mentions the\ncounterparty account's name is a transfer signal), so a rename changes\nwhich bank descriptions link to the account. description=\"\" clears it.\nhidden=true hides the account in the app's account list only: it still\nsyncs, counts in net worth, and is listed by list_accounts with\nhidden=true. min_balance is the account's floor, a decimal string in\nledger sign: use it when the user says \"warn me if checking goes under\n$500\" (min_balance=\"500.00\"). Each night Purser projects the next 30 days\nand emits a forecast.shortfall event when the projection drops below the\nfloor; forecast_balance shows it as min_balance. A credit card is\nnegative when owed, so \"warn me past $4,500 owed\" is \"-4500.00\".\nmin_balance=\"\" clears the floor and stops the warnings. Checking,\nsavings, cash and credit-card accounts only. Categories are renamed in\nthe app, not here, and moving an account to another path is done in the\napp too.\nstatement_close_day, on a credit card, is the day of the month its\nstatement closes (1..31; a day past a month's end means its last day; 0\nclears it). With it, payments to the card whose schedule sets\npayment_amount are sized from the statement cycle and resized at once:\nwhat remains of the last statement, then a projection, then the average\nof past statements. card_statement_cycle suggests the day from the\ncard's history; set it only when the user confirms or a statement says\nso.",
+    "description": "Rename, re-describe or hide a real account, or set its floor (write\nscope); only the fields sent change. asset_kind sets what a hand-valued\nasset (type property) is: house, land, car, boat, rv, jewelry, art,\nequipment or other (a label and an icon only). secured_by, on a loan,\nnames the hand-valued asset that secures it (its path or id; \"\" clears\nit), so the asset reports its equity. revalue_after_days, on an asset,\nis how many days its value may go without an update before Purser calls\nit stale (asset.stale, whats_new.stale_assets); 0 turns that off.\nbalance_true_up, on a brokerage account whose holdings come from the\nfeed, switches the balance true-up (on by default): after each sync\nPurser posts a labelled \"Balance adjustment\" against Securities trade so\nthe account's cash plus holdings equal the balance the broker reported\nin the same fetch (it covers a buy row the broker never sent). false\nstops future adjustments; past ones stay.\nname is the display name only: the account's path, which tools, rules\nand outside integrations use to find it, never changes, so a rename breaks\nnothing that refers to the account. The name is also\nwhat transfer auto-link looks for in bank text (a row that mentions the\ncounterparty account's name is a transfer signal), so a rename changes\nwhich bank descriptions link to the account. description=\"\" clears it.\nhidden=true hides the account in the app's account list only: it still\nsyncs, counts in net worth, and is listed by list_accounts with\nhidden=true. min_balance is the account's floor, a decimal string in\nledger sign: use it when the user says \"warn me if checking goes under\n$500\" (min_balance=\"500.00\"). Each night Purser projects the next 30 days\nand emits a forecast.shortfall event when the projection drops below the\nfloor. min_balance=\"\" clears the floor. Checking, savings and cash\naccounts only. credit_limit is a positive decimal string in the card's\ncurrency, such as \"10000.00\". Credit cards only. The nightly forecast\nemits forecast.shortfall when the projected amount owed goes over it.\ncredit_limit=\"\" clears it. Categories are renamed in\nthe app, not here, and moving an account to another path is done in the\napp too.\nstatement_close_day, on a credit card, is the day of the month its\nstatement closes (1..31; a day past a month's end means its last day; 0\nclears it). With it, payments to the card whose schedule sets\npayment_amount are sized from the statement cycle and resized at once:\nwhat remains of the last statement, then a projection, then the average\nof past statements. card_statement_cycle suggests the day from the\ncard's history; set it only when the user confirms or a statement says\nso.\n\nwithhold: fields to leave out of this answer \u2014 any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.",
     "annotations": {
       "title": "Update an account",
       "readOnlyHint": false,
@@ -5103,6 +5786,17 @@
           "default": null
         },
         "min_balance": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "credit_limit": {
           "anyOf": [
             {
               "type": "string"
@@ -5161,6 +5855,20 @@
           "anyOf": [
             {
               "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "withhold": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             {
               "type": "null"
@@ -6115,7 +6823,7 @@
   {
     "name": "void_transaction",
     "title": "Void or restore a transaction",
-    "description": "Void a row that should not count, or restore one (write scope).\n\nFor a posted bank row the bank delivered twice (reason=duplicate,\nduplicate_of = the live row on the same account, same amount, within 7\ndays), or one it lists only for information and is already counted in\nanother row (reason=information_only, e.g. interest itemized beside a\nloan payment that includes it), or another reason (reason=other with a\nnote). The row is corrected to zero: it stays in the ledger as history\nand a sync never brings it back. A pending row may be voided with no\nreason; an expected row is skipped (prefer skip_instance).\n\nVoid only a row that should not exist at all. A row in the wrong category\nis recategorized (update_transaction); never void a row to hide a balance\ngap \u2014 reconcile_account records that. Refused, with what to do instead,\non transfers, splits, trade cash, Purser's own entries, corrected rows\nand rows a match settles. A reconciliation's adjustment is voided like any\nrow: that is how a reconciliation is undone (reconciling the date again\nthen posts the difference that remains). restore=true undoes a void\n(pass the void's zero row or the row it took out). dry_run=true checks\nand answers without writing.",
+    "description": "Void a row that should not count, or restore one (write scope).\n\nFor a posted bank row the bank delivered twice (reason=duplicate,\nduplicate_of = the live row on the same account, same amount, within 7\ndays), or one it lists only for information and is already counted in\nanother row (reason=information_only, e.g. interest itemized beside a\nloan payment that includes it), or another reason (reason=other with a\nnote). The row is corrected to zero: it stays in the ledger as history\nand a sync never brings it back. A pending row may be voided with no\nreason. An expected entry or one still waiting for its bank row is\nskipped without a reason (prefer skip_instance for a schedule).\n\nVoid only a row that should not exist at all. A row in the wrong category\nis recategorized (update_transaction); never void a row to hide a balance\ngap \u2014 reconcile_account records that. Refused, with what to do instead,\non transfers, splits, trade cash, Purser's own entries, corrected rows\nand rows a match settles. A reconciliation's adjustment is voided like any\nrow: that is how a reconciliation is undone (reconciling the date again\nthen posts the difference that remains). restore=true undoes a void\n(pass the void's zero row or the row it took out). dry_run=true checks\nand answers without writing.",
     "annotations": {
       "title": "Void or restore a transaction",
       "readOnlyHint": false,

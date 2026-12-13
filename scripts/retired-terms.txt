@@ -374,3 +374,14 @@ expected \(upcoming\)
 Never for this pair
 transfer[-_ ]link (suggestion|card)
 From a confirm to a rule
+proposed pair rule
+
+
+# The register and Transactions view label renamed in #1248. The status
+# value and the separate Needs attention item Unmatched entries still exist.
+unmatched (tab|view)
+\*\*unmatched\*\*[,:)]
+
+# AI account answers are retired by decision 302.
+transfer\.deferred
+BRACKET_MIN_CONFIDENCE

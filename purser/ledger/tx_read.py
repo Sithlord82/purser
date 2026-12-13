@@ -1,9 +1,10 @@
 """Transaction reads: one by id, and the register search."""
 
 import uuid
+from collections import defaultdict
 from datetime import date as date_type
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     LargeBinary,
@@ -28,10 +29,15 @@ from sqlalchemy.orm import Session, aliased, selectinload
 from purser import balances, clock, crypto, hand_entries
 from purser.core import ledger as core
 from purser.core import search_query
+from purser.db import id_in
 from purser.ledger.accounts import CATEGORY_TYPES, resolve_account
 from purser.ledger.errors import LedgerError, NotFoundError, check_path
 from purser.ledger.reporting import PostingAccountFilters, category_legs
 from purser.models import Account, Payee, Posting, Transaction
+
+if TYPE_CHECKING:
+    from purser.search.textcache import SearchText
+
 
 # ---------------------------------------------------------------------------
 # Transactions — read
@@ -76,6 +82,9 @@ def search_transactions(
     posting_accounts: PostingAccountFilters | None = None,
     limit: int = 50,
     offset: int = 0,
+    today: date_type | None = None,
+    snapshot_read: bool = False,
+    text_store: SearchText | None = None,
 ) -> tuple[list[Transaction], int]:
     """Flat view by default: reversal chains collapsed, void hidden, and the
     zero head of a live void hidden too (it moves nothing, decision 174)
@@ -85,6 +94,8 @@ def search_transactions(
     structured clauses AND with the explicit parameters in SQL, and its text
     clauses are matched against the decrypted payee, description and memos —
     in memory when the search text cache is ready, row by row otherwise."""
+    today = today if today is not None else clock.ledger_today()
+    all_activity = set(statuses or ()) == {"pending", "posted", UNMATCHED}
     query = None
     if q is not None:
         try:
@@ -108,7 +119,7 @@ def search_transactions(
     perspective: Account | None = None
     if account_ref is not None:
         perspective = resolve_account(session, account_ref)
-    live: Any = _status_clause(session, statuses, perspective)
+    live: Any = _status_clause(session, statuses, perspective, today=today)
     if include_voided:
         # A pending a person voided is a void row: listed with the voided
         # rows, so it can be seen and restored (decision 174).
@@ -116,12 +127,18 @@ def search_transactions(
 
         live = or_(live, and_(Transaction.status == "void", voided_clause()))
     stmt: Select[Transaction] = select(Transaction).where(live)
+    if all_activity:
+        stmt = stmt.where(Transaction.date <= today)
 
     if not include_collapsed:
         # Corrections form a chain original <- reversal <- replacement via
         # reverses_id; only the chain head (nothing points at it) is current.
         reversed_ids = select(Transaction.reverses_id).where(Transaction.reverses_id.is_not(None))
-        stmt = stmt.where(Transaction.id.not_in(reversed_ids))
+        stmt = stmt.where(
+            Transaction.id.not_in(reversed_ids),
+            Transaction.superseded_by.is_(None),
+            Transaction.is_reversal.is_(False),
+        )
         if not include_voided:
             from purser.voids import voided_clause
 
@@ -182,7 +199,7 @@ def search_transactions(
     if query is not None:
         from purser.search import textcache
 
-        store = textcache.ready()
+        store = text_store if snapshot_read else textcache.ready()
         stmt = _structured(session, stmt, query, perspective, store)
 
     # The balance total order (decision 37), newest first — from the same
@@ -249,30 +266,33 @@ UNMATCHED_SPLIT_ENTRY = "split_entry"
 UNMATCHED_KINDS = (UNMATCHED_HAND_ENTRY, UNMATCHED_TRANSFER_SIDE, UNMATCHED_SPLIT_ENTRY)
 
 
-def _actual_hand_entry_clause() -> Any:
+def _actual_hand_entry_clause(today: date_type) -> Any:
     """SQL: a hand entry dated on or before the ledger day."""
-    return and_(hand_entries.hand_entry_clause(), Transaction.date <= clock.ledger_today())
+    # Pending transfers already have their own per-account waiting test.
+    # Treating the whole transfer as a hand entry would list its cleared side.
+    flat_on_feed = (
+        select(and_(func.count(Posting.id) == 1, func.bool_or(Account.connection_id.is_not(None))))
+        .join(Account, Account.id == Posting.account_id)
+        .where(Posting.transaction_id == Transaction.id, Account.is_virtual.is_(False))
+        .correlate(Transaction)
+        .scalar_subquery()
+    )
+    return and_(
+        hand_entries.hand_entry_clause(),
+        Transaction.date <= today,
+        or_(Transaction.status == "expected", flat_on_feed),
+    )
 
 
-def _register_account(perspective: Account | None) -> uuid.UUID | None:
-    """The account whose side must be the waiting one: a real account's
-    register. A category (or no account) asks about every account."""
-    return None if perspective is None or perspective.is_virtual else perspective.id
+def _register_account(perspective: Account | None) -> Account | None:
+    """A category or an unscoped read asks about every account."""
+    return None if perspective is None or perspective.is_virtual else perspective
 
 
 def _status_clause(
-    session: Session, statuses: list[str] | None, perspective: Account | None = None
+    session: Session, statuses: list[str] | None, perspective: Account | None, *, today: date_type
 ) -> Any:
-    """``statuses`` as a WHERE clause: stored statuses (pending and posted by
-    default), plus the view values ``hand_entered``, ``unmatched`` and
-    ``upcoming``. ``expected`` already includes every expected row a view
-    value names.
-
-    ``unmatched``'s transfers and splits are pending or posted rows, so they
-    are resolved to ids only when the request does not list both statuses
-    anyway (the register's All activity is pending, posted and unmatched):
-    one read of the waiting transfer sides, one of the waiting split
-    entries, on ``perspective``'s account when it is a real one."""
+    """The stored statuses and views of the register, before pagination."""
     wanted = set(statuses or ["pending", "posted"])
     stored = wanted - VIEW_STATUSES
     clauses: list[Any] = [Transaction.status.in_(sorted(stored))]
@@ -280,42 +300,90 @@ def _status_clause(
         if HAND_ENTERED in wanted:
             clauses.append(hand_entries.hand_entry_clause())
         elif UNMATCHED in wanted:
-            clauses.append(_actual_hand_entry_clause())
+            clauses.append(_actual_hand_entry_clause(today))
         if UPCOMING in wanted:
             clauses.append(
                 and_(
                     Transaction.status == "expected",
                     Transaction.superseded_by.is_(None),
-                    not_(_actual_hand_entry_clause()),
+                    not_(_actual_hand_entry_clause(today)),
                 )
             )
+    if UPCOMING in wanted:
+        clauses.append(
+            and_(Transaction.status.in_(("pending", "posted")), Transaction.date > today)
+        )
     if UNMATCHED in wanted and not {"pending", "posted"} <= stored:
-        waiting = _waiting_ids(session, _register_account(perspective))
-        if waiting:
-            clauses.append(
-                Transaction.id == any_(bindparam("unmatched_ids", waiting, type_=_UUID_ARRAY))
+        from purser import clearing
+        from purser.feed.snapshot import register_basis
+
+        account = _register_account(perspective)
+        scope = (
+            [account]
+            if account is not None
+            else list(
+                session.scalars(
+                    select(Account).where(
+                        Account.connection_id.is_not(None),
+                        Account.external_id.is_not(None),
+                        Account.closed_at.is_(None),
+                    )
+                )
             )
+        )
+        synced = [a for a in scope if clearing.synced_account(a)]
+        sides = clearing.balance_sides(session, synced, today)
+        waiting, _ = register_waiting(session, today, account)
+        pending_accounts = {
+            account_id for (_, account_id), side in sides.items() if side.mark.status == "pending"
+        }
+        bases = {
+            a.id: register_basis(session, a, today) for a in synced if a.id in pending_accounts
+        }
+        waiting.update(
+            row_id
+            for (row_id, account_id), side in sides.items()
+            if side.in_not_cleared(bases.get(account_id, "pending_inclusive"))
+        )
+        if waiting:
+            clauses.append(id_in(Transaction.id, waiting))
     return clauses[0] if len(clauses) == 1 else or_(*clauses)
 
 
-def _waiting_ids(session: Session, account_id: uuid.UUID | None) -> list[uuid.UUID]:
-    """The pending and posted rows that are unmatched, on ``account_id`` or
-    on any account: transfers with a waiting fed side, and splits with a
-    waiting entry."""
+def register_waiting(
+    session: Session, today: date_type, account: Account | None
+) -> tuple[set[uuid.UUID], dict[uuid.UUID, Decimal]]:
+    """Waiting row IDs and signed totals of the waiting split legs on those rows."""
     from purser import merges, transfers
 
-    ids = set(transfers.waiting_fed_sides(session, account_id=account_id))
-    ids.update(
-        entry.head.id
-        for entry in merges.waiting_entries(
-            session, account_ids=None if account_id is None else [account_id]
-        )
+    account_id = account.id if account is not None else None
+    waiting = set(transfers.waiting_fed_sides(session, account_id=account_id))
+    split_legs: dict[uuid.UUID, Decimal] = defaultdict(Decimal)
+    for entry in merges.waiting_entries(
+        session, account_ids=None if account_id is None else [account_id]
+    ):
+        if entry.head.date <= today:
+            split_legs[entry.head.id] += entry.leg
+    waiting.update(split_legs)
+    stmt = select(Transaction.id).where(
+        Transaction.date <= today,
+        or_(_actual_hand_entry_clause(today), id_in(Transaction.id, waiting)),
     )
-    return sorted(ids)
+    if account is not None:
+        stmt = stmt.where(
+            Transaction.id.in_(
+                select(Posting.transaction_id).where(Posting.account_id == account.id)
+            )
+        )
+    return set(session.scalars(stmt)), split_legs
 
 
 def unmatched_kinds(
-    session: Session, rows: list[Transaction], account_id: uuid.UUID | None
+    session: Session,
+    rows: list[Transaction],
+    account_id: uuid.UUID | None,
+    *,
+    today: date_type | None = None,
 ) -> dict[uuid.UUID, str]:
     """``{row id: why it is unmatched}`` (``UNMATCHED_KINDS``) for the
     ``rows`` of one page that ``status=unmatched`` selects, seen from
@@ -325,11 +393,13 @@ def unmatched_kinds(
     or an agent's with a line still on one."""
     from purser import merges, transfers
 
-    today = clock.ledger_today()
+    today = today if today is not None else clock.ledger_today()
     kinds: dict[uuid.UUID, str] = {
         t.id: UNMATCHED_HAND_ENTRY
         for t in rows
-        if hand_entries.is_hand_entry(t) and t.date <= today
+        if hand_entries.is_hand_entry(t)
+        and t.date <= today
+        and (t.status == "expected" or any(p.account.connection_id is not None for p in t.postings))
     }
     for transfer_id in transfers.waiting_fed_sides(session, account_id=account_id, rows=rows):
         kinds[transfer_id] = UNMATCHED_TRANSFER_SIDE
@@ -347,8 +417,9 @@ def unmatched_kinds(
         t
         for t in rows
         if t.split_account_id is not None
-        and t.origin in merges.USER_ORIGINS
+        and merges._written_split(t)
         and t.status in ("pending", "posted")
+        and t.date <= today
         and t.superseded_by is None
         and any(may_wait(leg, t) for leg in t.postings)
     ]
@@ -618,14 +689,16 @@ def _page_of(
     return [by_id[i] for i in page_ids], page[0].total
 
 
-def did_you_mean(session: Session, q: str) -> str | None:
+def did_you_mean(
+    session: Session, q: str, *, snapshot_read: bool = False, text_store: SearchText | None = None
+) -> str | None:
     """For a search of one word that is found nowhere (the caller checks
     that it answered nothing): the query with that word replaced by the
     vocabulary word one edit away found in the most rows. Only from the
     search text cache; the search itself stays exact (decision 135)."""
     from purser.search import textcache
 
-    store = textcache.ready()
+    store = text_store if snapshot_read else textcache.ready()
     if store is None:
         return None
     try:

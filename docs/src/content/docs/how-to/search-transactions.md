@@ -10,15 +10,12 @@ account** box, with your search). Its search box, the one above every register, 
 MCP tool `search_transactions` all read the same syntax. Every part of a search must match; there is no `OR`
 (run two searches instead).
 
-**Add transaction** on the page enters a row in an account you choose,
-before the bank reports it. On an account a bank feed fills, it is tagged
-**Manual entry** and stays out of the balance until the bank's row
-matches it. The page's status filter has the register's views: **All
-activity** (the default), **Posted only**, **Pending only**, **Unmatched**
-(what you recorded that the bank has not shown yet, across every account) and
-**Upcoming** (plans: scheduled transactions and entries dated ahead). What each
-lists: [Register views](../../explanation/matching/#register-views). How a
-manual entry settles: [Manual entry](../../explanation/matching/#manual-entry).
+**Add transaction** records a manual transaction in an account you choose.
+On a synced account, it counts from its date and appears under **Not cleared**
+until the bank's row matches it. The status filter offers **All activity**,
+**Posted only**, **Pending only**, **Not cleared** and **Upcoming**.
+On a list across accounts, each mark describes the account the row shows.
+See [Register views](../../explanation/matching/#register-views).
 
 ## Words and phrases
 

@@ -203,6 +203,34 @@ def seeded(admin_client: TestClient) -> dict[str, Any]:
     ):
         r = c.post("/accounts", json={"name": name, "type": kind, "path": path})
         assert r.status_code in ok, r.text
+    loan = c.post(
+        "/accounts",
+        json={
+            "path": "liabilities.example_loan",
+            "name": "Example loan",
+            "type": "loan",
+        },
+    )
+    assert loan.is_success, loan.text
+    loan_path = f"/accounts/{loan.json()['id']}"
+    started = (today() - timedelta(days=20)).isoformat()
+    assert c.post(
+        loan_path + "/value-changes",
+        json={
+            "as_of": started,
+            "amount": "-10000",
+        },
+    ).is_success
+    assert c.put(
+        loan_path + "/loan-terms",
+        json={
+            "started_on": started,
+            "original_amount": "10000",
+            "annual_rate": "5.25",
+            "term_months": 48,
+            "required_payment": "265.17",
+        },
+    ).is_success
     cats = {}
     for path, name in (
         ("expenses.dining", "Dining"),
@@ -261,13 +289,29 @@ def seeded(admin_client: TestClient) -> dict[str, Any]:
         )
         assert r.status_code in ok, r.text
     payee, category, amount, description = LATE_BILL
+    late_day = today() - timedelta(days=12)
+    # The due bill now contributes to exact spending and budget aggregates.
+    # Give its payee and category a second amount in that month so the
+    # canary still isolates disclosure of the bill's individual amount.
+    r = c.post(
+        "/transactions",
+        json={
+            "account": "assets.checking",
+            "category": category,
+            "amount": "-11.63",
+            "date": late_day.isoformat(),
+            "payee": payee,
+            "status": "posted",
+        },
+    )
+    assert r.status_code in ok, r.text
     r = c.post(
         "/transactions",
         json={
             "account": "assets.checking",
             "category": category,
             "amount": amount,
-            "date": (today() - timedelta(days=12)).isoformat(),
+            "date": late_day.isoformat(),
             "payee": payee,
             "description": description,
             "status": "expected",
@@ -805,6 +849,7 @@ def _read_calls(seeded: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
     return [
         ("describe", {}),
         ("list_accounts", {}),
+        ("loan_payoff", {"account": "liabilities.example_loan", "extra": "23.45"}),
         ("search_transactions", {}),
         ("search_transactions", {"account": "assets.checking"}),
         ("get_transaction", {"transaction_id": seeded["tx_ids"][0]}),
@@ -848,6 +893,7 @@ def _read_calls(seeded: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
 
 def _write_calls(seeded: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
     return [
+        ("update_account", {"account": "liabilities.card", "credit_limit": "4319.37"}),
         (
             "record_value_change",
             {
@@ -1150,6 +1196,16 @@ class TestCanary:
             + [("get_transaction_history", {"transaction_id": history_row})]
             + _merge_calls(admin_client, migrated_engine)
         )
+        from tests.test_agent_requests import create_request
+
+        request_id = create_request(admin_client)["id"]
+        calls.extend(
+            [
+                ("list_agent_requests", {}),
+                ("claim_agent_request", {"id": request_id}),
+                ("agent_request_changes", {"id": request_id}),
+            ]
+        )
         emitting = {name for name, emits in EMITS.items() if emits.fields()}
         # read_series needs URIs another call hands out: TestSeries covers it.
         covered = {tool for tool, _ in calls} | {"read_series"}
@@ -1222,7 +1278,7 @@ class TestCanary:
         assert void_history["changes"][0]["detail"] == "Other: note withheld", void_history
         assert "description" in void_history["withheld"], void_history
         matched = histories[str(seeded["tx_ids"][5])]["changes"]
-        assert [c["action"] for c in matched] == ["matched"], matched
+        assert [c["action"] for c in matched] == ["edited", "matched"], matched
         # The seeded history's details, withholding everything and amounts
         # alone (#1003): a whole-number amount in its free text is withheld.
         assert_history_withheld(histories[history_row], ALL)

@@ -20,6 +20,7 @@ from alembic import command
 from alembic.config import Config
 
 import purser.config
+from purser import crypto
 from tests.conftest import TEST_ENCRYPTION_KEY
 
 REVISION, PREVIOUS = "0085", "0084"
@@ -63,9 +64,9 @@ def _card(conn: sa.Connection, kind: str, source: str) -> None:
     conn.execute(
         sa.text(
             "INSERT INTO suggestions (kind, fingerprint, source, draft_enc) "
-            "VALUES (:k, :f, :s, '\\x00')"
+            "VALUES (:k, :f, :s, :draft)"
         ),
-        {"k": kind, "f": f"{kind}:{uuid.uuid4()}", "s": source},
+        {"k": kind, "f": f"{kind}:{uuid.uuid4()}", "s": source, "draft": crypto.encrypt_json({})},
     )
 
 

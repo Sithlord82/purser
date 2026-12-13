@@ -8,6 +8,7 @@ re-derivable from it.
 import hashlib
 import json
 import uuid
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -16,7 +17,7 @@ import httpx
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from purser import appsettings, audit, clock, crypto, inert
+from purser import appsettings, audit, clock, crypto, inert, lineage
 from purser import ledger as ledger_service
 from purser.feed import drift, envelope, health, importer, providers, reconcile, simplefin
 from purser.feed.providers import simplefin as simplefin_provider
@@ -182,6 +183,7 @@ def _open_pendings_start(session: Session, connection_id: uuid.UUID, today: date
             Account.type.in_(drift.ELIGIBLE_TYPES),
             Transaction.status == "pending",
             Transaction.origin == "import",
+            lineage.own_bank_leg_clause(),
             Transaction.date >= floor,
         )
     ).scalar_one()
@@ -201,6 +203,10 @@ def _open_pendings_start(session: Session, connection_id: uuid.UUID, today: date
         )
         if first_receipt is not None:
             oldest = min(oldest, first_receipt) if oldest else first_receipt
+    manually_posted = reconcile.converted_pending_receipts(session, accounts, window_start=floor)
+    if manually_posted:
+        first_pending = min(row.date for row in manually_posted.values())
+        oldest = min(oldest, first_pending) if oldest is not None else first_pending
     if oldest is None:
         return None
     return max(floor, oldest - timedelta(days=reconcile.PENDING_MATCH_WINDOW_DAYS))
@@ -222,6 +228,9 @@ def sync_connection(
     An exception nothing words propagates: the caller rolls back, so nothing
     of the sync is kept.
     """
+    from purser.due_entries import run_job as promote_due_entries
+
+    promote_due_entries()
     connection = get_connection(session, connection_id)
     earlier = _fetches_since(session, connection.id)
     # The provider's own sync (#688): it checks the daily limit every
@@ -275,6 +284,7 @@ def _account_results(
                 .where(
                     Transaction.source_fetch_id.in_(ours),
                     Posting.account_id.in_([account_id for account_id, _ in fed]),
+                    lineage.own_bank_leg_clause(),
                 )
                 .group_by(Posting.account_id)
             )
@@ -885,7 +895,7 @@ def sync_connections(
     return outcomes
 
 
-def after_sync() -> None:
+def after_sync(matching_window: ExitStack | None = None) -> None:
     """What follows every sync without a further request (decision 237), in
     this order: the matching pass (``matching.run_matching_job``, #1079,
     decision 189: a row a schedule or a hand entry settles takes its
@@ -900,7 +910,8 @@ def after_sync() -> None:
     from purser.db import get_sessionmaker
     from purser.matching import run_matching_job
 
-    run_matching_job()  # never raises: it rolls back and logs
+    with matching_window or nullcontext():
+        run_matching_job()  # never raises: it rolls back and logs
     with get_sessionmaker()() as session:
         try:
             stats = categorize.run(session, token=None)
@@ -911,6 +922,17 @@ def after_sync() -> None:
             session.rollback()
             log.exception("post-sync categorization failed")
     networth.consume_watermark()
+
+
+def start_after_sync(window: ExitStack) -> None:
+    """Hand matching off to a background thread after an MCP import commits."""
+    from threading import Thread
+
+    try:
+        Thread(target=after_sync, args=(window,), name="purser-after-sync", daemon=True).start()
+    except BaseException:
+        window.close()
+        raise
 
 
 def live_connection_ids(session: Session) -> list[uuid.UUID]:
@@ -929,10 +951,13 @@ def sync_all_active() -> None:
     same routine as a sync started by hand, then ``after_sync`` inline
     (there is no request to background off of)."""
     from purser.db import get_sessionmaker
+    from purser.feed.sync_window import through_matching
 
-    with get_sessionmaker()() as session:
-        sync_connections(session, live_connection_ids(session), actor_token_id=None)
-    after_sync()
+    with ExitStack() as window:
+        with get_sessionmaker()() as session:
+            window.enter_context(through_matching())
+            sync_connections(session, live_connection_ids(session), actor_token_id=None)
+        after_sync(window.pop_all())
 
 
 def sync_owed_since(slot: datetime, session: Session | None = None) -> bool:

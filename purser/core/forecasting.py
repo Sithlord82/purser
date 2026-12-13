@@ -103,6 +103,17 @@ def occurrences_after(rrule: str, *, dtstart: date_type, day: date_type) -> Iter
         yield found.date()
 
 
+def previous_due(
+    rrule: str, *, dtstart: date_type, day: date_type, excluding: date_type | None = None
+) -> date_type | None:
+    """The preceding rule date, ignoring the original slot of a moved row."""
+    rule = _rule(rrule, dtstart)
+    found = rule.before(datetime.combine(day, datetime.min.time()))
+    if found is not None and found.date() == excluding:
+        found = rule.before(found)
+    return found.date() if found is not None else None
+
+
 # A one-time schedule (#1117, decision 211): one occurrence, on dtstart. Any
 # rule with COUNT=1 reads as once, whatever its FREQ.
 ONCE_RRULE = "FREQ=DAILY;COUNT=1"
@@ -342,6 +353,7 @@ def forecast_balance(
     horizon_days: int,
     items: list[ExpectedItem],
     min_balance: Decimal | None = None,
+    check_floor: bool = True,
 ) -> Forecast:
     """current balance + expanded expected instances -> daily series where
     every dip is explained by its event annotations.
@@ -391,7 +403,7 @@ def forecast_balance(
                 high=high if banded else None,
             )
         )
-        if first_shortfall is None and balance < floor:
+        if check_floor and first_shortfall is None and balance < floor:
             first_shortfall = day
     pessimistic_low = optimistic_low = None
     if banded:

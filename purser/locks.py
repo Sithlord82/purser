@@ -23,7 +23,9 @@ from sqlalchemy.orm import Session
 from purser.models import Account
 
 
-def lock_accounts(session: Session, account_ids: Iterable[uuid.UUID]) -> list[Account]:
+def lock_accounts(
+    session: Session, account_ids: Iterable[uuid.UUID], *, skip_locked: bool = False
+) -> list[Account]:
     """Lock these account rows, in id order, and return them read fresh
     (missing ids are simply absent)."""
     ids = sorted(set(account_ids))
@@ -34,7 +36,7 @@ def lock_accounts(session: Session, account_ids: Iterable[uuid.UUID]) -> list[Ac
             select(Account)
             .where(Account.id.in_(ids))
             .order_by(Account.id)
-            .with_for_update(key_share=True)
+            .with_for_update(key_share=True, skip_locked=skip_locked)
             .execution_options(populate_existing=True)
         ).scalars()
     )

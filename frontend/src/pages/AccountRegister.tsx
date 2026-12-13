@@ -1,9 +1,12 @@
-import { useEffect, useState } from "react";
-import { useParams, useSearchParams } from "react-router-dom";
+import { useAgentPageFilters } from "../agent-ui/AgentProvider";
+import { useEffect, useState, type MouseEvent } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Plus, Search } from "lucide-react";
 import { readRanges, writeRanges } from "../lib/accountChart";
 import { api, errorDetail } from "../lib/api";
+import { useLedgerToday } from "../lib/clock";
+import { loanPayoffQuery, loanTermsQuery } from "../lib/loanQueries";
 import { STATUS_QUERY, statusFromParam, statusToParam, type RegisterStatus } from "../lib/registerViews";
 import { useDebouncedValue } from "../lib/useDebouncedValue";
 import { cn } from "../lib/utils";
@@ -15,9 +18,12 @@ import { SearchHelp } from "../components/SearchHelp";
 import PositionsPanel from "./Positions";
 import { AssetPanel } from "../components/AssetPanel";
 import { BalanceCard } from "../components/BalanceCard";
+import { EquityCard } from "../components/EquityCard";
 import { HoldingsCard } from "../components/HoldingsCard";
+import { EMPTY_WHAT_IF, LoanPayoffCard, useLoanWhatIf, type WhatIfInputs } from "../components/loans/LoanPayoffCard";
 import { AccountHeader } from "../components/register/AccountHeader";
 import { AddTransaction } from "../components/register/AddTransaction";
+import { BalanceSummary, NotClearedTotal } from "../components/register/BalanceSummary";
 import { AccountReconciliation, MergePanel, useSplitEntries } from "../components/register/Merge";
 import { RegisterTable } from "../components/register/RegisterTable";
 
@@ -41,8 +47,8 @@ const VIEWS: readonly { value: View; label: string; hint: string }[] = [
   },
   {
     value: "unmatched",
-    label: "Unmatched",
-    hint: "Entries made by hand that the bank has not shown yet: each settles when its bank row arrives",
+    label: "Not cleared",
+    hint: "Transactions still to clear on this account",
   },
   {
     value: "upcoming",
@@ -65,6 +71,7 @@ const SHOWN = [
  * opens only those rows. */
 export default function AccountRegister() {
   const { accountId } = useParams<{ accountId: string }>();
+  const today = useLedgerToday();
   const [params, setParams] = useSearchParams();
   const [reviewOnly, setReviewOnly] = useState(params.get("needs_review") === "true");
   // Voided rows move nothing, so they are hidden unless asked for (#637).
@@ -84,7 +91,7 @@ export default function AccountRegister() {
   const [merging, setMerging] = useState(false);
   const [saved, setSaved] = useState<string | null>(null);
   // A brokerage account whose holdings are entered in Purser (#390) adds a Positions tab.
-  const [tab, setTab] = useState<"register" | "positions">("register");
+  const [tab, setTab] = useState<"register" | "positions">(() => params.get("tab") === "positions" ? "positions" : "register");
 
   const account = useQuery({
     queryKey: ["account", accountId],
@@ -97,9 +104,47 @@ export default function AccountRegister() {
     },
     enabled: !!accountId,
   });
+  // The editor and what-if belong to this visit to a loan's page.
+  const loanPage = { accountId, termsOpen: false, whatIf: EMPTY_WHAT_IF };
+  const [loanUi, setLoanUi] = useState(loanPage);
+  if (loanUi.accountId !== accountId) setLoanUi(loanPage);
+  const isLoan = account.data?.type === "loan" && !account.data.is_virtual;
+  const loanTerms = useQuery({ ...loanTermsQuery(accountId ?? ""), enabled: isLoan });
+  const hasLoanTerms = isLoan && loanTerms.data != null;
+  const payoff = useQuery({
+    ...loanPayoffQuery(accountId ?? "", today),
+    enabled: hasLoanTerms,
+  });
+  const whatIf = useLoanWhatIf(
+    payoff.data,
+    payoff.isSuccess && payoff.fetchStatus === "idle" ? payoff.dataUpdatedAt : null,
+    payoff.isError,
+    loanUi.accountId === accountId ? loanUi.whatIf : EMPTY_WHAT_IF,
+  );
+  const setTermsOpen = (termsOpen: boolean) => setLoanUi((state) =>
+    state.accountId === accountId ? { ...state, termsOpen } : state,
+  );
+  const setWhatIf = (whatIf: WhatIfInputs) => setLoanUi((state) => ({ ...state, whatIf }));
+  useEffect(() => {
+    if (loanTerms.data === null) {
+      setLoanUi((state) => state.whatIf === EMPTY_WHAT_IF ? state : { ...state, whatIf: EMPTY_WHAT_IF });
+    }
+  }, [loanTerms.data]);
 
+  const registerEnd = (status === "pending" || status === "posted") && (!end || end > today)
+    ? today
+    : end;
+  const agentFilters = {
+    status,
+    ...(reviewOnly ? { needs_review: true } : {}),
+    ...(showVoided ? { include_voided: true } : {}),
+    ...(searchQ ? { q: searchQ } : {}),
+    ...(start ? { start } : {}),
+    ...(registerEnd ? { end: registerEnd } : {}),
+  };
+  useAgentPageFilters({ ...agentFilters, ...(offset ? { offset } : {}), ...(tab === "positions" ? { tab } : {}) });
   const page = useQuery({
-    queryKey: ["register", accountId, searchQ, status, start, end, offset, reviewOnly, showVoided],
+    queryKey: ["register", accountId, searchQ, status, start, registerEnd, offset, reviewOnly, showVoided],
     queryFn: async () => {
       const { data, error } = await api.GET("/transactions", {
         params: {
@@ -113,7 +158,7 @@ export default function AccountRegister() {
             ...(showVoided ? { include_voided: true } : {}),
             ...(searchQ ? { q: searchQ } : {}),
             ...(start ? { start } : {}),
-            ...(end ? { end } : {}),
+            ...(registerEnd ? { end: registerEnd } : {}),
           },
         },
       });
@@ -137,17 +182,42 @@ export default function AccountRegister() {
   });
   const waitingHere = useSplitEntries(accountId ?? "", !!accountId && !!account.data?.connection_id);
 
-  // Not on every change of the address: the chart's ranges live there too.
+  // A saved link can name an older revision, or a row outside the page.
   const linkedTransaction = params.get("transaction");
+  const hasLinkedRow = page.data?.items.some((row) => row.id === linkedTransaction) ?? false;
+  const linked = useQuery({
+    queryKey: ["register", accountId, "linked-transaction", linkedTransaction],
+    enabled: !!accountId && !!linkedTransaction && !!page.data && !hasLinkedRow,
+    retry: false,
+    queryFn: async () => {
+      const { data, error } = await api.GET("/transactions/{tx_id}", {
+        params: { path: { tx_id: linkedTransaction! }, query: { account: accountId! } },
+      });
+      if (error) throw new Error(errorDetail(error));
+      return data;
+    },
+  });
+  const targetId = hasLinkedRow ? linkedTransaction : linked.data?.id;
+  const linkedLeg = linked.data?.postings.find((posting) => posting.account_id === accountId);
+  const linkedRow = linkedLeg && !page.data?.items.some((row) => row.id === targetId)
+    ? linked.data
+    : undefined;
+  const movedLeg = !linkedLeg
+    ? linked.data?.postings.find((posting) => posting.account_path === linked.data?.account_path)
+    : undefined;
   useEffect(() => {
-    if (linkedTransaction && page.data)
-      document.getElementById(`transaction-${linkedTransaction}`)?.scrollIntoView?.({ block: "center" });
-  }, [linkedTransaction, page.data]);
+    if (targetId) document.getElementById(`transaction-${targetId}`)?.scrollIntoView?.({ block: "center" });
+  }, [targetId, page.data]);
   if (!accountId) return null;
   const currency = account.data?.currency;
+  const snapshot = account.data?.bank_snapshot;
+  const figures = snapshot?.comparison ?? snapshot?.register_balance;
+  const manualBalance = account.data?.today_balance;
+  const showBalanceSummary = figures != null || manualBalance != null;
   const total = page.data?.total ?? 0;
   const shown = page.data?.items.length ?? 0;
   const manualHoldings = account.data?.type === "brokerage" && account.data?.holdings_source === "manual";
+  const positionsOpen = manualHoldings && tab === "positions";
   const canAdd = !!account.data && !account.data.closed_at && !account.data.is_virtual;
   const reviews = reviewCount.data ?? 0;
   // Merge… is offered while a split entry waits for this account's bank row
@@ -175,14 +245,63 @@ export default function AccountRegister() {
     );
     filterChanged();
   };
-  // The entries no bank row fits (#1186, section K), listed in Unmatched.
+  const summaryLocation = new URLSearchParams(params);
+  summaryLocation.set("status", "unmatched");
+  for (const key of ["tab", "start", "end", "needs_review", "transaction", "edit"]) summaryLocation.delete(key);
+  const openFromSummary = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    setTab("register");
+    setStatus("unmatched");
+    setStart("");
+    setEnd("");
+    setQ("");
+    setReviewOnly(false);
+    setShowVoided(false);
+    filterChanged();
+  };
+  const openLoanMonth = (day: string) => {
+    const [year, month] = day.split("-").map(Number);
+    setTab("register");
+    chooseStatus("all");
+    setStart(day.slice(0, 7) + "-01");
+    setEnd(new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10));
+    setQ("");
+    setReviewOnly(false);
+    setShowVoided(false);
+  };
+  // The entries no bank row fits (#1186, section K), listed in Not cleared.
   const reconcile = (waitingHere.data ?? []).find((g) => g.account_id === accountId || g.account === accountId);
-  const filtered = !!searchQ || !!start || !!end || reviewOnly;
+  const filtered = !!searchQ || !!start || !!end || reviewOnly || showVoided;
 
   return (
     <div className="space-y-6">
-      <AccountHeader account={account.data} />
-      {account.data && !account.data.is_virtual && (
+      <AccountHeader
+        key={isLoan ? accountId : undefined}
+        account={account.data}
+        balanceSummary={showBalanceSummary}
+        loanTerms={isLoan ? {
+          open: loanUi.termsOpen,
+          onOpenChange: setTermsOpen,
+          data: loanTerms.data,
+          error: loanTerms.error,
+          retry: () => void loanTerms.refetch(),
+        } : undefined}
+      />
+      {snapshot && showBalanceSummary && (
+        <BalanceSummary
+          snapshot={snapshot}
+          currency={currency ?? "USD"}
+          card={account.data?.type === "credit_card"}
+          creditLimit={account.data?.credit_limit}
+          manualBalance={manualBalance}
+          accountId={accountId}
+          selected={view === "unmatched" && !positionsOpen}
+          href={`?${summaryLocation.toString()}`}
+          onNavigate={openFromSummary}
+        />
+      )}
+      {isLoan && <QueryState query={loanTerms} what="loan terms" />}
+      {account.data && !account.data.is_virtual && !hasLoanTerms && (!isLoan || loanTerms.data === null || loanTerms.isError) && (
         <BalanceCard
           account={account.data}
           // Both ranges live in the address (#1144), absent at the type's default.
@@ -201,8 +320,27 @@ export default function AccountRegister() {
         />
       )}
       {(account.data?.type === "property" || account.data?.type === "loan") && (
-        <AssetPanel account={account.data} />
+        <AssetPanel
+          account={account.data}
+          hasLoanTerms={hasLoanTerms}
+          payoff={hasLoanTerms ? whatIf.data ?? payoff.data : undefined}
+          onEditTerms={isLoan && loanTerms.data !== undefined ? () => setTermsOpen(true) : undefined}
+        />
       )}
+      {hasLoanTerms && (
+        <QueryState query={payoff} what="payoff" empty="Loan terms are unavailable." isEmpty={(data) => data == null}>
+          {(data) => data && (
+            <LoanPayoffCard
+              payoff={whatIf.data ?? data}
+              whatIf={whatIf}
+              inputs={loanUi.whatIf}
+              onInputsChange={setWhatIf}
+              onPickMonth={openLoanMonth}
+            />
+          )}
+        </QueryState>
+      )}
+      {account.data?.type === "property" && <EquityCard key={account.data.id} account={account.data} />}
       {account.data?.type === "brokerage" && (
         <HoldingsCard
           accountId={account.data.id}
@@ -235,7 +373,7 @@ export default function AccountRegister() {
         </div>
       )}
 
-      {manualHoldings && tab === "positions" ? (
+      {positionsOpen ? (
         <PositionsPanel accountId={accountId} currency={account.data?.currency} />
       ) : (
         <Card role="region" aria-label="Transactions" className="p-0 sm:p-0">
@@ -255,6 +393,11 @@ export default function AccountRegister() {
                   }}
                 >
                   {v.label}
+                  {v.value === "unmatched" && figures && (
+                    <span className="ml-1.5 rounded-full bg-muted px-2 py-0.5 text-xs tabular-nums">
+                      {" "}{figures.not_cleared_count}
+                    </span>
+                  )}
                 </button>
               </Hint>
             ))}
@@ -383,11 +526,11 @@ export default function AccountRegister() {
             <AddTransaction
               account={account.data}
               onCancel={() => setAdding(false)}
-              onDone={(waiting, ahead) => {
+              onDone={(waiting, ahead, transfer) => {
                 setAdding(false);
                 setSaved(
                   waiting
-                    ? `Saved. It is tagged “Manual entry” and stays out of the balance until the bank's row settles it.${
+                    ? `${transfer ? "Saved. It stays out of the balance until the bank's row settles it." : "Saved. It counts from its date and remains not cleared until it matches."}${
                         ahead && view !== "upcoming" ? " Dated ahead, it is listed under Upcoming until its date." : ""
                       }`
                     : "Saved.",
@@ -421,6 +564,14 @@ export default function AccountRegister() {
             </div>
           )}
           {view === "unmatched" && reconcile && <AccountReconciliation group={reconcile} currency={currency} />}
+          {view === "unmatched" && figures && (
+            <p className="border-b border-border px-4 py-3 text-sm text-muted-foreground sm:px-6">
+              {figures.not_cleared_count > figures.uncleared_count
+                ? "In Purser today, still to clear. The online balance leaves out transactions pending at the bank."
+                : "In Purser today, not yet seen by the online sync. Each one clears by itself when the bank's row arrives."}
+            </p>
+          )}
+          {linkedRow && <p className="px-4 pt-3 text-sm text-muted-foreground">Linked transaction</p>}
           <QueryState
             query={page}
             what="transactions"
@@ -450,23 +601,35 @@ export default function AccountRegister() {
                 )}
               </p>
             }
-            isEmpty={(data) => data.items.length === 0}
+            isEmpty={(data) => data.items.length === 0 && !linkedRow}
           >
             {(data) => (
               <RegisterTable
-                items={data.items}
+                items={linkedRow ? [linkedRow, ...data.items] : data.items}
+                showClearing={!!figures}
                 accountPath={account.data?.path ?? ""}
-                editing={params.get("edit") === "1" ? linkedTransaction : null}
+                registerAccountId={accountId}
+                agentFilters={agentFilters}
+                editing={params.get("edit") === "1" ? targetId : null}
                 currency={currency}
                 brokerageFeed={account.data?.type === "brokerage" && account.data?.holdings_source === "feed"}
                 noFeed={!!account.data && !account.data.connection_id}
               />
             )}
           </QueryState>
+          {movedLeg && targetId && (
+            <Link className="block px-4 py-2 text-sm text-primary underline"
+              to={`/accounts/${movedLeg.account_id}?transaction=${targetId}${params.get("edit") === "1" ? "&edit=1" : ""}`}>
+              Open transaction in its current account
+            </Link>
+          )}
+          {view === "unmatched" && snapshot && (
+            <NotClearedTotal snapshot={snapshot} currency={currency ?? "USD"} filtered={filtered} />
+          )}
           <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border px-4 py-3 text-[13px] text-muted-foreground sm:px-6">
             <span>
               {total === 0
-                ? "0 transactions"
+                ? (linkedRow ? "0 transactions match the filters" : "0 transactions")
                 : `Showing ${offset + 1} to ${offset + shown} of ${total} transaction${total === 1 ? "" : "s"}`}
             </span>
             <span className="flex gap-2">

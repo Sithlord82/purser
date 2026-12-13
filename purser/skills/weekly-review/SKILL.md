@@ -22,7 +22,7 @@ only, report and give the links.
 
 Call `whats_new(since_cursor=<the cursor from your last review>)`; a first call
 without a cursor looks back 7 days. Keep the `cursor` it returns for next
-time. Narrate in your own words, most important first: projected shortfalls,
+time. Narrate in your own words, most important first: projected shortfalls and credit-limit breaches,
 bank feed problems (a login to renew at the bank), a bank that re-sent rows
 with the opposite sign (`sign_changes`) or a balance adjustment that looks
 like rows with the wrong sign (`suspect_true_ups`), budget overages, bills

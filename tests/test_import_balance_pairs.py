@@ -511,6 +511,7 @@ def _row(n: int, account: str, day: int, amount: str, currency: str, made: int) 
         id=uuid.UUID(int=1000 + n),
         date=BASE + timedelta(days=day),
         created_at=STAMP + timedelta(minutes=made),
+        split_account_id=None,
         postings=[category, real],
     )
 

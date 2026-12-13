@@ -58,6 +58,7 @@ def test_fragments_preview_retry_and_restore(client, migrated_engine, monkeypatc
     assert _head(anchor) == anchor and _head(source) == source
     retry = str(uuid.uuid4())
     result = _ok(apply(client, anchor, body, p, retry_key=retry))
+    assert result["transaction_id"] == anchor
     assert result == _ok(apply(client, anchor, body, p, retry_key=retry))
     assert (
         apply(
@@ -71,8 +72,9 @@ def test_fragments_preview_retry_and_restore(client, migrated_engine, monkeypatc
     assert [item["id"] for item in register["items"]] == [result["transaction_id"]]
     assert client.post(f"/transactions/{_head(source)}/restore").status_code == 422
     restored = undo(client, result)
+    assert restored["transaction_id"] == anchor
     assert restored == undo(client, result)
-    assert _postings(migrated_engine, restored["transaction_id"]) == _postings(
+    assert _postings(migrated_engine, _head(restored["transaction_id"])) == _postings(
         migrated_engine, anchor
     )
     assert _postings(migrated_engine, _head(source)) == before
@@ -91,7 +93,9 @@ def test_zero_net_closed_and_new_booking_refusal(client, migrated_engine):
         "lines": [{"category": SALARY, "amount": "4"}, {"category": TAXES, "amount": "-4"}],
     }
     result = _ok(apply(client, anchor, body, preview(client, anchor, body)))
-    assert dict(_postings(migrated_engine, result["transaction_id"]))[CHECKING] == Decimal("0")
+    assert dict(_postings(migrated_engine, _head(result["transaction_id"])))[CHECKING] == Decimal(
+        "0"
+    )
     undo(client, result)
     assert (
         client.post(
@@ -138,7 +142,7 @@ def test_shared_contribution_and_compatible_edit(harness, migrated_engine):  # n
     change = {"category": SALARY, "account": CHECKING}
     p = preview(client, anchor, change)
     assert p["remove_matches"][0]["id"] == made["merge_id"]
-    assert {anchor, _head(b), record} == {r["transaction_id"] for r in p["affected"]}
+    assert {anchor, b, record} == {r["transaction_id"] for r in p["affected"]}
     assert apply(client, anchor, change, p).status_code == 409
     before = _ok(client.get(f"/transactions/{record}"))
     result = _ok(apply(client, anchor, change, p, remove_matches=True))
@@ -375,7 +379,7 @@ def test_edit_releases_converted_transfer_back_to_both_bank_sides(
         transfers._absorb_row(
             session,
             row=row,
-            transfer=historical_edits.ledger.get_transaction(session, uuid.UUID(transfer)),
+            transfer=historical_edits.ledger.get_transaction(session, uuid.UUID(_head(transfer))),
             account_id=leg.account_id,
             amount=leg.amount,
             signal="explicit",
@@ -439,7 +443,6 @@ def test_same_bank_row_can_still_back_two_lines_on_one_split(harness):  # noqa: 
         )
     )
     record = made["rows"][0]["transaction_id"]
-    anchor = _head(anchor)
     repeated = [lines[0], *[{**line, "backing_ids": [record]} for line in reversed(lines[1:])]]
     repeated[1]["memo"] = "Revised bonus"
     body = {"lines": repeated}

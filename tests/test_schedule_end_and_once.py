@@ -39,6 +39,7 @@ def _create(client: TestClient, **body: Any) -> dict[str, Any]:
         "account": CHECKING,
         "amount": "-100.00",
         "category": HOUSING,
+        "autopost_policy": "wait_for_match",
         "payee": "Example Lender",
         **body,
     }
@@ -239,14 +240,21 @@ class TestEndsOn:
         start = today()
         # Beyond the 60-day materialization horizon the forecast projects the rule.
         end = start + timedelta(days=120)
-        _create(client, rrule="FREQ=WEEKLY", dtstart=start.isoformat(), ends_on=end.isoformat())
+        _create(
+            client,
+            rrule="FREQ=WEEKLY",
+            dtstart=start.isoformat(),
+            ends_on=end.isoformat(),
+            autopost_policy="auto_post",
+        )
         fc = client.get("/forecast", params={"account": CHECKING, "days": 365}).json()
         dated = [
             d["date"] for d in fc["days"] for e in d["events"] if e["label"] == "Example Lender"
         ]
         # Day 119 is the last weekly occurrence on or before day 120.
         assert dated and max(dated) == (start + timedelta(days=119)).isoformat()
-        assert len(dated) == 18
+        assert len(dated) == 17
+        assert Decimal(fc["start_balance"]) == Decimal("-100")
 
 
 # ---------------------------------------------------------------------------
@@ -359,10 +367,11 @@ class TestOnce:
         (late,) = _instances(client, made["id"])
         assert (late["date"], late["overdue"]) == (on.isoformat(), True)
         assert made["next_due"] == on.isoformat()
-        # The forecast counts it as any overdue bill, landing today.
+        # The overdue plan lands as an event on the first forecast day.
         fc = client.get("/forecast", params={"account": CHECKING, "days": 30}).json()
         events = [e for d in fc["days"] for e in d["events"] if e["label"] == "Example Lender"]
-        assert len(events) == 1 and events[0]["overdue"] is True
+        assert [Decimal(event["amount"]) for event in events] == [Decimal("-100")]
+        assert Decimal(fc["start_balance"]) == 0
         # Needs attention lists it as late.
         unmatched = client.get("/matching/unmatched", params={"direction": "expected"}).json()
         (row,) = [r for r in unmatched if r["transaction_id"] == late["transaction_id"]]

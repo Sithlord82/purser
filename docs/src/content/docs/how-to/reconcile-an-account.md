@@ -74,6 +74,18 @@ and not in `posted`.
 
 ## Preview, then reconcile
 
+On a synced account the Purser UI compares today's register with the latest
+online balance. The **Not cleared** shortcut opens the rows waiting to clear,
+with their count and total. Use the **All activity** tab to return to the
+full register. When the two balances differ by an amount other than the
+not-cleared total, **Difference** shows the full amount between them.
+The date under **Online balance** is the bank's balance date. The account
+header names the provider and shows when it last synced.
+On a credit card with a saved limit, **Credit remaining** uses that limit
+and today’s Purser balance. If the bank sends available credit, focus or hover
+**Online balance** to see the bank’s figure.
+Use the statement date and amount for an actual reconciliation.
+
 For a read-only check first, use MCP `account_balance` or
 `GET /accounts/{id}/balance`. Their `bank_snapshot` exposes the bank-reported
 and available balances with ordinary read access. It is the **latest** feed

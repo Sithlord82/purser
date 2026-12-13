@@ -76,7 +76,14 @@ STARTUP_CHECK_DELAY = timedelta(seconds=60)
 # How far back a sync slot is looked for: the longest preset is daily.
 _SLOT_LOOKBACK = timedelta(hours=25)
 # Jobs that run again within the hour anyway: a dropped run needs no catch-up.
-FREQUENT_JOBS = frozenset({"webhooks.delivery", "sessions.cleanup", "plaid.link_poll"})
+FREQUENT_JOBS = frozenset(
+    {
+        "webhooks.delivery",
+        "sessions.cleanup",
+        "plaid.link_poll",
+        "agent_requests.sweep",
+    }
+)
 # What a sync missed while Purser was down is followed by: the pass that
 # matches what it imported. The rest of the morning train runs on its own
 # schedule, and nothing stored says whether it ran.
@@ -99,8 +106,12 @@ def register_job(job_id: str, cron: dict[str, str | int], fn: Callable[[], None]
 def _register_builtin_jobs() -> None:
     if _JOBS:
         return
+    from purser.agent_ui.requests import sweep_job as sweep_agent_requests
+    from purser.due_entries import run_job as promote_due_entries
     from purser.feed.service import sync_all_active
     from purser.schedules import detect_job, materialize_all_job, shortfall_scan_job
+
+    register_job("transactions.book_due", {"hour": 0, "minute": 0}, promote_due_entries)
 
     # SimpleFIN fetch; the default (daily 06:30) is well inside the 24/day
     # Bridge budget. The actual cron comes from config at build time.
@@ -159,6 +170,7 @@ def _register_builtin_jobs() -> None:
     # so a finished link is exchanged inside the public token's 30 minutes
     # even with the admin page closed. Nothing to ask: no Plaid call.
     register_job("plaid.link_poll", {"minute": "*"}, advance_open)
+    register_job("agent_requests.sweep", {"minute": "*"}, sweep_agent_requests)
 
     from purser.admin.service import cleanup_sessions_job
 
@@ -226,6 +238,8 @@ def build_scheduler() -> BackgroundScheduler:
         if job_id == "feed.sync_daily":
             cron, extra["timezone"] = _sync_trigger()
             extra["jitter"] = SYNC_JITTER_SECONDS
+        elif job_id == "transactions.book_due":
+            extra["timezone"] = _sync_zone(True)
         scheduler.add_job(fn, "cron", id=job_id, **cron, **extra)
         log.info("scheduled job", job_id=job_id, cron=cron, timezone=extra.get("timezone", "UTC"))
     _started_at = _utc_now()
@@ -335,6 +349,10 @@ def reschedule_sync() -> bool:
     _active.reschedule_job(
         "feed.sync_daily",
         trigger=CronTrigger(timezone=zone, jitter=SYNC_JITTER_SECONDS, **cron),
+    )
+    _active.reschedule_job(
+        "transactions.book_due",
+        trigger=CronTrigger(timezone=_sync_zone(True), hour=0, minute=0),
     )
     log.info("rescheduled job", job_id="feed.sync_daily", cron=cron, timezone=zone)
     return True

@@ -7,8 +7,11 @@ originals' content hashes in place so re-imports stay no-ops.
 """
 
 import base64
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from decimal import Decimal
+from threading import Event
 from typing import Any
 
 import httpx
@@ -17,10 +20,12 @@ from fastapi.testclient import TestClient
 from hypothesis import given
 from hypothesis import strategies as st
 from sqlalchemy import Engine, text
+from sqlalchemy.orm import Session
 
-from purser import crypto
+from purser import crypto, transaction_identity
 from purser.core import matching as core_matching
 from tests.conftest import ADMIN_SETUP
+from tests.revision_rows import live_revision_id
 
 RealHttpxClient = httpx.Client
 SETUP_TOKEN = base64.b64encode(b"https://bridge.example.com/simplefin/claim/TEST123").decode()
@@ -202,7 +207,7 @@ class TestAutoLinkAtImport:
         with migrated_engine.connect() as conn:
             voided = conn.execute(
                 text("SELECT status, content_hash FROM transactions WHERE superseded_by = :m"),
-                {"m": row["id"]},
+                {"m": live_revision_id(row["id"])},
             ).all()
             actor = conn.execute(
                 text("SELECT actor_token_id FROM audit_log WHERE action = 'transfer.auto_link'")
@@ -342,6 +347,101 @@ class TestAbsorb:
         tx_id: str = resp.json()["id"]
         return tx_id
 
+    @pytest.mark.parametrize("operation", ["edit", "void", "post"])
+    def test_write_follows_receipt_when_unlink_wins_race(
+        self,
+        harness: Harness,
+        client: TestClient,
+        migrated_engine: Engine,
+        monkeypatch: pytest.MonkeyPatch,
+        operation: str,
+    ) -> None:
+        harness.use_payload(two_account_payload([], []))
+        connection = harness.connect_and_map_both()
+        transfer = self._manual_transfer(client)
+        harness.use_payload(
+            two_account_payload(
+                [],
+                [
+                    {
+                        "id": "unlink-race-receipt",
+                        "posted": _epoch(15),
+                        "amount": "500.00",
+                        "description": "TRANSFER FROM CHECKING",
+                        "pending": operation != "edit",
+                    }
+                ],
+            )
+        )
+        harness.sync(connection)
+        if operation != "edit":
+            (pending_receipt,) = [
+                row
+                for row in client.get(
+                    "/transactions", params={"account": "assets.savings", "status": "pending"}
+                ).json()["items"]
+                if not row["is_transfer"]
+            ]
+            link = client.post(
+                "/matching/confirm-transfer",
+                json={"outgoing_id": transfer, "incoming_id": pending_receipt["id"]},
+            )
+            assert link.status_code == 200, link.text
+        with migrated_engine.connect() as conn:
+            receipt = conn.execute(
+                text("SELECT id FROM transactions WHERE superseded_by = :transfer"),
+                {"transfer": transfer},
+            ).scalar_one()
+
+        resolved, unlinked = Event(), Event()
+        resolve = transaction_identity.resolve
+
+        def pause(
+            session: Session,
+            supplied: uuid.UUID,
+            *,
+            role: transaction_identity.Role = "transaction",
+        ) -> uuid.UUID:
+            exact = resolve(session, supplied, role=role)
+            if supplied == receipt and not resolved.is_set():
+                assert str(exact) == transfer
+                resolved.set()
+                assert unlinked.wait(10)
+            return exact
+
+        monkeypatch.setattr(transaction_identity, "resolve", pause)
+        description = "Example receipt note"
+        path = f"/transactions/{receipt}"
+        requests = {
+            "edit": ("PATCH", path, {"description": description}),
+            "void": ("POST", f"{path}/void", {"reason": "information_only"}),
+            "post": ("POST", f"{path}/post", None),
+        }
+        method, address, body = requests[operation]
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            request = executor.submit(client.request, method, address, json=body)
+            try:
+                assert resolved.wait(10)
+                response = client.post(f"/transactions/{transfer}/unlink-transfer")
+                assert response.status_code == 200, response.text
+            finally:
+                unlinked.set()
+            result = request.result(timeout=10)
+
+        assert result.status_code == 200, result.text
+        assert result.json()["id"] == str(receipt)
+        restored = client.get(path).json()
+        survivor = client.get(f"/transactions/{transfer}").json()
+        assert restored["status"] == ("void" if operation == "void" else "posted")
+        assert survivor["status"] == ("posted" if operation == "edit" else "pending")
+        assert survivor["is_transfer"]
+        if operation == "edit":
+            assert restored["description"] == description
+            assert survivor["description"] != description
+        if operation == "void":
+            assert restored["void"]["reason"] == "information_only"
+            assert survivor["void"] is None
+
     def test_late_counterpart_with_signal_is_absorbed(
         self, harness: Harness, client: TestClient, migrated_engine: Engine
     ) -> None:
@@ -420,16 +520,11 @@ class TestAbsorb:
     def test_under_recommend_a_rule_to_a_fed_account_waits_for_the_card(
         self, harness: Harness, client: TestClient, migrated_engine: Engine
     ) -> None:
-        """#1089 round 2 (F1): under "Recommend" a categorize rule (or an AI
-        answer) naming an account with its own feed leaves the row as it is,
-        even before that account's row arrives; when it does, the pair is one
-        transfer_pair card, whichever row came first, and nothing merges."""
-        import uuid
+        """#1089 round 2 (F1): under "Recommend", a rule naming an account with
+        a feed leaves the row as it is. The counterpart's arrival produces
+        one transfer_pair card."""
         from datetime import time, timedelta
 
-        from purser import appsettings, categorize, db, transfers
-        from purser.ai_providers import Suggestion
-        from purser.models import Transaction
         from tests.conftest import today
         from tests.test_transfer_pair_suggestions import _categorize_pass, _categorize_rule
 
@@ -456,16 +551,6 @@ class TestAbsorb:
             "items"
         ]
         assert checking_row["is_transfer"] is False
-        # The AI's answer of the same account is refused the same way.
-        answer = Suggestion(category_path="[assets.savings]", confidence=0.99, model="synthetic")
-        with db.get_sessionmaker()() as session:
-            row = session.get(Transaction, uuid.UUID(checking_row["id"]))
-            assert row is not None
-            verdict = categorize._judge(
-                session, appsettings.effective(), row, answer, transfers.SuppressedPairs()
-            )
-            assert verdict.category is None
-
         harness.use_payload(
             two_account_payload(
                 [out_row],

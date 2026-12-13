@@ -69,6 +69,7 @@ export interface ForecastResult {
   start_balance: string;
   end_balance: string;
   min_balance: string | null;
+  is_credit_card?: boolean;
   low: ForecastLow;
   coverage?: ForecastCoverage;
   /** Fitted to the response budget; the low's event is always listed. */

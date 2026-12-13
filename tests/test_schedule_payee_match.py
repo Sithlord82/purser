@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
 from tests.conftest import today
+from tests.revision_rows import live_revision_id
 from tests.test_amount_option import OLD, PAYEE, _charge, _match_cards, _run, _schedule
 from tests.test_auto_match import _recommend
 from tests.test_matching import _imported
@@ -368,6 +369,7 @@ class TestTransferPayeeRules:
                 "rrule": "FREQ=WEEKLY",
                 "dtstart": today().isoformat(),
                 "amount": "-200.00",
+                "autopost_policy": "wait_for_match",
                 "memo": "Weekly saving",
                 **fields,
             },
@@ -543,11 +545,15 @@ class TestSettingTheRuleReDecidesOpenProposals:
         resp = client.post(f"/matching/{confirmed['id']}/review")
         assert resp.status_code == 200, resp.text
         reopened = client.get(f"/schedules/{schedule['id']}").json()["instances"][0]
-        (returned,) = _matches(migrated_engine, reopened["transaction_id"])
+        (returned,) = _matches(
+            migrated_engine, live_revision_id(reopened["transaction_id"], role="occurrence")
+        )
         assert (returned["state"], returned["review_reason"]) == ("proposed", "returned")
 
         _patch(client, schedule, payee_match="equals", payee_match_text="Another Vendor")
-        (kept,) = _matches(migrated_engine, reopened["transaction_id"])
+        (kept,) = _matches(
+            migrated_engine, live_revision_id(reopened["transaction_id"], role="occurrence")
+        )
         assert (kept["id"], kept["state"]) == (returned["id"], "proposed")
 
 

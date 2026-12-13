@@ -14,6 +14,7 @@ from sqlalchemy import Engine, text
 from purser import crypto
 from purser.core import forecasting as core_forecasting
 from tests.conftest import today
+from tests.revision_rows import exact_revision
 
 
 def _near_term_bymonthday() -> int:
@@ -595,6 +596,7 @@ class TestSchedulesApi:
                 "amount_type": "estimated",
                 "amount": "-100.00",
                 "estimate_basis": "last",
+                "autopost_policy": "wait_for_match",
                 "payee": "City Utilities",
                 # On exact, so the -214 row waits for this test's confirm (an
                 # estimated schedule starts at any, decision 197).
@@ -696,6 +698,7 @@ class TestSlotInvariants:
                 "name": "Gym",
                 "account": "assets.checking",
                 "rrule": "FREQ=WEEKLY",
+                "autopost_policy": "wait_for_match",
                 "amount_type": "fixed",
                 "amount": "-60.00",
             },
@@ -830,6 +833,7 @@ class TestTransferSchedules:
             "name": "Example Card payment",
             "account": "assets.checking",
             "counterparty_account": "liabilities.card",
+            "autopost_policy": "wait_for_match",
             "rrule": f"FREQ=MONTHLY;BYMONTHDAY={_near_term_bymonthday()}",
             "amount_type": "fixed",
             "amount": "-500.00",
@@ -935,11 +939,10 @@ class TestTransferSchedules:
         assert merged.status_code == 200, merged.text
         merged_id = merged.json()["merged_transaction_id"]
 
-        stats = client.post("/matching/run").json()
-        assert stats["auto_matched"] == 1
-        detail = client.get(f"/transactions/{first['transaction_id']}").json()
+        detail = exact_revision(first["transaction_id"])
         assert detail["status"] == "void"
-        assert detail["superseded_by"] == merged_id
+        assert detail["superseded_by_transaction_id"] == merged_id
+        assert client.post("/matching/run").json()["auto_matched"] == 0
         assert first["transaction_id"] not in {
             r["transaction_id"]
             for r in client.get("/matching/unmatched", params={"direction": "expected"}).json()
@@ -1880,6 +1883,7 @@ class TestForecastProjection:
                 "rrule": "FREQ=WEEKLY",
                 "amount": "-60.00",
                 "category": "expenses.housing",
+                "autopost_policy": "wait_for_match",
             },
         ).json()
         instances = client.get(f"/schedules/{schedule['id']}").json()["instances"]
@@ -1892,10 +1896,8 @@ class TestForecastProjection:
         by_date = {d["date"]: d["events"] for d in forecast["days"]}  # type: ignore[index]
         assert by_date[skipped["date"]] == []  # a skip never comes back, projected or not
         today_events = by_date[today().isoformat()]
-        assert any(
-            e["overdue"] is True and e["transaction_id"] == moved["transaction_id"]
-            for e in today_events
-        )
+        assert any(e["transaction_id"] == moved["transaction_id"] for e in today_events)
+        assert Decimal(str(forecast["start_balance"])) == 0
         projected = [e for evs in by_date.values() for e in evs if e["projected"]]
         assert projected, "weekly slots past day 60 are projected"
         assert forecast["coverage"]["projected"] == len(projected)  # type: ignore[index]
@@ -2157,22 +2159,21 @@ class TestProposedMatchSettlement:
         assert client.post("/matching/run").json()["proposed"] == 1
 
         settled = self._forecast(client, "assets.checking")
-        assert Decimal(str(settled["start_balance"])) == Decimal("905.00")  # the row counts once
+        assert Decimal(str(settled["start_balance"])) == Decimal("725.00")
         assert self._events(settled) == []
-        assert Decimal(str(settled["days"][-1]["balance"])) == Decimal("905.00")  # type: ignore[index]
+        assert Decimal(str(settled["days"][-1]["balance"])) == Decimal("725.00")  # type: ignore[index]
         coverage = settled["coverage"]
-        assert coverage["matches_pending"] == 1  # type: ignore[index]
-        # The instance's own leg, not the bank amount: what confirming removes.
-        assert Decimal(str(coverage["matches_pending_net"])) == Decimal("-180.00")  # type: ignore[index]
+        assert coverage["matches_pending"] == 0  # type: ignore[index]
+        assert coverage["matches_pending_net"] is None  # type: ignore[index]
         assert coverage["instances"] == 0  # type: ignore[index]
 
         (proposal,) = client.get("/matching/proposed").json()
         assert proposal["posted_id"] == posted_id
+        assert proposal["expected_id"] == expected_id
         assert client.post(f"/matching/{proposal['id']}/reject").status_code == 200
 
         landed = self._forecast(client, "assets.checking")
-        (event,) = self._events(landed)
-        assert event["transaction_id"] == expected_id and event["overdue"] is True
+        assert self._events(landed) == []
         assert landed["days"][0]["date"] == today().isoformat()  # type: ignore[index]
         assert Decimal(str(landed["days"][0]["balance"])) == Decimal("725.00")  # type: ignore[index]
         assert landed["coverage"]["matches_pending"] == 0  # type: ignore[index]
@@ -2192,7 +2193,7 @@ class TestProposedMatchSettlement:
         )
         match_id = _propose(migrated_engine, expected_id, posted_id)
         assert client.post(f"/matching/{match_id}/confirm").status_code == 200
-        assert client.get(f"/transactions/{expected_id}").json()["status"] == "void"
+        assert exact_revision(expected_id)["status"] == "void"
         forecast = self._forecast(client, "assets.checking")
         assert forecast["coverage"]["matches_pending"] == 0  # type: ignore[index]
         assert self._events(forecast) == []
@@ -2233,12 +2234,14 @@ class TestProposedMatchSettlement:
             payee="B and B",
             description="B AND B",
         )
-        _propose(migrated_engine, expected_id, posted_id, variance="50.00")
+        match_id = _propose(migrated_engine, expected_id, posted_id, variance="50.00")
         forecast = self._forecast(client, "assets.checking")
-        # The posted amount wins: -500 in the balance, no -50 remainder event.
+        assert self._events(forecast) == []
+        assert Decimal(str(forecast["start_balance"])) == Decimal("-1050.00")
+        assert client.post(f"/matching/{match_id}/confirm").status_code == 200
+        forecast = self._forecast(client, "assets.checking")
         assert self._events(forecast) == []
         assert Decimal(str(forecast["days"][-1]["balance"])) == Decimal("-500.00")  # type: ignore[index]
-        assert Decimal(str(forecast["coverage"]["matches_pending_net"])) == Decimal("-550.00")  # type: ignore[index]
 
     def test_transfer_proposal_on_the_card_row_settles_only_the_card_side(
         self, with_card: None, client: TestClient, migrated_engine: Engine
@@ -2332,11 +2335,14 @@ class TestProposedMatchSettlement:
             payee="Mortgage Servicer",
             description="MORTGAGE SERVICER",
         )
-        _propose(migrated_engine, expected_id, posted_id)
+        match_id = _propose(migrated_engine, expected_id, posted_id)
+        forecast = self._forecast(client, "liabilities.mortgage")
+        assert Decimal(str(forecast["start_balance"])) == Decimal("-90800.00")
+        assert client.post(f"/matching/{match_id}/confirm").status_code == 200
         forecast = self._forecast(client, "liabilities.mortgage")
         assert Decimal(str(forecast["start_balance"])) == Decimal("-90400.00")
         assert expected_id not in [e["transaction_id"] for e in self._events(forecast)]
-        assert forecast["coverage"]["matches_pending"] == 1  # type: ignore[index]
+        assert forecast["coverage"]["matches_pending"] == 0  # type: ignore[index]
 
     def test_shortfall_scan_ignores_a_dip_made_only_by_the_double_count(
         self, seeded: None, client: TestClient, migrated_engine: Engine
@@ -2353,7 +2359,7 @@ class TestProposedMatchSettlement:
         assert resp.status_code == 201, resp.text
         self._opening(client, "assets.bills", "300.00")
         expected_id = self._expected(
-            client, "-250.00", today() - timedelta(days=2), account="assets.bills"
+            client, "-250.00", today() + timedelta(days=2), account="assets.bills"
         )
         posted_id = _import_row(
             migrated_engine,
@@ -2440,6 +2446,7 @@ def test_every_bank_row_is_counted_exactly_once(
         unsettled = Decimal(0)
         settled_ids: set[uuid.UUID] = set()
         settled_net = Decimal(0)
+        due = 0
         for cents, offset, bank, proposal, variance in cases:
             on = today() + timedelta(days=offset)
             expected = row(str(account.id), cents, on, core.Status.EXPECTED, core.Origin.HUMAN)
@@ -2466,7 +2473,10 @@ def test_every_bank_row_is_counted_exactly_once(
                         state=proposal,
                     )
                 )
-            if proposal == "proposed" and bank in ("posted", "pending"):
+            if offset <= 0:
+                due += 1
+                opening += Decimal(cents) / 100
+            elif proposal == "proposed" and bank in ("posted", "pending"):
                 settled_ids.add(expected)
                 settled_net += Decimal(cents) / 100
             else:
@@ -2480,7 +2490,7 @@ def test_every_bank_row_is_counted_exactly_once(
         assert fc.days[-1].balance == opening + unsettled
         assert coverage["matches_pending"] == len(settled_ids)
         assert coverage.get("matches_pending_net", Decimal(0)) == settled_net
-        assert coverage["instances"] == len(cases) - len(settled_ids)
+        assert coverage["instances"] == len(cases) - due - len(settled_ids)
         listed = {e.transaction_id for d in fc.days for e in d.events}
         assert not listed & settled_ids
     finally:

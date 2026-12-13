@@ -13,14 +13,20 @@ import { useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, errorDetail } from "../../lib/api";
 import CategorySelect from "../../components/CategorySelect";
-import { fromUnits, toUnits } from "../../components/SplitEditor";
+import { DifferenceLineControl, fromUnits, toUnits } from "../../components/SplitEditor";
 import { Button, ErrorText, Input, Label } from "../../components/ui";
 import { formatDate } from "../../lib/dates";
 import { formatMoney, moneySign } from "../../lib/money";
-import { usePathNames } from "../../lib/names";
+import { accountNamesQuery, usePathNames } from "../../lib/names";
 import { selectClass } from "./cadence";
 
-export type ScheduleLine = { category: string; amount: string; memo: string };
+export type ScheduleLine = {
+  category: string;
+  amount: string;
+  memo: string;
+  takesDifference?: boolean;
+  fromLoanTerms?: boolean;
+};
 export type OnDifference = "line" | "category" | "ask";
 
 export type LinesState = {
@@ -38,6 +44,10 @@ export function linesProblem(state: LinesState): string | null {
   if (state.lines.some((l) => !l.category || !toUnits(l.amount))) {
     return "Each line needs a category or account and an amount.";
   }
+  const marked = state.lines.filter((l) => l.fromLoanTerms);
+  if (marked.length && (marked.length !== 2 || marked.filter((l) => l.category.startsWith("[")).length !== 1)) {
+    return "Mark the loan account and its interest category.";
+  }
   if (state.on_difference === "category" && !state.difference_target) {
     return "Choose the category the difference goes to.";
   }
@@ -51,6 +61,8 @@ export function linesBody(state: LinesState) {
       category: l.category,
       amount: l.amount.trim(),
       memo: l.memo.trim() || null,
+      ...(l.takesDifference && state.on_difference === "line" ? { takes_difference: true } : {}),
+      ...(l.fromLoanTerms ? { from_loan_terms: true } : {}),
     })),
     on_difference: state.on_difference,
     difference_target:
@@ -100,7 +112,7 @@ function TransactionPicker({
       return;
     }
     onPick(
-      data.split.lines.map((l) => ({ category: l.target, amount: l.amount, memo: l.memo ?? "" })),
+      data.split.lines.map((l) => ({ category: l.target, amount: l.amount, memo: l.memo ?? "", takesDifference: l.takes_difference })),
     );
   };
   if (recent.isLoading) return <p className="text-xs text-muted-foreground">Looking for splits…</p>;
@@ -145,10 +157,12 @@ export default function ScheduleLines({
   amountType: "fixed" | "estimated";
 }) {
   const id = useId();
-  const pathName = usePathNames();
   const [open, setOpen] = useState(state.lines.length > 0);
   const [picking, setPicking] = useState(false);
+  const accounts = useQuery({ ...accountNamesQuery, enabled: open });
   const lines = state.lines;
+  const loanTargets = new Set(accounts.data?.filter((item) => item.type === "loan").map((item) => `[${item.path}]`));
+  const hasLoanLine = lines.some((line) => loanTargets.has(line.category));
   const setLines = (next: ScheduleLine[]) => {
     const targets = new Set(next.map((l) => l.category));
     const keep =
@@ -185,14 +199,20 @@ export default function ScheduleLines({
   const expected = toUnits(amount);
   const problem = linesProblem(state);
   return (
-    <fieldset className="md:col-span-3 rounded-lg border border-border p-3">
+    <fieldset className="min-w-0 rounded-lg border border-border p-3 md:col-span-3">
       <legend className="px-1 text-sm font-medium">Lines</legend>
       <p className="text-xs text-muted-foreground">
         When an occurrence settles, its bank row is split into these lines. The occurrence itself
         stays one row in the category above.
       </p>
-      <table className="mt-2 w-full text-sm">
-        <thead>
+      {lines.some((l) => l.fromLoanTerms) && (
+        <p className="mt-1 text-xs text-muted-foreground">
+          Mark the loan account and its interest category. Their amounts set the payment toward
+          the loan. Purser calculates the split when the occurrence enters.
+        </p>
+      )}
+      <table className="mt-2 block w-full text-sm sm:table">
+        <thead className="hidden sm:table-header-group">
           <tr className="text-left text-xs text-muted-foreground">
             <th className="font-normal">Category or account</th>
             <th className="font-normal">Amount</th>
@@ -200,29 +220,58 @@ export default function ScheduleLines({
             <th />
           </tr>
         </thead>
-        <tbody>
+        <tbody className="block sm:table-row-group">
           {lines.map((l, i) => (
-            <tr key={i}>
-              <td className="pr-2">
+            <tr key={i} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-2 py-2 sm:table-row">
+              <td className="col-span-3 min-w-0 sm:pr-2">
                 <CategorySelect
                   id={`${id}-line-${i}`}
                   aria-label={`Line ${i + 1} category or account`}
                   value={l.category}
                   currentAccountPath={account}
                   direction={moneySign(l.amount) > 0 ? "credit" : "debit"}
-                  onChange={(v) => setLine(i, { category: v })}
+                  onChange={(v) => setLine(i, {
+                    category: v, takesDifference: !v.startsWith("[") && l.takesDifference,
+                  })}
                 />
+                {(l.fromLoanTerms || (hasLoanLine && l.category && (!l.category.startsWith("[") || loanTargets.has(l.category)))) && (
+                  <label className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <input
+                      type="checkbox"
+                      aria-label={`Line ${i + 1} from the loan's terms`}
+                      checked={!!l.fromLoanTerms}
+                      onChange={(e) => setLine(i, { fromLoanTerms: e.target.checked })}
+                    />
+                    From the loan's terms
+                  </label>
+                )}
+                {state.on_difference === "line" && l.category && !l.category.startsWith("[") && (
+                  <DifferenceLineControl
+                    checked={!!l.takesDifference}
+                    onChange={(checked) => onChange({
+                      ...state,
+                      lines: lines.map((item, index) => ({
+                        ...item, takesDifference: index === i && checked,
+                      })),
+                      difference_target: "",
+                    })}
+                  />
+                )}
               </td>
-              <td className="pr-2">
+              <td className="min-w-0 sm:pr-2">
+                <label htmlFor={`${id}-line-${i}-amount`} className="text-xs text-muted-foreground sm:hidden">Amount</label>
                 <Input
+                  id={`${id}-line-${i}-amount`}
                   aria-label={`Line ${i + 1} amount`}
                   inputMode="decimal"
                   value={l.amount}
                   onChange={(e) => setLine(i, { amount: e.target.value })}
                 />
               </td>
-              <td className="pr-2">
+              <td className="min-w-0 sm:pr-2">
+                <label htmlFor={`${id}-line-${i}-memo`} className="text-xs text-muted-foreground sm:hidden">Memo</label>
                 <Input
+                  id={`${id}-line-${i}-memo`}
                   aria-label={`Line ${i + 1} memo`}
                   value={l.memo}
                   maxLength={500}
@@ -301,22 +350,10 @@ export default function ScheduleLines({
             </select>
           </div>
           {state.on_difference === "line" && (
-            <div>
-              <Label htmlFor={`${id}-difference-line`}>Line that takes it</Label>
-              <select
-                id={`${id}-difference-line`}
-                className={`${selectClass} w-full`}
-                value={state.difference_target}
-                onChange={(e) => onChange({ ...state, difference_target: e.target.value })}
-              >
-                <option value="">The largest line</option>
-                {[...new Set(lines.map((l) => l.category).filter(Boolean))].map((t) => (
-                  <option key={t} value={t}>
-                    {/^\[.*\]$/.test(t) ? `To ${pathName(t.slice(1, -1))}` : pathName(t)}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <p className="text-xs text-muted-foreground">
+              The largest category line in the transaction's direction takes the difference
+              when you leave every line unmarked.
+            </p>
           )}
           {state.on_difference === "category" && (
             <div>
@@ -325,6 +362,7 @@ export default function ScheduleLines({
                 id={`${id}-difference-category`}
                 value={state.difference_target}
                 currentAccountPath={account}
+                transfers={false}
                 direction={moneySign(amount) > 0 ? "credit" : "debit"}
                 onChange={(v) => onChange({ ...state, difference_target: v })}
               />

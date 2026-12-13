@@ -21,6 +21,7 @@ from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 
 from tests.conftest import reset_db, today
+from tests.revision_rows import exact_revision, live_revision_id, public_id
 
 CHECKING = "assets.checking"
 SAVINGS = "assets.savings"
@@ -246,13 +247,13 @@ def _settle(client: TestClient, path: str, entry: str, bank: str) -> None:
         assert client.delete("/config/auto_match").status_code == 200
         rows = client.get("/matching/unmatched", params={"direction": "expected"}).json()
         (row,) = [r for r in rows if r["transaction_id"] == entry]
-        assert row["proposed_posted_id"] == bank
+        assert row["proposed_posted_id"] == public_id(bank)
         resp = client.post(f"/matching/{row['proposal_id']}/confirm")
         assert resp.status_code == 200, resp.text
     else:
         resp = client.post("/matching/match", json={"expected_id": entry, "posted_id": bank})
         assert resp.status_code == 200, resp.text
-    assert _detail(client, entry)["status"] == "void"
+    assert exact_revision(entry)["status"] == "void"
 
 
 def _head_of(client: TestClient, bank: str) -> dict[str, Any]:
@@ -387,23 +388,20 @@ class TestOneSidedTransferRefused:
             assert tx.status == "expected"
             session.rollback()
 
-    def test_the_register_category_picker_is_refused_and_nothing_is_lost(
+    def test_the_register_category_picker_keeps_both_sides(
         self, seeded: None, client: TestClient
     ) -> None:
-        """The reproduction: hand entry -80 on Checking (fed), PATCH to
-        [assets.savings] (no feed), bank row arrives, matching runs. Refused
-        now, so the entry stays a plain hand entry and settles flat."""
         _connect(CHECKING)
         entry = _entry(client, amount="-80.00", payee="Monthly savings")
         resp = client.patch(f"/transactions/{entry}", json={"category": f"[{SAVINGS}]"})
-        assert resp.status_code == 422, resp.text
-        assert resp.json()["detail"] == self.REFUSAL
-        detail = _detail(client, entry)
-        assert detail["is_transfer"] is False and detail["category_path"] == UTILITIES
-        _feed(amount="-80.00", payee="MONTHLY SAVINGS")
-        client.post("/matching/run")
-        assert _detail(client, entry)["status"] == "void"
-        assert _balances(client) == {CHECKING: Decimal("-80.00"), SAVINGS: Decimal("0")}
+        assert resp.status_code == 200, resp.text
+        assert _detail(client, entry)["is_transfer"] is True
+        bank = _feed(amount="-80.00", payee="MONTHLY SAVINGS")
+        response = client.post(
+            "/matching/confirm-transfer", json={"outgoing_id": entry, "incoming_id": bank}
+        )
+        assert response.status_code == 200, response.text
+        assert _balances(client) == {CHECKING: Decimal("-80.00"), SAVINGS: Decimal("80.00")}
 
     def test_an_uncleared_import_row_cannot_be_made_one_sided_either(
         self, seeded: None, client: TestClient, migrated_engine: Engine
@@ -475,22 +473,20 @@ class TestTheBankRowTakesTheEntrysCategory:
             assert head["id"] == bank  # edited in place
         else:
             # Corrected by reversal and replacement; the original untouched.
-            assert head["id"] != bank and head["reverses_id"] is not None
-            assert _detail(client, head["reverses_id"])["reverses_id"] == bank
+            assert head["id"] == bank
+            history = client.get(f"/transactions/{bank}/history").json()
+            reversal = next(
+                c["reversal_revision_id"] for c in history["changes"] if c["reversal_revision_id"]
+            )
+            assert exact_revision(reversal)["reverses_id"] == bank
             assert head["origin"] == "human"  # the entry's author named it
         snapshot = _posted_snapshot()
         assert all(snapshot[k] == v for k, v in before_posted.items())
-        assert (
-            _balances(client)
-            == before_balances
-            == {
-                CHECKING: Decimal("-42.00"),
-                SAVINGS: Decimal("0"),
-            }
-        )
+        assert before_balances == {CHECKING: Decimal("-84.00"), SAVINGS: Decimal(0)}
+        assert _balances(client) == {CHECKING: Decimal("-42.00"), SAVINGS: Decimal(0)}
         _assert_zero_sum()
         # The match stays on the matcher's bank row (the corrected original).
-        assert _detail(client, entry)["superseded_by"] == bank
+        assert exact_revision(entry)["superseded_by_transaction_id"] == bank
 
     def test_the_audit_names_the_entry_and_its_author(
         self, seeded: None, client: TestClient
@@ -512,7 +508,7 @@ class TestTheBankRowTakesTheEntrysCategory:
     def test_budgets_move_by_the_category_only(self, seeded: None, client: TestClient) -> None:
         entry = _entry(client)
         bank = _feed()
-        assert _category_totals() == {UNCATEGORIZED: Decimal("42.00")}
+        assert _category_totals() == {UNCATEGORIZED: Decimal("42.00"), UTILITIES: Decimal("42.00")}
         _settle(client, "auto", entry, bank)
         assert _category_totals() == {UTILITIES: Decimal("42.00")}
         resp = client.get("/transactions/review-summary")
@@ -602,7 +598,7 @@ class TestTheBankRowTakesTheEntrysCategory:
         entry = _entry(client)
         bank = _feed(payee=None)
         _settle(client, "manual", entry, bank)
-        assert _detail(client, bank)["payee"] is None  # the original is untouched
+        assert exact_revision(bank)["payee"] is None  # the original is untouched
         assert _head_of(client, bank)["payee"] == "City Power Co"
 
     def test_a_second_matching_run_changes_nothing(self, seeded: None, client: TestClient) -> None:
@@ -645,13 +641,13 @@ class TestTheBankRowTakesTheEntrysCategory:
         with _session() as session:
             match_id = session.execute(
                 text("SELECT id FROM matches WHERE expected_id = :e AND state = 'confirmed'"),
-                {"e": entry},
+                {"e": live_revision_id(entry, role="occurrence")},
             ).scalar_one()
         resp = client.post(f"/matching/{match_id}/unmatch")
         assert resp.status_code == 200, resp.text
         assert _detail(client, bank)["category_path"] == UNCATEGORIZED
         reopened = _detail(client, resp.json()["recreated_expected_id"])
-        assert reopened["status"] == "expected" and reopened["origin"] == "human"
+        assert reopened["status"] == "pending" and reopened["origin"] == "human"
 
     def test_the_posted_successor_of_a_matched_pending_takes_it_too(
         self, seeded: None, client: TestClient
@@ -671,7 +667,7 @@ class TestTheBankRowTakesTheEntrysCategory:
             assert old is not None and new is not None
             reconcile.void_pending(session, old, successor=new)
             session.commit()
-        assert _detail(client, entry)["superseded_by"] == posted
+        assert exact_revision(entry)["superseded_by_transaction_id"] == posted
         (row,) = _register(client)
         assert row["category_path"] == UTILITIES
         assert row["category_source"] == "hand_entry"
@@ -751,7 +747,7 @@ class TestThePendingsPersonCategoryPosts:
         assert resp.status_code == 200, resp.text
         assert resp.json()["id"] == pending  # a pending row is edited in place
         posted = _post(pending)
-        assert _detail(client, entry)["superseded_by"] == posted
+        assert exact_revision(entry)["superseded_by_transaction_id"] == posted
         (row,) = _register(client)
         assert row["id"] == _head_of(client, posted)["id"]
         assert row["category_path"] == DINING
@@ -923,9 +919,9 @@ class TestAPersonsCategoryAlreadyOnTheRow:
         head = _ai_categorizes(bank, UTILITIES)
         assert head != bank
         _settle(client, "auto", entry, bank)
-        assert _head_of(client, bank)["id"] == head  # no second correction
+        assert live_revision_id(bank) == head  # no second correction
         (row,) = _register(client)
-        assert (row["id"], row["category_source"]) == (head, "hand_entry")
+        assert (row["id"], row["category_source"]) == (bank, "hand_entry")
         result = _apply_dining_rule(client)
         assert result["skipped_user_categorized"] == 1, result
         assert _detail(client, head)["category_path"] == UTILITIES
@@ -951,10 +947,10 @@ class TestAPersonsCategoryAlreadyOnTheRow:
             assert old is not None and new is not None
             reconcile.void_pending(session, old, successor=new)
             session.commit()
-        assert _head_of(client, posted)["id"] == head
+        assert live_revision_id(posted) == head
         (row,) = _register(client)
         assert (row["id"], row["category_path"], row["category_source"]) == (
-            head,
+            posted,
             DINING,
             "person",
         )
@@ -1010,7 +1006,7 @@ class TestTheUndoneMatchsCopyKeepsItsAge:
         with _session() as session:
             match_id = session.execute(
                 text("SELECT id FROM matches WHERE expected_id = :e AND state = 'confirmed'"),
-                {"e": entry},
+                {"e": live_revision_id(entry, role="occurrence")},
             ).scalar_one()
         resp = client.post(f"/matching/{match_id}/unmatch")
         assert resp.status_code == 200, resp.text
@@ -1030,7 +1026,7 @@ class TestTheUndoneMatchsCopyKeepsItsAge:
         copy = self._undo(client, entry)
         with _session() as session:
             original = session.get(Transaction, uuid.UUID(entry))
-            reopened = session.get(Transaction, uuid.UUID(copy))
+            reopened = session.get(Transaction, uuid.UUID(live_revision_id(copy)))
             assert original is not None and reopened is not None
             entered = clock.ledger_date(original.created_at)
             assert reopened.entered_on == entered
@@ -1041,7 +1037,7 @@ class TestTheUndoneMatchsCopyKeepsItsAge:
         _settle(client, "manual", copy, bank)
         again = self._undo(client, copy)
         with _session() as session:
-            twice = session.get(Transaction, uuid.UUID(again))
+            twice = session.get(Transaction, uuid.UUID(live_revision_id(again)))
             assert twice is not None and twice.entered_on == entered
         assert self._late(client, again) is True
 
@@ -1070,7 +1066,7 @@ class TestTheUndoneMatchsCopyKeepsItsAge:
         _settle(client, "manual", entry, bank)
         copy = self._undo(client, entry)
         with _session() as session:
-            reopened = session.get(Transaction, uuid.UUID(copy))
+            reopened = session.get(Transaction, uuid.UUID(live_revision_id(copy)))
             assert reopened is not None and not hand_entries.waits_for_the_bank(reopened)
         assert self._late(client, copy) is True
 
@@ -1124,7 +1120,7 @@ class TestAnUndoneSettlementIsAutomationsRowAgain:
         bank = _feed()
         _settle(client, "manual", entry, bank)
         head = _head_of(client, bank)
-        assert head["id"] != bank and head["origin"] == "human"
+        assert head["id"] == bank and head["origin"] == "human"
         with _session() as session:
             match_id = session.execute(
                 text("SELECT id FROM matches WHERE expected_id = :e AND state = 'confirmed'"),
@@ -1257,9 +1253,11 @@ def test_settling_a_hand_entry_keeps_the_ledger_invariants(
     _assert_zero_sum()
     after_posted = _posted_snapshot()
     assert all(after_posted[k] == v for k, v in before_posted.items())
-    assert _balances(client) == before_balances
+    assert before_balances[CHECKING] == -2 * size
+    assert _balances(client)[CHECKING] == -size
     totals = _category_totals()
-    assert sum(totals.values(), Decimal(0)) == before_totals == size
+    assert before_totals == 2 * size
+    assert sum(totals.values(), Decimal(0)) == size
     expected_category = DINING if prior == "person" else UTILITIES
     assert _head_of(client, bank)["category_path"] == expected_category
     assert totals == {expected_category: size}
@@ -1307,7 +1305,9 @@ class TestASettledBankRowVoidedAndRestored:
         bank = _feed()
         _settle(client, "auto", entry, bank)
         head = _head_of(client, bank)
-        assert head["id"] != bank  # the entry's category came by a correction
+        assert head["id"] == bank
+        head_revision = live_revision_id(bank)
+        assert head_revision != bank  # the entry's category came by a correction
         assert head["category_path"] == UTILITIES
 
         # The settled row is not voided while the match stands (#803's
@@ -1319,7 +1319,7 @@ class TestASettledBankRowVoidedAndRestored:
         with _session() as session:
             match_id = session.execute(
                 text("SELECT id FROM matches WHERE expected_id = :e AND state = 'confirmed'"),
-                {"e": entry},
+                {"e": live_revision_id(entry, role="occurrence")},
             ).scalar_one()
         resp = client.post(f"/matching/{match_id}/unmatch")
         assert resp.status_code == 200, resp.text
@@ -1329,25 +1329,25 @@ class TestASettledBankRowVoidedAndRestored:
         with _session() as session:
             root = uuid.UUID(bank)
             live = str(lineage.current_rows(session, [root])[root])
-        assert live != head["id"]
+        assert live != head_revision
         assert _detail(client, live)["category_path"] == UNCATEGORIZED
 
         resp = client.post(f"/transactions/{live}/void", json={"reason": "information_only"})
         assert resp.status_code == 200, resp.text
         zero = resp.json()["voided_id"]
-        assert _balances(client)[CHECKING] == Decimal("0.00")
+        assert _balances(client)[CHECKING] == Decimal("-42.00")
         _assert_zero_sum()
 
         # The voided line settles nothing: no pass and no person pairs the
         # entry's copy with any row of its chain, the void's rows included.
         chain = self._chain(bank)
-        assert {bank, head["id"], zero} <= chain
+        assert {bank, head_revision, live_revision_id(zero)} <= chain
         stats = client.post("/matching/run").json()
         assert stats["auto_matched"] == 0 and stats["proposed"] == 0, stats
         for row in sorted(chain):
             resp = client.post("/matching/match", json={"expected_id": copy, "posted_id": row})
             assert resp.status_code == 422, (row, resp.text)
-        assert _detail(client, copy)["status"] == "expected"
+        assert _detail(client, copy)["status"] == "pending"
         assert self._live_matches_on(chain) == []
 
         # The hand_entered filter lists the copy alone; with the voided rows
@@ -1376,7 +1376,7 @@ class TestASettledBankRowVoidedAndRestored:
         # one bill on the whole chain.
         resp = client.post(f"/transactions/{zero}/restore")
         assert resp.status_code == 200, resp.text
-        assert _balances(client)[CHECKING] == Decimal("-42.00")
+        assert _balances(client)[CHECKING] == Decimal("-84.00")
         stats = client.post("/matching/run").json()
         assert stats["auto_matched"] == 1, stats
         with _session() as session:
@@ -1384,7 +1384,8 @@ class TestASettledBankRowVoidedAndRestored:
             live = str(lineage.current_rows(session, [root])[root])
         assert _detail(client, live)["category_path"] == UTILITIES
         chain = self._chain(bank)
-        assert self._live_matches_on(chain) == [(copy, "confirmed")]
+        reopened_revision = live_revision_id(copy, role="occurrence")
+        assert self._live_matches_on(chain) == [(reopened_revision, "confirmed")]
 
         second = _entry(client, days=1)
         stats = client.post("/matching/run").json()
@@ -1393,7 +1394,7 @@ class TestASettledBankRowVoidedAndRestored:
             resp = client.post("/matching/match", json={"expected_id": second, "posted_id": row})
             assert resp.status_code == 422, (row, resp.text)
         assert _detail(client, second)["status"] == "expected"
-        assert self._live_matches_on(chain) == [(copy, "confirmed")]
+        assert self._live_matches_on(chain) == [(reopened_revision, "confirmed")]
         _assert_zero_sum()
 
     def test_a_matched_pending_voided_by_hand_reopens_the_entry(
@@ -1416,9 +1417,9 @@ class TestASettledBankRowVoidedAndRestored:
                 "/transactions", params={"account": CHECKING, "status": ["hand_entered"]}
             ).json()["items"]
         ]
-        assert copy != entry
+        assert copy == entry
         assert _detail(client, copy)["origin"] == "human"
-        assert _balances(client)[CHECKING] == Decimal("0.00")
+        assert _balances(client)[CHECKING] == Decimal("-42.00")
         stats = client.post("/matching/run").json()
         assert stats["auto_matched"] == 0 and stats["proposed"] == 0, stats
 
@@ -1426,6 +1427,6 @@ class TestASettledBankRowVoidedAndRestored:
         assert resp.status_code == 200, resp.text
         stats = client.post("/matching/run").json()
         assert stats["auto_matched"] == 1, stats
-        assert _detail(client, copy)["status"] == "void"  # settled
+        assert exact_revision(live_revision_id(copy, role="occurrence"))["status"] == "void"
         assert _balances(client)[CHECKING] == Decimal("-42.00")
         _assert_zero_sum()

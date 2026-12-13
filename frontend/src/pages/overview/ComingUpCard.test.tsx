@@ -1,7 +1,9 @@
-import { screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
-import { apiMock, fail } from "../../test/api";
+import { AgentProvider } from "../../agent-ui/AgentProvider";
+import { createMockAgentUi } from "../../agent-ui/testClient";
+import { apiMock, fail, ok } from "../../test/api";
 import { accountOut } from "../../test/fixtures";
 import { renderWithProviders } from "../../test/render";
 import { shownText, spokenText } from "../../test/a11y";
@@ -193,4 +195,94 @@ describe("ComingUpCard", () => {
     renderWithProviders(<ComingUpCard />);
     expect(await screen.findByText("Could not load expected transactions: database unavailable")).toBeInTheDocument();
   });
+});
+
+it("sends the original slot when a picked schedule occurrence was moved", async () => {
+  routeOverview({
+    accounts: [checking],
+    expected: [expected(1, "2026-12-10", { payee: "City Power", schedule_id: "s-1" })],
+    schedules: [schedule({ id: "s-1" })],
+    over: {
+      "GET /agent-requests/{id}": ok({ id: "request", status: "queued", entries: [], anchors: [] }),
+      "GET /schedules/{schedule_id}": ok({
+        instances: [{ transaction_id: "e1", occurrence_date: "2026-12-05" }],
+      }),
+    },
+  });
+  vi.stubGlobal("ResizeObserver", class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+  try {
+    const client = createMockAgentUi({ state: "connected" });
+    const send = vi.spyOn(client, "send");
+    const { user } = renderWithProviders(
+      <AgentProvider client={client} isAdmin><ComingUpCard /></AgentProvider>,
+    );
+    const bill = await screen.findByRole("link", { name: "City Power" });
+    await user.click(screen.getByRole("button", { name: "Ask Agent" }));
+    await user.click(bill);
+    const text = await screen.findByRole("textbox", { name: "Your message" });
+    await user.type(text, "What is this bill?");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({
+      anchors: [{ kind: "schedule_item", schedule_id: "s-1", occurrence_date: "2026-12-05" }],
+    })));
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("glows for an occurrence moved by an agent and for a changed figure from its parent schedule", async () => {
+  let due = "2026-12-10";
+  routeOverview({
+    accounts: [checking],
+    schedules: [schedule({ id: "s-1" })],
+    over: {
+      "GET /transactions": () => ok({
+        total: 1, items: [expected(1, due, { payee: "City Power", schedule_id: "s-1" })],
+      }),
+    },
+  });
+  const sockets: Socket[] = [];
+  class Socket {
+    onmessage?: (message: { data: string }) => void;
+    close() {}
+    constructor() { sockets.push(this); }
+    send(message: object) { this.onmessage?.({ data: JSON.stringify(message) }); }
+  }
+  vi.stubGlobal("WebSocket", Socket);
+  const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(16, 16, 200, 24));
+  const view = renderWithProviders(
+    <AgentProvider client={createMockAgentUi({ state: "connected" })} isAdmin live><ComingUpCard /></AgentProvider>,
+  );
+  try {
+    const list = await screen.findByRole("list", { name: "Expected transactions" });
+    const row = within(list).getByRole("listitem");
+    expect(row).toHaveTextContent("Dec 10");
+    expect(row).not.toHaveAttribute("data-agent-live");
+
+    due = "2026-12-11";
+    await act(async () => sockets[0].send({
+      type: "changed", entities: [{ type: "transaction", id: "e1" }], request_ids: ["request"],
+    }));
+    await waitFor(() => expect(row).toHaveTextContent("Dec 11"));
+    await waitFor(() => expect(row).toHaveAttribute("data-agent-live", "fade"));
+    expect(within(row).getByText("Agent")).toBeInTheDocument();
+    expect(row.querySelector("del")).toHaveTextContent("Dec 10");
+
+    due = "2026-12-12";
+    await act(async () => sockets[0].send({
+      type: "changed", entities: [{ type: "schedule", id: "s-1" }], request_ids: ["request"],
+    }));
+    await waitFor(() => expect(row).toHaveTextContent("Dec 12"));
+    await waitFor(() => expect(row).toHaveAttribute("data-agent-live", "fade-again"));
+    expect(within(row).queryByText("Agent")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    bounds.mockRestore();
+    vi.unstubAllGlobals();
+  }
 });

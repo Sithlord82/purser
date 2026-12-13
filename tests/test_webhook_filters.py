@@ -556,15 +556,17 @@ class TestBody:
 # -- 3. corrections -----------------------------------------------------------------
 
 
-def _posted_events(engine: Engine) -> list[str]:
+def _posted_events(engine: Engine) -> list[tuple[str, bool]]:
     with engine.connect() as conn:
         return [
-            str(r)
-            for r in conn.execute(
-                text(
-                    "SELECT entity_id FROM events WHERE type = 'transaction.posted' ORDER BY at, id"
-                )
-            ).scalars()
+            (str(stable), corrected)
+            for stable, corrected in conn.execute(
+                text("""
+                SELECT t.stable_id, t.reverses_id IS NOT NULL FROM events e
+                JOIN transactions t ON t.id = e.entity_id
+                WHERE e.type = 'transaction.posted' ORDER BY e.at, e.id
+            """)
+            )
         ]
 
 
@@ -590,15 +592,16 @@ class TestCorrections:
         tx = _row(book, "-20.00")
         resp = book.patch(f"/transactions/{tx}", json={"category": "expenses.groceries"})
         assert resp.status_code == 200, resp.text
-        replacement = resp.json()["id"]
+        assert resp.json()["id"] == tx
         _cycle(book)
         got = self._by_host(hook)
         assert [b["entity_id"] for b in got["default.example.com"]] == [tx]
-        marks = {b["entity_id"]: b["data"]["correction"] for b in got["everything.example.com"]}
-        assert marks[tx] is None
-        reversal = next(i for i, m in marks.items() if m and m["part"] == "reversal")
-        assert marks[reversal] == {"part": "reversal", "corrects": tx}
-        assert marks[replacement] == {"part": "replacement", "corrects": tx}
+        all_parts = got["everything.example.com"]
+        assert [b["entity_id"] for b in all_parts] == [tx] * 3
+        marks = [body["data"]["correction"] for body in all_parts]
+        assert marks.count(None) == 1
+        assert marks.count({"part": "reversal", "corrects": tx}) == 1
+        assert marks.count({"part": "replacement", "corrects": tx}) == 1
 
     def test_a_second_edit_names_the_row_it_corrects(self, book: TestClient, hook: Hook) -> None:
         self._two(book)
@@ -606,13 +609,13 @@ class TestCorrections:
         first = book.patch(f"/transactions/{tx}", json={"amount": "-21.00"}).json()["id"]
         second = book.patch(f"/transactions/{first}", json={"amount": "-22.00"}).json()["id"]
         _cycle(book)
-        marks = {
-            b["entity_id"]: b["data"]["correction"]
-            for b in self._by_host(hook)["everything.example.com"]
-        }
-        assert marks[second] == {"part": "replacement", "corrects": first}
-        reversals = sorted(m["corrects"] for m in marks.values() if m and m["part"] == "reversal")
-        assert reversals == sorted([tx, first])
+        assert first == second == tx
+        all_parts = self._by_host(hook)["everything.example.com"]
+        assert [b["entity_id"] for b in all_parts] == [tx] * 5
+        marks = [body["data"]["correction"] for body in all_parts]
+        assert marks.count(None) == 1
+        assert marks.count({"part": "replacement", "corrects": tx}) == 2
+        assert marks.count({"part": "reversal", "corrects": tx}) == 2
 
     def test_a_void_of_a_posted_row_sends_its_own_event_only(
         self, book: TestClient, hook: Hook
@@ -651,7 +654,7 @@ class TestCorrections:
             ("transaction.restored", restored.json()["restored_id"]),
         ]
         # Everything the ledger posted, each restatement marked.
-        posted = _posted_events(migrated_engine)
+        posted = [identity for identity, _ in _posted_events(migrated_engine)]
         assert [b["entity_id"] for b in got["everything.example.com"]] == posted
         assert sum(b["data"]["correction"] is None for b in got["everything.example.com"]) == 1
 
@@ -793,16 +796,9 @@ def test_corrections_property(
         json.loads(r.content) for r in hook.received if r.url.host == "everything.example.com"
     ]
     assert [b["entity_id"] for b in default] == entered
-    assert [b["entity_id"] for b in everything] == _posted_events(migrated_engine)
-    with migrated_engine.connect() as conn:
-        corrected = {
-            str(r)
-            for r in conn.execute(
-                text("SELECT id FROM transactions WHERE reverses_id IS NOT NULL")
-            ).scalars()
-        }
-    for body in everything:
-        assert (body["data"]["correction"] is not None) == (body["entity_id"] in corrected)
+    assert [(body["entity_id"], body["data"]["correction"] is not None) for body in everything] == (
+        _posted_events(migrated_engine)
+    )
 
 
 # -- 4. the authorization header --------------------------------------------------

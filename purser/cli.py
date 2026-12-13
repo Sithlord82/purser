@@ -268,8 +268,10 @@ def serve() -> None:
         # outbound call refuses (purser.inert). The web app and API serve.
         log.warning("purser started inert: no scheduler, no outbound calls")
     elif not settings.disable_scheduler:
+        from purser.due_entries import run_job as promote_due_entries
         from purser.scheduler import build_scheduler
 
+        promote_due_entries()
         scheduler = build_scheduler()
         scheduler.start()
     # Searchable text in memory (#141, DESIGN §9), built in the background:
@@ -305,6 +307,8 @@ def serve() -> None:
     else:
         log.info("forwarded headers trusted", from_addresses=trusted)
     try:
+        from purser.agent_ui.live_routes import MAX_MESSAGE_BYTES
+
         uvicorn.run(
             "purser.api.app:create_app",
             factory=True,
@@ -312,6 +316,7 @@ def serve() -> None:
             port=settings.port,
             log_config=None,
             proxy_headers=False,
+            ws_max_size=MAX_MESSAGE_BYTES,
         )
     finally:
         if scheduler is not None:
@@ -356,8 +361,10 @@ def worker() -> None:
                 time.sleep(3600)
         except KeyboardInterrupt:
             return
+    from purser.due_entries import run_job as promote_due_entries
     from purser.scheduler import build_scheduler
 
+    promote_due_entries()
     scheduler = build_scheduler()
     scheduler.start()
     log.info("worker started")

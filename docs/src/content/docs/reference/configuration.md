@@ -122,6 +122,27 @@ tokens are unaffected. The same address keys the limit on wrong setup codes.
 See
 [Put Purser behind a reverse proxy](../../how-to/reverse-proxy/#forwarded-headers-and-forwarded_allow_ips).
 
+## Agent UI WebSockets
+
+The Purser UI receives live updates on `/ui/live`. Your agent can receive
+queued requests on `/agent-ui/socket`. Both use the existing Purser host and
+port. Use `wss://` over HTTPS and `ws://` on an HTTP LAN install.
+
+- In a [Helm deployment](../../how-to/kubernetes-helm/), route both paths to
+  the Purser API service and pass WebSocket upgrades through the ingress
+  controller. Route them alongside the other paths on the Purser host.
+- With [nginx or another reverse proxy](../../how-to/reverse-proxy/), pass the
+  WebSocket upgrade on both paths. For nginx, use HTTP/1.1 to the upstream and
+  forward the `Upgrade` and `Connection` headers. Caddy and Traefik can handle
+  the upgrade through their standard reverse proxy configuration.
+- Preserve the public host and set `PURSER_PUBLIC_URL` to the address people
+  use. The browser sends its Origin and sign-in cookie. The agent uses its
+  bearer token in the upgrade header or in the first authentication message.
+
+If upgrades are unavailable, the Purser UI refreshes the agent summary and
+the requests it is showing every 30 seconds. Your agent can poll with
+`list_agent_requests` over MCP or `GET /agent-requests` over REST.
+
 ## Runtime-editable
 
 Environment value is the bootstrap default; the Purser UI or `PUT /config` can
@@ -139,7 +160,7 @@ write-only and encrypted at rest.
 | `PURSER_AI_API_KEY` | unset | Provider API key (write-only secret), optional for `local`. **Clear key** on the settings card (`PUT /config` with `"ai_api_key": null`) stores "no key", which also overrides this variable; `DELETE /config/ai_api_key` returns to it. Or `PURSER_AI_API_KEY_FILE`; see [Secrets in files](#secrets-in-files). |
 | `PURSER_AI_MODEL` | unset | Model name. The settings card's **Find models** lists the server's models (`POST /config/ai/models`). |
 | `PURSER_AI_TIMEOUT_SECONDS` | `30` | Seconds to wait for one provider answer. A model on modest hardware can need 120 or more. 5 to 600 through the settings card or `PUT /config` (`ai_timeout_seconds`). |
-| `PURSER_AI_MIN_CONFIDENCE` | `0.7` | The AI categorizer's confidence floor, 0 to 1: a category guess below it is not applied, so the row stays uncategorized (and a bank-sync row then [needs review](../../how-to/review-new-transactions/)). A guess that names one of your accounts (`[account]`, a transfer) needs at least 0.85 whatever this says. Runtime-editable in **Settings -> Categories -> AI categorization** (**Minimum confidence**, as a percentage) or `PUT /config` (`ai_min_confidence`). |
+| `PURSER_AI_MIN_CONFIDENCE` | `0.7` | The AI categorizer's confidence floor, 0 to 1: a category guess below it is not applied, so the row stays uncategorized (and a bank-sync row then [needs review](../../how-to/review-new-transactions/)). A `transfer` answer is recorded and leaves the row unchanged. Runtime-editable in **Settings -> Categories -> AI categorization** (**Minimum confidence**, as a percentage) or `PUT /config` (`ai_min_confidence`). |
 | `PURSER_AI_DAILY_LIMIT` | `200` | The most transactions Purser's automatic categorization (after a bank sync, and `POST /categorize/run`) and [asks by an API token](../../how-to/local-model/#ask-about-transactions-you-choose) (`POST /categorize/ask` with a token, the MCP tool `recategorize_with_ai`; dry runs included) together send to the AI provider in one day of the household time zone. Automatic categorization goes newest first; the rest stay uncategorized and are sent on a later day. An ask by a token past the limit is refused or cut short. `0` sends none, so no API token can send anything. Rules and your earlier choices for a payee are not limited, and neither are transactions a person signed in to the web app sends to the AI. 0 to 10000. Runtime-editable in **Settings -> Categories -> AI categorization** (**Daily limit**) or `PUT /config` (`ai_daily_limit`). |
 | `PURSER_REVIEW_UNCATEGORIZED` | `true` | Flag bank-sync transactions with no category as [needing review](../../how-to/review-new-transactions/). Reconciliation adjustments are flagged whatever this says. Runtime-editable on the **Categories** tab of **Settings -> Categories** or `PUT /config` (`review_uncategorized`). |
 | `PURSER_ATTENTION_UNCATEGORIZED_DAYS` | `90` | Needs attention counts an uncategorized transaction toward its total (the number on the **Needs attention** link, the Overview card's header and `needs_attention`'s `total`) only when its transaction date is today or one of this many days before it, in the household time zone (`90` counts today and the 90 days before). Every one stays listed, and **Uncategorized transactions** always shows the full count too; nothing is hidden. Counted by transaction date, never by arrival, so a first sync that brings months of history does not flood the count. 1 to 3650. Runtime-editable under **Settings -> General** or `PUT /config` (`attention_uncategorized_days`). |
@@ -179,7 +200,7 @@ are open to a `write` token over REST without asking. See
 **When a bank row arrives for something Purser already recorded** (`auto_match`:
 `when_certain`, the default, "Match on its own when certain"; `recommend`,
 "Recommend (needs approval)") is runtime-only too, with no environment
-variable: whether the other side of a transfer, a scheduled bill, a hand entry
+variable: whether the other side of a transfer, a scheduled bill, a manual transaction
 or a split entry settles on its own when the match is certain, or every match
 waits for approval. Set it in **Settings -> General** or with `PUT /config`;
 `DELETE /config/auto_match` returns to `when_certain`.
@@ -196,15 +217,42 @@ override pairs within 5 days unless its own `within_days` says otherwise.
 
 **Entry match window** (`entry_match_days`: a whole number from `0` to `14`,
 default `5`) is runtime-only too, with no environment variable: how many days
-a bank row's date may be from the date of a transaction you entered by hand (or
+a bank row's date may be from the date of a manual transaction (or
 an uncleared row from a file import) and still settle it. Such an entry matches
 a bank row on its account of exactly its amount inside this window, whatever
 the payee; see
-[How a manual entry finds its bank row](../../explanation/matching/#how-a-manual-entry-finds-its-bank-row).
+[How a manual transaction finds its bank row](../../explanation/matching/#how-a-manual-transaction-finds-its-bank-row).
 A purchase entered after the fact is listed under Unmatched entries once its
 date is more than this window plus 2 days back. Set it in **Settings -> General** beside the
-matching option (**Match a manual entry to a bank row within (days)**) or with
+matching option (**Match a manual transaction to a bank row within (days)**) or with
 `PUT /config`; `DELETE /config/entry_match_days` returns to `5`.
+
+### Agent Purser UI integration
+
+Signed-in people can read `GET /config/agent-ui`, including the instance's
+public URL for connecting their agent. Admins can save these settings through
+`PUT /config`.
+
+| Key | Default | Purpose |
+| --- | --- | --- |
+| `agent_ui_enabled` | `true` | Show the agent tools in the Purser UI. |
+| `agent_ui_name` | empty | Display name up to 40 characters. Empty displays **Agent**. |
+| `agent_ui_icon` | `null` | The Purser robot, or a Material Symbols icon name. |
+| `agent_ui_expire_days` | `7` | Days a queued request waits before expiry. Accepts 1 to 90. |
+
+Purser also stores the sanitized SVG in `agent_ui_icon_svg` and the last
+agent contact in `agent_ui_last_heard`. Purser manages those values as people
+save an icon and agents connect. The UI exposes them through the saved icon
+and the agent's last-heard time.
+
+See [Work with your agent in the Purser UI](../../how-to/agent-ui/) for the
+agent setup steps and [WebSocket proxy configuration](#agent-ui-websockets)
+when Purser runs behind a reverse proxy.
+
+On an icon save, Purser downloads one outlined 24 px Material Symbols SVG,
+keeps its geometry and serves it from the instance. A failed download keeps
+the saved icon. Copies started with `PURSER_INERT=true` show the robot and
+refuse icon downloads.
 
 ## Compose extras
 

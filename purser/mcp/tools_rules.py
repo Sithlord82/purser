@@ -193,10 +193,14 @@ async def preview_link_rule(transaction_ids: list[str], counts: bool = False) ->
     def op(session: Session) -> dict[str, Any]:
         import uuid
 
-        from purser import link_rules
+        from purser import link_rules, transaction_identity
 
+        ids = [uuid.UUID(value) for value in transaction_ids]
+        resolved = transaction_identity.resolve_many(session, ids)
         answer = link_rules.preview(
-            session, [uuid.UUID(str(i)) for i in transaction_ids], counts=counts
+            session,
+            [resolved.get(row, row) for row in ids],
+            counts=counts,
         )
         if answer["rule"] is not None:
             fields = answer["rule"]["fields"]

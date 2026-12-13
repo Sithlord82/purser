@@ -561,8 +561,7 @@ describe("Settings, Agents & API tabs (#771)", () => {
     renderWithProviders(<App />, { route: "/settings/agents" });
 
     expect(await screen.findByRole("heading", { name: "API tokens" })).toBeInTheDocument();
-    expect(tabNames()).toEqual(["Tokens", "Sign-ins", "Events", "Ask me before"]);
-    // Last: off by default, and of use only with an agent app that can ask (#779).
+    expect(tabNames()).toEqual(["Tokens", "Sign-ins", "Events", "Ask me before", "Agent Purser UI integration"]);
     expect(within(tabsNav()).getByRole("link", { name: "Ask me before" })).toHaveAttribute(
       "href",
       "/settings/agents/ask-before",
@@ -605,20 +604,68 @@ describe("Settings, Agents & API tabs (#771)", () => {
     await waitFor(() => expect(document.title).toBe("Ask me before · Agents & API · Settings · Purser"));
   });
 
+  it("lets a member open the agent integration tab without admin configuration access", async () => {
+    signedIn(MEMBER, { "GET /tokens": ok([]) });
+    const { user } = renderWithProviders(<App />, { route: "/settings/agents" });
+
+    const navigation = await screen.findByRole("navigation", { name: "Agents & API" });
+    await user.click(within(navigation).getByRole("link", { name: "Agent Purser UI integration" }));
+    expect(await screen.findByRole("heading", { name: "Agent Purser UI integration" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Show agent tools" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Show connect steps" })).toBeEnabled();
+    expect(apiMock.GET).not.toHaveBeenCalledWith("/config");
+  });
+
   it.each([
     ["events", "Events"],
     ["ask-before", "Ask me before"],
-  ])("offers a member the Tokens and Sign-ins tabs, and says /%s is an administrator's", async (path, label) => {
+  ])("shows members their tabs, and says /%s is an administrator's", async (path, label) => {
     signedIn(MEMBER, { "GET /tokens": ok([]) });
     renderWithProviders(<App />, { route: `/settings/agents/${path}` });
 
     expect(
       await screen.findByText(new RegExp(`${label} is managed by an administrator`)),
     ).toBeInTheDocument();
-    expect(tabNames()).toEqual(["Tokens", "Sign-ins"]);
+    expect(tabNames()).toEqual(["Tokens", "Sign-ins", "Agent Purser UI integration"]);
     // GET /events/subscriptions and GET /config are unrouted: a call would fail this test.
     expect(apiMock.GET).not.toHaveBeenCalledWith("/events/subscriptions");
     expect(apiMock.GET).not.toHaveBeenCalledWith("/config");
+  });
+});
+
+describe("Agent connection instructions (#1300)", () => {
+  it("opens first-run steps on click and leaves them closed on hover", async () => {
+    signedIn(ADMIN);
+    const { user } = renderWithProviders(<App />, { route: "/selection" });
+    const trigger = await screen.findByRole("button", { name: "Connect your AI agent" });
+    await user.hover(trigger);
+    expect(screen.queryByRole("dialog", { name: "Connect your AI agent" })).not.toBeInTheDocument();
+    await user.click(trigger);
+    const steps = await screen.findByRole("dialog", { name: "Connect your AI agent" });
+    expect(within(steps).getByText(/Connect to the Purser UI at wss:\/\/purser.example.com\/agent-ui\/socket/)).toBeVisible();
+  });
+
+  it("shows the configured socket address inline and takes admins to the Tokens tab", async () => {
+    signedIn(ADMIN, {
+      "GET /agent-requests/summary": ok({
+        queued: 0, claimed: 0, answered_unseen: 0,
+        agent: { state: "disconnected", name: "Helper", icon_url: null, last_heard_at: null, token_name: null },
+      }),
+      "GET /config/agent-ui": ok({
+        agent_ui_enabled: true, agent_ui_name: "Helper", agent_ui_icon: null, agent_ui_expire_days: 7,
+        public_url: "http://purser.example.test:8000",
+      }),
+      "GET /tokens": ok([]),
+      "GET /config/network": ok(networkOut()),
+    });
+    const { user } = renderWithProviders(<App />, { route: "/selection" });
+    await user.hover(await screen.findByRole("button", { name: "Helper not connected" }));
+    const card = screen.getByRole("region", { name: "Helper isn’t connected right now." });
+    expect(within(card).getByText("ws://purser.example.test:8000/agent-ui/socket")).toBeVisible();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await user.click(within(card).getByRole("link", { name: "Create a token…" }));
+    expect(await screen.findByRole("heading", { name: "API tokens" })).toBeVisible();
+    expect(card).not.toBeInTheDocument();
   });
 });
 

@@ -18,7 +18,11 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
 
+from purser import db, due_entries, ledger
+from purser.models import ApiToken
 from tests.conftest import today
 from tests.test_feed import (
     ACCESS_URL,
@@ -355,13 +359,61 @@ class TestAfterTheSyncsOwnSteps:
         harness.sync(connection)
         assert _balance(harness.client, LOAN) == Decimal("-198800.00")
 
+    def test_an_edit_during_sync_keeps_the_pending_loan_payment(
+        self, harness: FeedHarness, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _, connection = self._lender_with_payment(harness)
+        client = harness.client
+        category = client.post(
+            "/categories",
+            json={"name": "Loan payment", "type": "category_expense", "path": "expenses.loan_pay"},
+        )
+        assert category.status_code == 201, category.text
+        payment = client.post(
+            "/transactions",
+            json={
+                "account": LOAN,
+                "category": "expenses.loan_pay",
+                "amount": "1200.00",
+                "date": today().isoformat(),
+                "status": "pending",
+            },
+        )
+        assert payment.status_code == 201, payment.text
+        assert _balance(client, LOAN) == Decimal("-198800.00")
+        read_balance = due_entries.feed_adjustment_balance
+        observed = []
+
+        def edit_after_read(
+            session: Session, account_id: uuid.UUID, through: date
+        ) -> tuple[Decimal, Decimal, int]:
+            balance = read_balance(session, account_id, through)
+            with db.get_sessionmaker().begin() as edit:
+                edit.execute(text("SET LOCAL lock_timeout = '3s'"))
+                token = edit.scalars(select(ApiToken).where(ApiToken.kind == "session")).first()
+                assert token is not None
+                ledger.update_transaction(
+                    edit,
+                    tx_id=uuid.UUID(payment.json()["id"]),
+                    token=token,
+                    amount=Decimal("1300.00"),
+                )
+            observed.append(balance[0])
+            return balance
+
+        monkeypatch.setattr(due_entries, "feed_adjustment_balance", edit_after_read)
+        harness.sync(connection)
+        assert observed == [Decimal("-200000.00")]
+        assert _balance(client, LOAN) == Decimal("-198700.00")
+        assert len([row for row in _rows(client, LOAN) if row["description"] == NOTE]) == 1
+
     @pytest.mark.parametrize("entered", ["hand_entry", "schedule"])
     def test_a_payment_the_matcher_settles_against_the_lenders_row(
         self, harness: FeedHarness, entered: str
     ) -> None:
         """A plain hand entry, or a scheduled bill's occurrence, on the loan
-        that the matching after a sync settles against the lender's own row:
-        an expected row never counts, so the register equals the lender."""
+        that matching settles against the lender's own row. The sync's
+        value change leaves the pending payment for the match to settle."""
         from purser import matching
 
         lender, connection = self._lender_with_payment(harness)
@@ -407,15 +459,11 @@ class TestAfterTheSyncsOwnSteps:
         harness.sync(connection)
         matching.run_matching_job()  # as the scheduled sync runs it, right after
         settled = client.get(f"/transactions/{expected_id}").json()
-        assert settled["status"] != "expected", settled
+        assert settled["status"] == "posted", settled
         assert _balance(client, LOAN) == Decimal("-198800.00")
 
-    def test_a_split_line_the_matcher_adds_is_healed_by_the_next_sync(
-        self, harness: FeedHarness
-    ) -> None:
-        """Review of #1095, round 3: a schedule's [Loan] split line lands on
-        the loan when the matching after the sync settles the checking row,
-        after that sync's row. The next sync brings it back to the lender."""
+    def test_a_split_line_waits_for_the_lenders_own_receipt(self, harness: FeedHarness) -> None:
+        """A reported balance leaves an uncleared principal line in the register."""
         client = harness.client
         bank = TwoAccounts("-200000.00")
         harness.use_transport(bank.transport())
@@ -451,8 +499,88 @@ class TestAfterTheSyncsOwnSteps:
         # the scheduled sync: the line lands on top.
         harness.sync(connection)
         assert _balance(client, LOAN) == Decimal("-198400.00")
-        harness.sync(connection)  # nothing new from the lender
+        harness.sync(connection)  # no lender receipt yet
+        assert _balance(client, LOAN) == Decimal("-198400.00")
+        bank.loan = [_lender_row(0, "800.00")]
+        harness.sync(connection)
         assert _balance(client, LOAN) == Decimal("-199200.00")
+
+    def test_a_corrected_file_payment_waits_until_kept(self, harness: FeedHarness) -> None:
+        client = harness.client
+        connection = _connect_loan(harness, "-200000.00")
+        _checking(client)
+        payment_day = today() - timedelta(days=20)
+        imported = client.post(
+            "/import/qif",
+            json={
+                "content": (
+                    "!Account\nNFile Checking\nTBank\n^\n!Type:Bank\n"
+                    f"D{payment_day:%m/%d/%Y}\nT-1200.00\nCX\nPExample Loan Payment\n^\n"
+                ),
+                "account_map": {"File Checking": CHECKING},
+            },
+        )
+        assert imported.status_code == 200, imported.text
+        (payment,) = _rows(client, CHECKING)
+        split = client.put(
+            f"/transactions/{payment['id']}/split",
+            json={
+                "lines": [
+                    {"category": f"[{LOAN}]", "amount": "-400.00"},
+                    {"category": f"[{LOAN}]", "amount": "-600.00"},
+                    {"category": "expenses.uncategorized", "amount": "-200.00"},
+                ]
+            },
+        )
+        assert split.status_code == 200, split.text
+        assert _balance(client, LOAN) == Decimal("-199000.00")
+        split_id = split.json()["transaction_id"]
+        harness.use_payload(_loan_payload("-199000.00"))
+        harness.sync(connection)
+        assert _balance(client, LOAN) == Decimal("-198000.00")
+
+        def waiting_group() -> dict[str, Any]:
+            response = client.get("/merges", params={"account": LOAN})
+            assert response.status_code == 200, response.text
+            (group,) = response.json()
+            return group
+
+        group = waiting_group()
+        assert group["reconcile_count"] == 2
+        first, remaining = group["entries"]
+        assert [Decimal(e["amount"]) for e in (first, remaining)] == [
+            Decimal("400.00"),
+            Decimal("600.00"),
+        ]
+        assert all(
+            e["transaction_id"] == split_id and e["no_counterpart"] for e in (first, remaining)
+        )
+        for entry, expected in ((first, "-198400.00"), (remaining, "-199000.00")):
+            result = client.post(
+                "/merges/keep",
+                json={"entries": [{"transaction_id": split_id, "line": entry["line"]}]},
+            )
+            assert result.status_code == 200, result.text
+            assert result.json()["kind"] == "kept"
+            harness.sync(connection)
+            assert _balance(client, LOAN) == Decimal(expected)
+            if entry == first:
+                group = waiting_group()
+                assert group["reconcile_count"] == 1
+                assert group["entries"] == [remaining]
+                unmatched = client.get(
+                    "/transactions", params={"account": LOAN, "status": "unmatched"}
+                )
+                (row,) = unmatched.json()["items"]
+                assert row["split_entry"] == "waiting"
+                assert row["unmatched"] == "split_entry"
+
+        assert client.get("/merges", params={"account": LOAN}).json() == []
+        assert all(row["split_entry"] != "waiting" for row in _rows(client, LOAN))
+        before = _rows(client, LOAN)
+        harness.sync(connection)
+        assert _balance(client, LOAN) == Decimal("-199000.00")
+        assert _rows(client, LOAN) == before
 
 
 class TestWithoutAFeed:
@@ -481,6 +609,7 @@ class TwoAccounts:
 
     balance: str
     checking: list[dict[str, Any]] = field(default_factory=list)
+    loan: list[dict[str, Any]] = field(default_factory=list)
 
     def transport(self) -> httpx.MockTransport:
         def handler(request: httpx.Request) -> httpx.Response:
@@ -491,7 +620,7 @@ class TwoAccounts:
                 json=multi_payload_of(
                     [
                         account_of(self.checking, account_id="CHK-1", balance="5000.00"),
-                        account_of([], account_id="LOAN-1", balance=self.balance),
+                        account_of(self.loan, account_id="LOAN-1", balance=self.balance),
                     ]
                 ),
             )

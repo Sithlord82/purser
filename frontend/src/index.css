@@ -34,6 +34,14 @@
   /* Needs a look, not an error (stale prices, overdue bills). */
   --color-warning: oklch(0.5 0.13 50);
   --color-warning-soft: oklch(0.96 0.06 90);
+  --color-agent: oklch(0.48 0.17 285);
+  --color-loan-scenario: oklch(0.45 0.16 255);
+  --color-agent-foreground: oklch(0.99 0 0);
+  --color-agent-soft: oklch(0.965 0.025 285);
+  --color-agent-border: oklch(0.86 0.065 285);
+  --color-agent-glow: oklch(0.91 0.055 285);
+  --color-agent-tile: oklch(0.24 0.03 285);
+  --color-agent-glyph: oklch(0.86 0.16 150);
   --radius: 0.5rem;
   /* Inter, bundled with the app (main.tsx imports @fontsource-variable/inter);
    * the system stack is the fallback while it loads. */
@@ -46,6 +54,12 @@
   color-scheme: light dark;
   /* The forecast's estimate range band (#247), read by the chart's SVG. */
   --chart-band: oklch(0.6 0.13 250 / 0.16);
+  /* Payoff shades retain each measure's theme hue. Recorded is the darkest. */
+  --payoff-history-lightness: 0.40;
+  --payoff-scheduled-lightness: 0.46;
+  --payoff-required-lightness: 0.51;
+  --payoff-what_if-lightness: 0.55;
+  --payoff-original-lightness: 0.60;
 }
 
 /* Native controls follow the chosen scheme, not only the OS's. */
@@ -71,7 +85,20 @@
   --color-success-soft: oklch(0.32 0.06 165);
   --color-warning: oklch(0.83 0.13 80);
   --color-warning-soft: oklch(0.33 0.06 70);
+  --color-agent: oklch(0.81 0.105 285);
+  --color-loan-scenario: oklch(0.79 0.11 250);
+  --color-agent-foreground: oklch(0.19 0.035 285);
+  --color-agent-soft: oklch(0.27 0.045 285);
+  --color-agent-border: oklch(0.43 0.092 285);
+  --color-agent-glow: oklch(0.36 0.095 285);
+  --color-agent-tile: oklch(0.24 0.03 285);
+  --color-agent-glyph: oklch(0.86 0.16 150);
   --chart-band: oklch(0.7 0.12 250 / 0.3);
+  --payoff-history-lightness: 0.60;
+  --payoff-scheduled-lightness: 0.68;
+  --payoff-required-lightness: 0.75;
+  --payoff-what_if-lightness: 0.82;
+  --payoff-original-lightness: 0.89;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -92,7 +119,20 @@
     --color-success-soft: oklch(0.32 0.06 165);
     --color-warning: oklch(0.83 0.13 80);
     --color-warning-soft: oklch(0.33 0.06 70);
+    --color-agent: oklch(0.81 0.105 285);
+    --color-loan-scenario: oklch(0.79 0.11 250);
+    --color-agent-foreground: oklch(0.19 0.035 285);
+    --color-agent-soft: oklch(0.27 0.045 285);
+    --color-agent-border: oklch(0.43 0.092 285);
+    --color-agent-glow: oklch(0.36 0.095 285);
+    --color-agent-tile: oklch(0.24 0.03 285);
+    --color-agent-glyph: oklch(0.86 0.16 150);
     --chart-band: oklch(0.7 0.12 250 / 0.3);
+    --payoff-history-lightness: 0.60;
+    --payoff-scheduled-lightness: 0.68;
+    --payoff-required-lightness: 0.75;
+    --payoff-what_if-lightness: 0.82;
+    --payoff-original-lightness: 0.89;
   }
 }
 
@@ -158,6 +198,20 @@ body {
   }
 }
 
+/* Chromium adds space around the calendar button. Keep it visible beside
+   the date when two loan fields share a row. */
+.loan-date {
+  font-size: 0.75rem;
+}
+.loan-date::-webkit-datetime-edit {
+  min-width: 0;
+  padding: 0;
+}
+.loan-date::-webkit-calendar-picker-indicator {
+  margin: 0;
+  padding: 0;
+}
+
 /* A tooltip fades in (#1114, components/Tooltip.tsx); with reduced motion it
  * simply appears. */
 @keyframes tooltip-in {
@@ -170,5 +224,59 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .tooltip-in {
     animation: none;
+  }
+}
+
+
+/* Outline the existing row, card or figure without changing its geometry. */
+[data-agent-picking] [data-agent-pickable] {
+  cursor: crosshair;
+  outline: 1px dashed var(--color-agent-border);
+  outline-offset: -1px;
+}
+[data-agent-pickable][data-agent-picked],
+[data-agent-picking] [data-agent-pickable][data-agent-active] {
+  outline: 2px solid var(--color-agent);
+  outline-offset: -2px;
+}
+[data-agent-picking] {
+  position: relative;
+}
+[data-agent-picking]::after {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in oklch, var(--color-muted) 15%, transparent);
+  pointer-events: none;
+  content: "";
+}
+@keyframes agent-working {
+  50% { box-shadow: 0 0 0 3px var(--color-agent-border); }
+}
+.agent-working {
+  box-shadow: 0 0 0 1px var(--color-agent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .agent-working { animation: agent-working 1.8s ease-in-out infinite; }
+}
+
+@keyframes agent-live-fade {
+  from { background-color: var(--color-agent-glow); }
+}
+@keyframes agent-live-fade-again {
+  from { background-color: var(--color-agent-glow); }
+}
+[data-agent-live="steady"], [data-agent-reference], [data-agent-reference-hover] {
+  background-color: var(--color-agent-glow);
+}
+[data-agent-live="fade"] {
+  animation: agent-live-fade 4s ease-out;
+}
+[data-agent-live="fade-again"] {
+  animation: agent-live-fade-again 4s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-agent-live] {
+    animation: none;
+    background-color: var(--color-agent-glow);
   }
 }

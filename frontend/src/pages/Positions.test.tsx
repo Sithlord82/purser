@@ -254,7 +254,18 @@ describe("PositionsPanel (#390)", () => {
       ...over,
     });
     const page = (lots: LotOut[]): LotPageOut => ({
-      lots,
+      lots: lots.map((lot) => ({
+        ...lot,
+        current_basis_per_share: null,
+        opened_quantity: null,
+        market_value: null,
+        unrealized_gain: null,
+        gain_pct: null,
+        term: "short",
+        long_on: null,
+      })),
+      position: position(),
+      unallocated_value: null,
       total: lots.length,
       next_cursor: null,
       summary: {

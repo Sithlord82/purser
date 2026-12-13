@@ -216,7 +216,8 @@ class TestClosedIsReadOnly:
         )
         resp = client.patch(f"/transactions/{tx_id}", json={"amount": "-30.00"})
         assert resp.status_code == 200, resp.text
-        assert resp.json()["id"] != tx_id
+        assert resp.json()["id"] == tx_id
+        assert resp.json()["amount"] == "-30.0000"
 
     def test_status_transition_blocked(self, db_session: Session) -> None:
         """transition_status refuses before anything else once the account is

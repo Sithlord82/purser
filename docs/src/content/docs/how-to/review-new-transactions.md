@@ -34,10 +34,9 @@ uncategorized.
 The flag follows the bank line, not the row id. If you edit a posted bank row
 (its description, say) without giving it a category, the corrected row still
 needs review; once the bank posts a pending row, the pending row drops out and
-the posted row is the one that counts. When the bank posts the charge for the
-same amount, the posted row keeps the category you or the AI gave the pending
-row, so a charge you categorized while it was pending does not come back for
-review; a charge posted for a different amount is a new row.
+the posted row is the one that counts. A linked posted row keeps the
+category or split applied to the pending row. When Purser has no link
+between the rows, it handles the posting as a new bank row.
 
 When you file the same payee over and over, write a rule so it never comes
 back: see [Write deterministic rules](../../how-to/rules/).
@@ -52,7 +51,13 @@ be before it files a row (`ai_min_confidence`, 0.7 by default; **Minimum
 confidence** on the **AI categorization** tab of **Settings -> Categories**,
 as a percentage). A guess below the floor is not applied: the row stays
 uncategorized, so it needs review. See
-[Configuration](../../reference/configuration/).
+[Configuration](../../reference/configuration/). If the model identifies
+a possible transfer, Purser records the answer and leaves the row for
+[transfer matching](../../how-to/transfers/).
+
+A bank row held for a scheduled transfer waits for the other account's
+bank row. Purser leaves it out of the automatic categorization pass while
+it waits. You can still set a category directly in the Purser UI.
 
 ### Imported rows with no category
 
@@ -121,13 +126,15 @@ The **Needs attention** page lists them as two types, **Uncategorized
 transactions** and **Reconciliation adjustments**, by account, and links each
 account to its register narrowed that way.
 
-A row you add yourself never needs review. **Add transaction** in a register
-enters a row before the bank reports it; on an account a bank feed fills, it
-is tagged **Manual entry** and stays out of the balance until the bank's
-row matches it, and the register's **Unmatched** view lists those rows
-(one you date ahead is under **Upcoming** until its date:
-[Register views](../../explanation/matching/#register-views)). How such a
-row settles: [Manual entry](../../explanation/matching/#manual-entry).
+A manual transaction never needs category review. Use **Add transaction** to
+record it before the bank reports it. It counts from its date. On a synced
+account, it appears under **Not cleared** until the bank's row matches it.
+A future-dated transaction stays under **Upcoming** until its date. See
+[Register views](../../explanation/matching/#register-views) and
+[Manual transactions](../../explanation/matching/#manual-transactions).
+
+The clearing mark describes what the bank has sent. Rules, AI
+categorization and your own category edits keep the mark on the row.
 
 To see where a row came from, use the **History** button beside its **More
 actions** menu (it shows when you point at or tab into the row, and always on

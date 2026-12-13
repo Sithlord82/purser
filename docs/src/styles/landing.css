@@ -210,6 +210,95 @@
 	font-size: clamp(2rem, 1.2rem + 3.2vw, 3.25rem);
 }
 
+/* Ask your agent in the Purser UI: the lead feature, a large screenshot
+   above four numbered steps */
+
+.sl-markdown-content .lp-eyebrow p {
+	margin: 0 0 0.75rem;
+	font-size: 0.875rem;
+	font-weight: 700;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--lp-green);
+}
+
+.sl-markdown-content .lp-section-agent-ui > .lp-shot {
+	margin-top: clamp(1.75rem, 4vw, 2.75rem);
+}
+
+.sl-markdown-content .lp-section-agent-ui .lp-shot-frame {
+	border-radius: 1.125rem;
+}
+
+.sl-markdown-content .lp-steps ul {
+	display: grid;
+	gap: 1.5rem 2rem;
+	margin: clamp(1.75rem, 4vw, 2.5rem) 0 0;
+	padding: 0;
+	list-style: none;
+	counter-reset: lp-step;
+}
+
+.sl-markdown-content .lp-steps li {
+	position: relative;
+	margin: 0;
+	padding-top: 2.75rem;
+	font-size: 0.9375rem;
+	line-height: 1.55;
+	color: var(--lp-soft);
+	counter-increment: lp-step;
+}
+
+.sl-markdown-content .lp-steps li::before {
+	content: counter(lp-step);
+	position: absolute;
+	inset-block-start: 0;
+	inset-inline-start: 0;
+	display: grid;
+	place-items: center;
+	width: 2rem;
+	height: 2rem;
+	border-radius: 999px;
+	background: var(--lp-tint);
+	color: var(--lp-on-tint);
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+}
+
+.sl-markdown-content .lp-steps li > strong:first-child {
+	display: block;
+	margin-bottom: 0.25rem;
+	font-size: 1.0625rem;
+	color: var(--lp-ink);
+}
+
+@media (min-width: 40rem) {
+	.sl-markdown-content .lp-steps ul {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+
+@media (min-width: 60rem) {
+	.sl-markdown-content .lp-steps ul {
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+	}
+}
+
+.sl-markdown-content .lp-section-agent-ui > p:last-child {
+	margin-top: 2rem;
+	font-size: 1.0625rem;
+}
+
+.sl-markdown-content .lp-section-agent-ui > p:last-child a {
+	font-weight: 600;
+	text-decoration-thickness: 1px;
+	text-underline-offset: 0.2em;
+}
+
+.sl-markdown-content .lp-section-agent-ui > p:last-child a::after {
+	content: ' \2192';
+}
+
 /* What you can ask: the list as the questions' chat bubbles */
 
 .sl-markdown-content .lp-asks ul {

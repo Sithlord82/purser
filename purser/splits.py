@@ -25,6 +25,7 @@ A bank pending is refused until it posts: the bank's posted row replaces it.
 
 import uuid
 from dataclasses import dataclass, field
+from datetime import date as date_type
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any
@@ -96,6 +97,9 @@ class LineInput:
     memo: str | None = None
     backing_ids: tuple[uuid.UUID, ...] = ()
     backing_supplied: bool = False
+    takes_difference: bool = False
+    settled: bool = False
+    from_loan_terms: bool = False  # Accepted by schedule inputs only.
 
 
 def check_limits(lines: list[LineInput]) -> None:
@@ -121,6 +125,7 @@ class _Line:
     amount: Decimal
     memo: str | None
     backers: list[Transaction] = field(default_factory=list)
+    takes_difference: bool = False
 
     @property
     def leg(self) -> Decimal:
@@ -348,6 +353,7 @@ def describe_lines(session: Session, tx: Transaction) -> list[dict[str, Any]]:
             "kind": "account" if is_account else "category",
             "amount": core.quantize(-Decimal(posting.amount)),
             "memo": posting.memo,
+            "takes_difference": posting.takes_difference,
         }
         if is_account:
             merge = held[posting.id][1] if posting.id in held else None
@@ -393,11 +399,6 @@ def _refuse_row(session: Session, tx: Transaction) -> None:
         raise SplitError(
             "an expected transaction is not split: split the row once it is pending or posted"
         )
-    if tx.status == core.Status.PENDING.value and tx.origin == core.Origin.IMPORT.value:
-        raise SplitError(
-            "this is the bank's pending row; split it once it posts (the bank's posted row "
-            "replaces the pending one)"
-        )
     if tx.status == core.Status.POSTED.value:
         ledger_service.refuse_corrected(session, tx)
     if transfers.is_transfer(tx):
@@ -415,7 +416,9 @@ def _refuse_row(session: Session, tx: Transaction) -> None:
     _assert_accounts_open(session, {p.account_id for p in tx.postings})
 
 
-def _resolve_target(session: Session, target: str, own: Posting) -> tuple[Account, bool]:
+def _resolve_target(
+    session: Session, target: str, own: Posting, *, settled: bool = False
+) -> tuple[Account, bool]:
     ref = core.parse_transfer_target(target)
     if ref is not None:
         account = ledger_service.resolve_account(session, ref)
@@ -426,8 +429,10 @@ def _resolve_target(session: Session, target: str, own: Posting) -> tuple[Accoun
                 f"a split line cannot be the split's own account ({account.path}); "
                 "lines name a category or another account"
             )
-        if account.closed_at is not None and account.id not in session.info.get(
-            "historical_accounts", ()
+        if (
+            not settled
+            and account.closed_at is not None
+            and account.id not in session.info.get("historical_accounts", ())
         ):
             raise SplitError(f"{account.path} is closed; reopen it to book a split line to it")
         if account.currency.strip() != own.currency.strip():
@@ -493,7 +498,13 @@ class _Plan:
     current: list[dict[str, Any]]
 
 
-def _plan(session: Session, tx: Transaction, requested: list[LineInput]) -> _Plan:
+def _plan(
+    session: Session,
+    tx: Transaction,
+    requested: list[LineInput],
+    *,
+    carried: bool = False,
+) -> _Plan:
     # The split row first, and its backing read under that lock: every
     # writer of a split's lines and their settlement takes the split before
     # its rows (the LOCK ORDER in ``merges``).
@@ -504,29 +515,53 @@ def _plan(session: Session, tx: Transaction, requested: list[LineInput]) -> _Pla
         raise SplitError(
             "only a row with one account leg and one category, or a split, can be split"
         )
-    if len(requested) < 2:
+    if len(requested) < 2 and not carried:
         raise SplitError("a split needs at least two lines; one line is a flat row")
     existing = current_backers(session, tx)
     existing_ids = {b.id for b in existing}
     current = describe_lines(session, tx) if tx.split_account_id is not None else []
     lines: list[_Line] = []
     asked: list[list[uuid.UUID]] = []
+    if sum(item.takes_difference for item in requested) > 1:
+        raise SplitError("choose one category line to take the difference")
     for item in requested:
-        account, is_account = _resolve_target(session, item.target, own)
+        account, is_account = _resolve_target(session, item.target, own, settled=item.settled)
         memo = item.memo.strip() if item.memo and item.memo.strip() else None
         if item.backing_ids and not is_account:
             raise SplitError(f"{account.path} is a category line; only an [Account] line is backed")
-        lines.append(_Line(account, is_account, core.quantize(item.amount), memo))
+        if item.takes_difference and is_account:
+            raise SplitError("only a category line takes the difference")
+        lines.append(
+            _Line(
+                account,
+                is_account,
+                core.quantize(item.amount),
+                memo,
+                takes_difference=item.takes_difference,
+            )
+        )
         asked.append(list(item.backing_ids))
+    clearing = (
+        ledger_service.split_clearing_account(session)
+        if any(line.settled for line in requested)
+        else None
+    )
     try:
         specs = core.expand_split(
             account_id=own.account_id,
             amount=Decimal(own.amount),
             lines=[
-                core.SplitLine(line.account.id, line.amount, line.memo, line.is_account)
-                for line in lines
+                core.SplitLine(
+                    clearing.id if item.settled and clearing is not None else line.account.id,
+                    line.amount,
+                    line.memo,
+                    line.is_account,
+                    line.takes_difference,
+                )
+                for line, item in zip(lines, requested, strict=True)
             ],
             currency=own.currency.strip(),
+            carried=carried,
         )
     except ValueError as exc:
         raise SplitError(f"not a split: {exc}") from exc
@@ -560,7 +595,17 @@ def _plan(session: Session, tx: Transaction, requested: list[LineInput]) -> _Pla
         )
         legacy = [i for i in ids if i in existing_ids]
         new = [i for i in ids if i not in existing_ids]
-        if records and set(new) == set(records):
+        if records and (
+            set(new) == set(records)
+            or (
+                not ids
+                and not requested[index].backing_supplied
+                and any(
+                    old["takes_difference"] != line.takes_difference
+                    for old, line in zip(current, lines, strict=True)
+                )
+            )
+        ):
             unchanged.add(index)
             continue
         if records:
@@ -644,6 +689,7 @@ def _rewrite_in_place(
                 amount=spec.amount,
                 currency=spec.currency,
                 memo=spec.memo,
+                takes_difference=spec.takes_difference,
             )
         )
     tx.split_account_id = split_account_id
@@ -672,6 +718,8 @@ def _write(
     action: str,
     audit_extra: dict[str, Any],
     origin: core.Origin | None = None,
+    payee: str | None = None,
+    split_line_date: date_type | None = None,
 ) -> Transaction:
     """A posted row through reversal + replacement (``origin``: the
     replacement's, default the actor's), a manual pending in place."""
@@ -685,7 +733,13 @@ def _write(
             audit_extra=audit_extra,
             split_account_id=split_account_id,
             origin=origin,
+            payee_name=payee,
+            split_line_date=split_line_date,
         )
+    if payee is not None:
+        tx.payee = ledger_service.resolve_payee(session, payee) if payee else None
+    if split_account_id is None or split_line_date is not None:
+        tx.split_line_date = split_line_date
     return _rewrite_in_place(
         session,
         tx=tx,
@@ -867,6 +921,7 @@ def _plan_out(plan: _Plan) -> dict[str, Any]:
                 "kind": "account" if line.is_account else "category",
                 "amount": line.amount,
                 "memo": line.memo,
+                "takes_difference": line.takes_difference,
                 **({"backing_ids": [str(b.id) for b in line.backers]} if line.is_account else {}),
             }
             for line in plan.lines
@@ -916,20 +971,14 @@ def _settle_lines(
     return bank_lineage.current_rows(session, [head_id])[head_id]
 
 
-def _lock_destinations(session: Session, tx: Transaction, targets: list[str]) -> None:
-    """The LOCK ORDER's first step for a split write (#1042 A10, #969): the
-    accounts its ``[Account]`` lines book to, the ones it has and the ones
-    the request names, in id order, before the split row. A merge or an
-    unmerge it makes takes them again (a no-op in the same transaction), so
-    it never waits for an account while holding the split, and the import,
-    which holds its accounts while it settles and carries, never waits for
-    a split a person holds while that person waits for the account."""
-    from purser import locks
-
+def destination_ids(
+    session: Session, tx: Transaction, targets: list[str], *, include_own: bool = False
+) -> set[uuid.UUID]:
+    """The real account locks needed for writes to the split and its lines."""
     ids = {
         p.account_id
         for p in tx.postings
-        if not p.account.is_virtual and p.account_id != tx.split_account_id
+        if not p.account.is_virtual and (include_own or p.account_id != tx.split_account_id)
     }
     if tx.split_account_id is not None:
         from purser import merges
@@ -944,7 +993,15 @@ def _lock_destinations(session: Session, tx: Transaction, targets: list[str]) ->
             ids.add(ledger_service.resolve_account(session, ref).id)
         except LedgerError:
             continue  # _plan names the bad target
-    locks.lock_accounts(session, ids)
+    return ids
+
+
+def _lock_destinations(
+    session: Session, tx: Transaction, targets: list[str], *, include_own: bool = False
+) -> None:
+    from purser import locks
+
+    locks.lock_accounts(session, destination_ids(session, tx, targets, include_own=include_own))
 
 
 def split_transaction(
@@ -955,6 +1012,7 @@ def split_transaction(
     token: ApiToken | None,
     dry_run: bool = False,
     via_suggestion: uuid.UUID | None = None,
+    allow_sole_account: bool = False,
 ) -> dict[str, Any]:
     """Create or replace the split of a row (DESIGN §3.3, decision 118).
 
@@ -991,43 +1049,23 @@ def split_transaction(
             token=token,
             dry_run=dry_run,
             via_suggestion=via_suggestion,
+            allow_sole_account=allow_sole_account,
         )
 
 
-def split_by_schedule(
+def apply_replacement(
     session: Session,
     *,
     tx_id: uuid.UUID,
     lines: list[LineInput],
-    match: Any,
     token: ApiToken | None,
     audit_extra: dict[str, Any],
     line_extra: dict[int, dict[str, Any]],
+    payee: str | None = None,
+    split_line_date: date_type | None = None,
 ) -> dict[str, Any]:
-    """The one automatic split (decision 189, amending 118): the lines a
-    person or their agent put on a schedule, applied to the bank row a
-    confirmed ``match`` of one of its occurrences settled. Only for that:
-    the match must be confirmed and its expected row an occurrence of a
-    schedule that carries lines, or it is refused. ``token`` is whoever
-    confirmed the match (None: the matcher on its own). ``audit_extra``
-    names the schedule, the occurrence and the match on the
-    ``transaction.split`` audit row and event; ``line_extra`` adds to a
-    line's recorded entry (the difference a line took)."""
-    from purser.models import Match, Schedule
-
-    if not isinstance(match, Match) or match.state != "confirmed":
-        raise SplitError("a schedule's lines are applied only by a confirmed match")
-    expected = session.get(Transaction, match.expected_id)
-    schedule = (
-        session.get(Schedule, expected.schedule_id)
-        if expected is not None and expected.schedule_id is not None
-        else None
-    )
-    if schedule is None or not schedule.lines:
-        raise SplitError("only a schedule's lines are applied automatically")
-    root = bank_lineage.correction_roots(session, [match.posted_id])[match.posted_id]
-    if tx_id not in bank_lineage.correction_chains(session, [root])[root]:
-        raise SplitError("a schedule's lines are applied to the bank row its match settled")
+    """Write lines Purser already chose: an established bank-row
+    replacement, or an entered occurrence's schedule lines (decision 308)."""
     return _split(
         session,
         tx_id=tx_id,
@@ -1035,6 +1073,9 @@ def split_by_schedule(
         token=token,
         audit_extra=audit_extra,
         line_extra=line_extra,
+        carried=True,
+        payee=payee,
+        split_line_date=split_line_date,
     )
 
 
@@ -1048,12 +1089,19 @@ def _split(
     via_suggestion: uuid.UUID | None = None,
     audit_extra: dict[str, Any] | None = None,
     line_extra: dict[int, dict[str, Any]] | None = None,
+    carried: bool = False,
+    allow_sole_account: bool = False,
+    payee: str | None = None,
+    split_line_date: date_type | None = None,
 ) -> dict[str, Any]:
-    """The body of ``split_transaction`` and ``split_by_schedule``."""
+    """The body of a split write, whether entered or carried."""
     check_limits(lines)
     tx = _load(session, tx_id)
-    _lock_destinations(session, tx, [line.target for line in lines])
-    plan = _plan(session, tx, lines)
+    # The matcher already holds the bank line. A category-only match keeps
+    # its real posting's amount and has no account lines to lock or settle.
+    if not carried:
+        _lock_destinations(session, tx, [line.target for line in lines], include_own=True)
+    plan = _plan(session, tx, lines, carried=carried or allow_sole_account)
     out = _plan_out(plan)
     if dry_run:
         return {"dry_run": True, "transaction_id": str(tx.id), **out}
@@ -1063,7 +1111,17 @@ def _split(
         (line["target"], core.quantize(line["amount"]), line["memo"] or None)
         for line in plan.current
     ] == [(line.target, core.quantize(line.amount), line.memo) for line in plan.lines]
-    if same:
+    marker_changed = same and [line["takes_difference"] for line in plan.current] != [
+        line.takes_difference for line in plan.lines
+    ]
+    if marker_changed and plan.unchanged:
+        from dataclasses import replace
+
+        clearing = ledger_service.split_clearing_account(session)
+        for index in plan.unchanged:
+            if plan.current[index]["merge_kind"] == merges.KIND_FEED_ROWS:
+                plan.specs[index + 1] = replace(plan.specs[index + 1], account_id=clearing.id)
+    if same and not marker_changed:
         # A line the upgrade kept (decision 221) whose folded rows this
         # re-split leaves out is no longer kept: its rows come back, so it
         # waits for them like any unbacked line.
@@ -1111,7 +1169,12 @@ def _split(
     # What the audit row records beside the lines (decision 189: the
     # difference a schedule's line took); the event keeps its declared shape.
     audit_lines = [
-        {**entry, **(line_extra or {}).get(index, {})} for index, entry in enumerate(event_lines)
+        {
+            **entry,
+            "takes_difference": plan.lines[index].takes_difference,
+            **(line_extra or {}).get(index, {}),
+        }
+        for index, entry in enumerate(event_lines)
     ]
     head = _write(
         session,
@@ -1120,6 +1183,8 @@ def _split(
         split_account_id=plan.own.account_id,
         token=token,
         action="transaction.split",
+        payee=payee,
+        split_line_date=split_line_date,
         audit_extra={
             "split_lines": audit_lines,
             "backing_added": out["backing_added"],
@@ -1128,6 +1193,10 @@ def _split(
             **(audit_extra or {}),
         },
     )
+    if head.schedule_id is not None and token is not None:
+        from purser import schedules
+
+        schedules.touch_instance(session, head, pin=True)
     restored = _restore(session, plan.dropped, prior, token)
     for row in plan.kept:
         if row.superseded_by != head.id:
@@ -1159,7 +1228,8 @@ def _split(
 
     split_backing.withdraw_stale(session, actor_token_id=token.id if token else None)
     final = _load(session, head_id)
-    merges.follow_starting_figures(session, [tx, final, *restored])
+    if not carried or any(line.is_account for line in plan.lines):
+        merges.follow_starting_figures(session, [tx, final, *restored])
     session.expire(final, ["postings"])
     return {
         "transaction_id": str(final.id),
@@ -1178,6 +1248,8 @@ def unsplit_transaction(
     category_ref: str | None = None,
     dry_run: bool = False,
     origin: core.Origin | None = None,
+    released_expected_id: uuid.UUID | None = None,
+    payee: str | None = None,
 ) -> dict[str, Any]:
     """Remove a split (decision 118): the row goes back to one real leg and
     one category — ``category_ref``, else the uncategorized placeholder for
@@ -1222,7 +1294,9 @@ def unsplit_transaction(
         merges.refuse(session, tx, "removing the split")
     except merges.MergeError as exc:
         raise SplitError(str(exc)) from exc
-    backers = current_backers(session, tx)
+    # Undo already reopened this transaction. A rejected match must not
+    # turn its original into a backing row that the unsplit restores again.
+    backers = [row for row in current_backers(session, tx) if row.id != released_expected_id]
     ledger_service.lock_rows(session, backers)
     specs = core.expand_flat(
         account_id=own.account_id,
@@ -1250,6 +1324,7 @@ def unsplit_transaction(
         action="transaction.unsplit",
         audit_extra={"backing_restored": out["backing_restored"]},
         origin=origin,
+        payee=payee,
     )
     restored = _restore(session, backers, prior, token)
     from purser import split_backing  # function-local: it imports this module

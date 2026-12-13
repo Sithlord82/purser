@@ -152,7 +152,7 @@ function CategoryRow({ category, depth }: { category: AccountOut; depth: number 
   });
 
   return (
-    <div className={depth ? "ml-6" : ""}>
+    <div id={"category-" + category.id} className={depth ? "ml-6" : ""}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="w-full shrink-0 break-all font-mono text-xs text-muted-foreground sm:w-56">
           {category.path}

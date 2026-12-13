@@ -40,6 +40,7 @@ def create(
             "dtstart": today().isoformat(),
             "amount": amount,
             "amount_type": kind,
+            "autopost_policy": "wait_for_match",
             "date_type": date_mode,
             **({"estimate_basis": "last"} if kind == "estimated" else {}),
             **(

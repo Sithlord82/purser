@@ -101,8 +101,8 @@ def eligible_rows(session: Session, entry: merges.Entry) -> list[Transaction]:
                 Transaction.status.in_(matching.MATCHABLE_STATUSES),
                 Transaction.superseded_by.is_(None),
                 Transaction.split_account_id.is_(None),
-                Transaction.date >= entry.head.date - timedelta(days=ROW_WINDOW_BEFORE_DAYS),
-                Transaction.date <= entry.head.date + timedelta(days=ROW_WINDOW_AFTER_DAYS),
+                Transaction.date >= entry.date - timedelta(days=ROW_WINDOW_BEFORE_DAYS),
+                Transaction.date <= entry.date + timedelta(days=ROW_WINDOW_AFTER_DAYS),
                 bank_lineage.chain_head_clause(),
                 ~voids.voided_clause(),
             )
@@ -111,6 +111,11 @@ def eligible_rows(session: Session, entry: merges.Entry) -> list[Transaction]:
     )
     from purser import transfers
 
+    if merges.feed_connected(entry.account):
+        from purser import clearing
+
+        file_rows = clearing.file_history_ids(session, [row.id for row in rows])
+        rows = [row for row in rows if row.id not in file_rows]
     out = [
         r
         for r in rows
@@ -171,7 +176,7 @@ def _draft(
     return suggestions_service.SplitBackingDraft(
         split_transaction_id=entry.head.id,
         split_account=str(split_account.path) if split_account is not None else "",
-        split_date=entry.head.date,
+        split_date=entry.date,
         payee=entry.head.payee.name if entry.head.payee else None,
         line_target=f"[{entry.account.path}]",
         line_amount=core.quantize(entry.amount),
@@ -451,13 +456,13 @@ def _covered(survey: _Survey, declared: "list[DeclaredPair]") -> list[Settlement
         if own is None or own == entry.account.id:
             continue
         for row in survey.exact[entry.key]:
-            gap = abs((row.date - entry.head.date).days)
+            gap = abs((row.date - entry.date).days)
             rule_id = rules_service.pair_declared(
                 declared,
                 own,
                 entry.account.id,
                 entry.leg,
-                entry.head.date,
+                entry.date,
                 gap_days=gap,
                 legs=(entry.head, row),
             )
@@ -467,7 +472,7 @@ def _covered(survey: _Survey, declared: "list[DeclaredPair]") -> list[Settlement
             rival_rows = [
                 r
                 for r in survey.exact[entry.key]
-                if r.id != row.id and abs((r.date - entry.head.date).days) <= window
+                if r.id != row.id and abs((r.date - entry.date).days) <= window
             ]
             rival_entries = [
                 key
@@ -1341,7 +1346,7 @@ def unbacked_waiting(session: Session, txs: list[Transaction]) -> set[uuid.UUID]
         for t in txs
         if t.split_account_id is not None
         and t.status in matching.MATCHABLE_STATUSES
-        and t.origin in merges.USER_ORIGINS
+        and merges._written_split(t)
         and t.date < cutoff
         and any(
             not p.account.is_virtual

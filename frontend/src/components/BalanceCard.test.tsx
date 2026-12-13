@@ -70,10 +70,6 @@ const forecast = (over: Partial<ForecastOut> = {}) => {
 };
 
 
-/** The shortfall chip, by its whole text (it is several spans). */
-const chipText = (text: string) => (_: string, el: Element | null) =>
-  el?.tagName === "SPAN" && el.className.includes("bg-destructive-soft") && el.textContent === text;
-
 describe("BalanceCard ranges and defaults (#1144)", () => {
   it("opens a checking account at 3 months back and 30 days ahead", async () => {
     mockApi({
@@ -82,7 +78,7 @@ describe("BalanceCard ranges and defaults (#1144)", () => {
     });
     renderWithProviders(<Harness account={accountOut()} />);
 
-    expect(await screen.findByText("Next 30 days:")).toBeInTheDocument();
+    expect(await screen.findByText("In 30 days")).toBeInTheDocument();
     expect(historyCalls()).toEqual(["3m"]);
     expect(forecastCalls()).toEqual([30]);
     const historyGroup = screen.getByRole("group", { name: "History" });
@@ -100,14 +96,14 @@ describe("BalanceCard ranges and defaults (#1144)", () => {
     });
     renderWithProviders(<Harness account={accountOut({ type: "brokerage" })} />);
 
-    expect(await screen.findByText("Past year")).toBeInTheDocument();
+    expect(await screen.findByText("Change, past year")).toBeInTheDocument();
     expect(forecastCalls()).toEqual([]);
     expect(screen.queryByText(/^Next/)).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "6M" }));
-    expect(await screen.findByText("Past 6 months")).toBeInTheDocument();
+    expect(await screen.findByText("Change, past 6 months")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "90d" }));
-    expect(await screen.findByText("Next 90 days:")).toBeInTheDocument();
+    expect(await screen.findByText("In 90 days")).toBeInTheDocument();
     expect(historyCalls()).toEqual(["1y", "6m"]);
     expect(forecastCalls()).toEqual([90]);
   });
@@ -116,7 +112,7 @@ describe("BalanceCard ranges and defaults (#1144)", () => {
     mockApi({ "GET /accounts/{account_id}/balance/history": ok(history) });
     renderWithProviders(<Harness account={accountOut({ closed_at: "2026-11-02T00:00:00Z" })} />);
 
-    expect(await screen.findByText("Past 3 months")).toBeInTheDocument();
+    expect(await screen.findByText("Change, past 3 months")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "History" })).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "Forecast" })).not.toBeInTheDocument();
     expect(forecastCalls()).toEqual([]);
@@ -175,111 +171,87 @@ describe("BalanceCard join at Today (#1144)", () => {
   });
 });
 
-/** The summary row as the eye reads it: its parts in order, one space
- * apart; on a phone without what `max-sm:hidden` hides, nor what the row
- * drops as a narrow container (a container query wider than a phone's row). */
-function rowText({ phone = false } = {}): string {
-  const row = screen.getByTestId("chart-header");
-  const hidden = (el: Element) =>
-    phone && [...el.classList].some((c) => c === "max-sm:hidden" || c.startsWith("@max-"));
-  const part = (el: Element): string =>
-    hidden(el) || el.classList.contains("sr-only")
-      ? ""
-      : [...el.childNodes].map((n) => (n instanceof Element ? part(n) : (n.textContent ?? ""))).join("");
-  return [...row.children]
-    .map(part)
-    .filter(Boolean)
-    .join(" ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-describe("BalanceCard summary row (#1144, #1153)", () => {
-  it("leads each half with its period: the change to today, then the lowest ahead", async () => {
+describe("BalanceCard summary tiles (#1260)", () => {
+  it("shows three figures and one marked low, with the forecast excluded from history change", async () => {
     mockApi({ "GET /accounts/{account_id}/balance/history": ok(history), "GET /forecast": ok(forecast()) });
     renderWithProviders(<Harness account={accountOut()} />);
 
-    await screen.findByText("Next 30 days:");
-    expect(rowText()).toBe(
-      "Past 3 months +$100.00 (+100%) · Next 30 days: lowest $80.00 on Nov 4, 2026, then $480.00 by Nov 5, 2026",
-    );
-    // On a phone: the forecast half alone, shortened, with its lead.
-    expect(rowText({ phone: true })).toBe("Next 30 days: lowest $80.00 on Nov 4");
-    expect(screen.getByTestId("change-chip").className).toContain("text-success");
-    // Still one row that cannot wrap (decision 216).
+    const tiles = await screen.findByTestId("balance-summary-tiles");
+    expect(tiles.children).toHaveLength(3);
+    expect(tiles.children[0]).toHaveTextContent("Change, past 3 months");
+    expect(tiles.children[0]).toHaveTextContent("+100% · the forecast is not counted");
+    expect(tiles.children[1]).toHaveTextContent("Lowest$80.00Nov 4, 2026 · forecast");
+    expect(tiles.children[2]).toHaveTextContent("In 30 days$480.00Nov 5, 2026 · forecast");
+    expect(screen.getAllByTestId("chart-mark-label")).toHaveLength(1);
+    expect(screen.queryByText(/then .* by/)).not.toBeInTheDocument();
     expect(screen.getByTestId("chart-header")).toHaveClass("h-7", "whitespace-nowrap", "overflow-hidden");
   });
 
   it.each([
-    ["1m", "Past month"],
-    ["3m", "Past 3 months"],
-    ["6m", "Past 6 months"],
-    ["ytd", "This year"],
-    ["1y", "Past year"],
-    ["5y", "Past 5 years"],
-    ["10y", "Past 10 years"],
-    ["all", "All time"],
-  ] as const)("names the %s window %s, alone with the forecast off, on a phone too", async (range, phrase) => {
+    ["1m", "past month"], ["3m", "past 3 months"], ["6m", "past 6 months"],
+    ["ytd", "this year"], ["1y", "past year"], ["5y", "past 5 years"],
+    ["10y", "past 10 years"], ["all", "all time"],
+  ] as const)("names the %s history window and shows two figures with the forecast off", async (range, phrase) => {
     mockApi({ "GET /accounts/{account_id}/balance/history": ok(balanceHistoryOut({ range })) });
     renderWithProviders(<Harness account={accountOut()} initial={{ history: range, forecast: "off" }} />);
-    await screen.findByText(phrase);
-    expect(rowText()).toBe(`${phrase} +$100.00 (+100%)`);
-    expect(rowText({ phone: true })).toBe(`${phrase} +$100.00 (+100%)`);
-    expect(screen.getByRole("img", { name: new RegExp(`^Balance ${phrase.toLowerCase()}:`) })).toBeInTheDocument();
+    expect(await screen.findByText(`Change, ${phrase}`)).toBeInTheDocument();
+    expect(screen.getByTestId("balance-summary-tiles").children).toHaveLength(2);
+    expect(screen.getByRole("img", { name: new RegExp(`^Balance ${phrase}:`) })).toBeInTheDocument();
   });
 
-  it("offers only the windows the account's history covers, and names a window it answered as all (#1208)", async () => {
+  it("offers only the windows the history covers and names the answered window (#1208)", async () => {
     mockApi({
       "GET /accounts/{account_id}/balance/history": ok(balanceHistoryOut({ range: "all", ranges: ["1m", "3m", "all"] })),
     });
     renderWithProviders(<Harness account={accountOut()} initial={{ history: "1y", forecast: "off" }} />);
-    await screen.findByText("All time");
+    await screen.findByText("Change, all time");
     const group = screen.getByRole("group", { name: "History" });
     expect(within(group).getAllByRole("button").map((b) => b.textContent)).toEqual(["1M", "3M", "All"]);
     expect(within(group).getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("shows no history switch when the account's history covers one window", async () => {
+  it("shows no history switch when one window is available", async () => {
     mockApi({ "GET /accounts/{account_id}/balance/history": ok(balanceHistoryOut({ range: "all", ranges: ["all"] })) });
     renderWithProviders(<Harness account={accountOut()} initial={{ history: "3m", forecast: "off" }} />);
-    await screen.findByText("All time");
+    await screen.findByText("Change, all time");
     expect(screen.queryByRole("group", { name: "History" })).not.toBeInTheDocument();
   });
 
-  it.each([
-    ["90", "Next 90 days:"],
-    ["365", "Next year:"],
-  ] as const)("names the %s-day forecast %s", async (ahead, lead) => {
+  it.each(["90", "365"] as const)("names the %s-day ending", async (ahead) => {
     mockApi({ "GET /accounts/{account_id}/balance/history": ok(history), "GET /forecast": ok(forecast()) });
     renderWithProviders(<Harness account={accountOut()} initial={{ history: "3m", forecast: ahead }} />);
-    await screen.findByText(lead);
-    expect(rowText()).toBe(
-      `Past 3 months +$100.00 (+100%) · ${lead} lowest $80.00 on Nov 4, 2026, then $480.00 by Nov 5, 2026`,
-    );
+    expect(await screen.findByText(`In ${ahead} days`)).toBeInTheDocument();
   });
 
-  it("says from which day the forecast is below the minimum, and the low", async () => {
+  it("uses the whole-window low for the red tile and keeps the dotted minimum", async () => {
     mockApi({
       "GET /accounts/{account_id}/balance/history": ok(history),
       "GET /forecast": ok(forecast({ min_balance: "100.0000", first_shortfall: "2026-11-04" })),
     });
-    renderWithProviders(<Harness account={accountOut({ min_balance: "100.0000" })} initial={{ history: "3m", forecast: "90" }} />);
-
-    const chip = await screen.findByText(chipText("Below your $100.00 minimum from Nov 4, 2026"));
-    expect(chip.className).toContain("bg-destructive-soft");
-    expect(chip.querySelector("svg")).not.toBeNull();
-    expect(rowText()).toBe(
-      "Past 3 months +$100.00 (+100%) · Next 90 days: Below your $100.00 minimum from Nov 4, 2026 lowest $80.00",
-    );
-    // On a phone the low goes: the chart labels it.
-    expect(rowText({ phone: true })).toBe("Next 90 days: Below $100.00 from Nov 4");
+    renderWithProviders(<Harness account={accountOut({ min_balance: "100.0000" })} />);
+    const detail = await screen.findByText("Nov 4, 2026 · $20.00 below your $100 minimum");
+    expect(detail.parentElement).toHaveClass("text-destructive");
     expect(screen.getByTestId("chart-floor")).toHaveTextContent("Minimum $100");
+    expect(screen.queryByText(/minimum from/i)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { movement: false, balances: ["200", "200"], tiles: 2 },
+    { movement: true, balances: ["140", "200"], tiles: 3 },
+  ])("only shows the end figure when some forecast day changes the balance ($movement)", async ({ movement, balances, tiles }) => {
+    const f = forecastOut("a-1", "200", [["2026-11-03", balances[0]], ["2026-11-04", balances[1]]]);
+    f.days[0].events = movement ? [event("Supply", "-60")] : [event("Supply", "-60"), event("Refund", "60")];
+    mockApi({ "GET /accounts/{account_id}/balance/history": ok(history), "GET /forecast": ok(f) });
+    renderWithProviders(<Harness account={accountOut()} />);
+    expect((await screen.findByTestId("balance-summary-tiles")).children).toHaveLength(tiles);
+    expect(screen.getAllByTestId("chart-mark-label")).toHaveLength(1);
+    expect(screen.getByTestId("chart-mark-label")).toHaveTextContent("Lowest $100.00 · Nov 1");
   });
 
   it("shows the figures behind the change in a card a keyboard reaches, and says them to a screen reader", async () => {
     mockApi({ "GET /accounts/{account_id}/balance/history": ok(history), "GET /forecast": ok(forecast()) });
     renderWithProviders(<Harness account={accountOut()} />);
-    const chip = await screen.findByTestId("change-chip");
+    const chip = await screen.findByTestId("balance-change");
     expect(chip).toHaveAttribute("tabindex", "0");
     expect(spokenText(chip)).toBe(
       "Change +$100.00 (+100%), from $100.00 on Nov 1, 2026 to $200.00 today. The forecast is not counted.",
@@ -302,7 +274,7 @@ describe("BalanceCard summary row on hover (#1143)", () => {
     fireEvent.keyDown(chart, { key: "ArrowLeft" });
     const row = screen.getByTestId("chart-header");
     expect(within(row).getByText("Nov 4, 2026, forecast, 2 scheduled")).toBeInTheDocument();
-    expect(within(row).queryByText("Past 3 months")).not.toBeInTheDocument();
+    expect(within(row).queryByText("Change, past 3 months")).not.toBeInTheDocument();
     const dayCard = screen.getByTestId("chart-day-card");
     expect(within(dayCard).getByText("Rent")).toBeInTheDocument();
     expect(within(dayCard).getByText("Phone")).toBeInTheDocument();
@@ -344,37 +316,37 @@ describe("BalanceCard on a liability (#594, #1144)", () => {
       <Harness account={accountOut({ type: "credit_card", path: "liabilities.card", min_balance: "-400.0000" })} />,
     );
 
-    // More owed is bad news: red.
-    await screen.findByText("Next 30 days:");
-    expect(screen.getByTestId("change-chip").className).toContain("text-destructive");
-    expect(rowText()).toBe(
-      "Past 3 months +$20.00 (+6.67%) · Next 30 days: Below your -$400.00 minimum from Nov 4, 2026 most owed $410.00",
-    );
-    // The change's figures are what is owed too, the server's.
-    expect(spokenText(screen.getByTestId("change-chip"))).toBe(
+    await screen.findByText("In 30 days");
+    expect(screen.getByTestId("balance-change").parentElement).toHaveClass("text-destructive");
+    expect(spokenText(screen.getByTestId("balance-change"))).toBe(
       "Change +$20.00 (+6.67%), from $300.00 on Nov 1, 2026 to $320.00 today. The forecast is not counted.",
     );
     expect(screen.getByRole("heading", { name: "Amount owed" })).toBeInTheDocument();
-    // The chip reports the shortfall in the header's words; the low is the most owed.
-    expect(screen.getByText(chipText("Below your -$400.00 minimum from Nov 4, 2026"))).toBeInTheDocument();
-    expect(screen.getByText("most owed")).toBeInTheDocument();
+    expect(screen.getByText("Most owed")).toBeInTheDocument();
     expect(screen.getByText("$410.00")).toBeInTheDocument();
-    // The minimum is drawn at its negated value: 400 owed.
-    expect(screen.getByTestId("chart-floor")).toHaveTextContent("Minimum $400");
-    expect(screen.getByRole("img").getAttribute("aria-label")).toContain("$320.00 today, forecast most owed $410.00 on Nov 4, 2026");
+    expect(screen.queryByTestId("chart-floor")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("chart-limit")).not.toBeInTheDocument();
+    const chart = screen.getByRole("img");
+    expect(chart).toHaveAccessibleName(/Most owed \$410\.00 on Nov 4, 2026/);
+    expect(chart).not.toHaveAccessibleName(/minimum|limit/);
   });
 
-  it("says most owed ahead when no shortfall", async () => {
-    const f = forecastOut("a-1", "-320.0000", [
-      ["2026-11-03", "-320.0000"],
-      ["2026-11-04", "-350.0000"],
-    ]);
-    mockApi({ "GET /accounts/{account_id}/balance/history": ok(history), "GET /forecast": ok(f) });
+  it("plots a history extreme missed by sampling even when the forecast replaces the former low", async () => {
+    const h = balanceHistoryOut({
+      range: "all",
+      interval_days: 7,
+      points: [
+        { date: "2026-11-01", balance: "-8100.0000" },
+        { date: "2026-11-03", balance: "-10100.0000" },
+      ],
+      low: { date: "2026-11-03", balance: "-10100.0000" },
+      low_before_end: { date: "2026-11-02", balance: "-9900.0000" },
+    });
+    const f = forecastOut("a-1", "-9400.0000", [["2026-11-03", "-9400"], ["2026-11-04", "-9350"]]);
+    mockApi({ "GET /accounts/{account_id}/balance/history": ok(h), "GET /forecast": ok(f) });
     renderWithProviders(<Harness account={accountOut({ type: "credit_card" })} />);
-    await screen.findByText("Next 30 days:");
-    expect(rowText()).toBe(
-      "Past 3 months -$100.00 (-100%) · Next 30 days: most owed $350.00 on Nov 4, 2026, then $350.00 by Nov 4, 2026",
-    );
+    expect(await screen.findByTestId("chart-mark-label")).toHaveTextContent("Most owed $9,900.00 · Nov 2");
+    expect(screen.getByText("$9,900.00")).toBeInTheDocument();
   });
 
   it("charts a loan as the amount owed: paid down is good news, no forecast by default", async () => {
@@ -396,9 +368,9 @@ describe("BalanceCard on a liability (#594, #1144)", () => {
     });
     renderWithProviders(<Harness account={accountOut({ type: "loan", path: "liabilities.mortgage" })} />);
 
-    await screen.findByText("Past year");
-    expect(rowText()).toBe("Past year -$1,000.00 (-0.33%)");
-    expect(screen.getByTestId("change-chip").className).toContain("text-success");
+    await screen.findByText("Change, past year");
+    expect(screen.getByTestId("balance-summary-tiles")).toHaveTextContent("-0.33% · the forecast is not counted");
+    expect(screen.getByTestId("balance-change").parentElement).toHaveClass("text-success");
     expect(screen.getByRole("img").getAttribute("aria-label")).toContain("$300,000.00 on Nov 1, 2026 to $299,000.00");
     expect(forecastCalls()).toEqual([]);
   });
@@ -501,16 +473,16 @@ describe("BalanceCard basics (#594)", () => {
 });
 
 describe("BalanceCard drawing (#1143, #1144)", () => {
-  it("draws the history solid to a Today divider and the forecast dashed after it, one dot per event day", async () => {
+  it("draws the history solid to a Today divider and the forecast dashed after it, one event dot and the low mark", async () => {
     mockApi({ "GET /accounts/{account_id}/balance/history": ok(history), "GET /forecast": ok(forecast()) });
     renderWithProviders(<Harness account={accountOut()} />);
-    await screen.findByText("Next 30 days:");
+    await screen.findByText("In 30 days");
     expect(screen.getByTestId("chart-today")).toHaveTextContent("Today");
     expect(screen.getByTestId("chart-projected")).toHaveAttribute("stroke-dasharray", "5 5");
     expect(screen.getByTestId("chart-projected").getAttribute("d")).toMatch(/^M[\d.]+,[\d.]+(H[\d.]+(V[\d.]+)?)+$/);
-    expect(screen.getAllByTestId("chart-dot")).toHaveLength(2);
+    expect(screen.getAllByTestId("chart-dot")).toHaveLength(1);
     // The low ahead is labelled on the chart.
-    expect(screen.getByTestId("chart-mark-label")).toHaveTextContent("Low $80.00 · Nov 4");
+    expect(screen.getByTestId("chart-mark-label")).toHaveTextContent("Lowest $80.00 · Nov 4");
     expect(screen.getByTestId("chart-area")).toBeInTheDocument();
     // 210 px at full width.
     expect(screen.getByRole("img")).toHaveAttribute("height", "210");
@@ -519,7 +491,7 @@ describe("BalanceCard drawing (#1143, #1144)", () => {
   it("draws no divider and no dashed part with the forecast off", async () => {
     mockApi({ "GET /accounts/{account_id}/balance/history": ok(balanceHistoryOut()) });
     renderWithProviders(<Harness account={accountOut({ type: "brokerage" })} />);
-    await screen.findByText("Past year");
+    await screen.findByText("Change, past year");
     expect(screen.queryByTestId("chart-today")).toBeNull();
     expect(screen.queryByTestId("chart-projected")).toBeNull();
   });
@@ -584,12 +556,12 @@ describe("BalanceCard drawing (#1143, #1144)", () => {
       "GET /forecast": ok(forecast({ min_balance: "100.0000", first_shortfall: "2026-11-04" })),
     });
     renderWithProviders(<Harness account={accountOut({ min_balance: "100.0000" })} />);
-    await screen.findByText(/minimum/);
+    await screen.findByText(/below your .* minimum/);
     expect(screen.getByTestId("chart-shortfall")).toHaveAttribute("fill", "var(--color-destructive)");
     expect(screen.getByTestId("chart-mark-label")).toHaveAttribute("fill", "var(--color-destructive)");
   });
 
-  it("draws a card's minimum at what is owed, with no shortfall shade", async () => {
+  it("draws the card limit and colors a projected breach", async () => {
     const f = forecastOut(
       "a-1",
       "-320.0000",
@@ -601,9 +573,10 @@ describe("BalanceCard drawing (#1143, #1144)", () => {
       { min_balance: "-400.0000", first_shortfall: "2026-11-04" },
     );
     mockApi({ "GET /accounts/{account_id}/balance/history": ok(history), "GET /forecast": ok(f) });
-    renderWithProviders(<Harness account={accountOut({ type: "credit_card", min_balance: "-400.0000" })} />);
-    await screen.findByText(/minimum/);
-    expect(screen.getByTestId("chart-floor")).toHaveTextContent("Minimum $400");
+    renderWithProviders(<Harness account={accountOut({ type: "credit_card", credit_limit: "400.0000" })} />);
+    expect(await screen.findByText("Nov 4, 2026 · $10.00 over your $400 limit")).toHaveClass("text-xs");
+    expect(screen.getByTestId("chart-limit")).toHaveTextContent("Limit $400");
+    expect(screen.queryByTestId("chart-floor")).toBeNull();
     expect(screen.queryByTestId("chart-shortfall")).toBeNull();
     expect(screen.getByTestId("chart-mark-label")).toHaveTextContent("Most owed $410.00");
   });
@@ -655,6 +628,61 @@ describe("BalanceCard draws once (#1152)", () => {
     expect(screen.queryByTestId("chart-today")).toBeNull();
   });
 
+  it("keeps history and forecast paired while the same range retries after a backdated import", async () => {
+    let loadingBankRows = false;
+    let matched = false;
+    const matchingForecast = forecastOut("a-1", "50", [["2026-11-03", "50"], ["2026-11-04", "50"]]);
+    const newHistory = balanceHistoryOut({
+      range: "3m",
+      points: [{ date: "2026-11-01", balance: "100" }, { date: "2026-11-03", balance: "50" }],
+      current: "50",
+      change: "-50",
+      change_pct: "-50",
+      low: { date: "2026-11-03", balance: "50" },
+    });
+    mockApi({
+      "GET /accounts/{account_id}/balance/history": () => ok(loadingBankRows ? newHistory : history),
+      "GET /forecast": () => loadingBankRows
+        ? matched ? ok(matchingForecast) : fail(503, { code: "forecast_updating" })
+        : ok(forecast()),
+    });
+    const { queryClient } = renderWithProviders(<Harness account={accountOut()} />);
+    const chart = await screen.findByRole("img");
+    expect(chart).toHaveAccessibleName(/\$200\.00 today/);
+
+    loadingBankRows = true;
+    void queryClient.invalidateQueries({ queryKey: ["balance-history"] });
+    void queryClient.invalidateQueries({ queryKey: ["forecast"] });
+    await waitFor(() => expect(forecastCalls()).toHaveLength(2));
+    await waitFor(() => expect(historyCalls()).toHaveLength(2));
+    expect(spokenText(screen.getByTestId("balance-change"))).toContain("$200.00 today");
+    expect(chart).toHaveAccessibleName(/\$200\.00 today/);
+
+    matched = true;
+    await waitFor(() => expect(chart).toHaveAccessibleName(/\$50\.00 today/), { timeout: 3500 });
+    expect(historyCalls()).toHaveLength(3);
+    expect(screen.queryByText("In 30 days")).toBeNull();
+  });
+
+  it("keeps the last forecast while bank matching is in progress and retries", async () => {
+    let settled = false;
+    mockApi({
+      "GET /accounts/{account_id}/balance/history": ok(history),
+      "GET /forecast": (init) => init.params?.query?.days !== 90 || settled
+        ? ok(init.params?.query?.days === 90 ? ninety() : forecast())
+        : fail(503, { code: "forecast_updating", message: "The forecast is updating." }),
+    });
+    renderWithProviders(<Harness account={accountOut()} />);
+    const previous = await screen.findByRole("img");
+    await userEvent.click(screen.getByRole("button", { name: "90d" }));
+    await waitFor(() => expect(forecastCalls()).toEqual([30, 90]));
+    expect(screen.getByRole("img")).toBe(previous);
+    expect(previous).toHaveClass("opacity-50");
+    settled = true;
+    await waitFor(() => expect(screen.getByRole("img")).not.toBe(previous), { timeout: 3500 });
+    expect(await screen.findByText("In 90 days")).toBeInTheDocument();
+  });
+
   it("keeps the previous chart dimmed on a forecast range switch, then draws the new one once", async () => {
     const later = deferred<ReturnType<typeof ok>>();
     mockApi({
@@ -693,12 +721,12 @@ describe("BalanceCard draws once (#1152)", () => {
     expect(screen.getByRole("img")).toBe(before);
     expect(before).toHaveClass("opacity-50");
     // The words still name the window on screen.
-    expect(screen.getByText("Past 3 months")).toBeInTheDocument();
+    expect(screen.getByText("Change, past 3 months")).toBeInTheDocument();
 
     later.resolve(ok(balanceHistoryOut({ range: "6m" })));
     await waitFor(() => expect(screen.getByRole("img")).not.toBe(before));
     expect(screen.getByRole("img")).not.toHaveClass("opacity-50");
-    expect(screen.getByText("Past 6 months")).toBeInTheDocument();
+    expect(screen.getByText("Change, past 6 months")).toBeInTheDocument();
   });
 
   it("neither dims nor draws again on a background refetch of the same ranges", async () => {

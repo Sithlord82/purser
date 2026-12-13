@@ -44,6 +44,21 @@ Purser does the arithmetic and your agent does the talking. Purser is not an
 AI and needs no AI subscription. An optional integration can call a model you
 configure to categorize transactions; it is off by default.
 
+## Ask your agent in the Purser UI
+
+Your agent works inside Purser's web UI too. Point at a transaction, account,
+budget line, bill or chart, ask a question or request a change, and read the
+answer beside the page. Changed rows glow with their old values, and **Show
+what changed** lists every write. It is your own agent, over MCP or REST with
+the token it already has, so there is nothing new to trust. Requests wait in
+the queue while it is away.
+
+<p align="center">
+  <img src="docs/public/screenshots/agent-ui.png" width="900" alt="The agent panel open beside a credit card register searched for Spotify. The person asked about the newest charge, and the agent, connected with an example token, answers that it is a monthly subscription of four 11.99 charges, links the earlier charges as reference chips and offers to track it as a monthly bill, with a follow-up box below.">
+</p>
+
+More: [Work with your agent in the Purser UI](https://mlamoure.github.io/purser/how-to/agent-ui/).
+
 ## What you can ask your agent
 
 - *"How much did we spend on groceries last month, compared with the month before?"*
@@ -151,13 +166,15 @@ How it works, with examples:
 - [Bank sync](https://mlamoure.github.io/purser/how-to/simplefin/) for checking, savings, credit cards and brokerage accounts.
 - [QIF and CSV imports](https://mlamoure.github.io/purser/how-to/import-qif-csv/) with a preview and duplicate detection.
 - [Quicken for Mac import](https://mlamoure.github.io/purser/how-to/move-from-quicken-mac/) that reads the data file directly and brings over every account, split and transfer, with a report that compares each balance to Quicken's.
-- [Investments](https://mlamoure.github.io/purser/how-to/manual-holdings/) priced daily and counted in net worth, with [tax lots and equity awards](https://mlamoure.github.io/purser/how-to/lots-and-awards/).
-- [Property, loans and other assets](https://mlamoure.github.io/purser/how-to/hand-valued-assets/) you value yourself.
+- [Investments](https://mlamoure.github.io/purser/how-to/manual-holdings/) priced daily and counted in net worth, with [tax lots and equity awards](https://mlamoure.github.io/purser/how-to/lots-and-awards/): each lot's cost, gain and term, and the vests still to come.
+- [Mortgages and loans](https://mlamoure.github.io/purser/how-to/track-a-loan/) with their terms, interest paid and still to pay, a payoff comparison of your payments against the required ones, and the equity they leave in your home.
+- [Property and other assets](https://mlamoure.github.io/purser/how-to/hand-valued-assets/) you value yourself.
+- A [balance check](https://mlamoure.github.io/purser/how-to/reconcile-an-account/#preview-then-reconcile) of the Purser balance against the bank's online balance, and optional [card credit limits](https://mlamoure.github.io/purser/explanation/forecasting/#credit-limit).
 
 **Ledger**
 
 - [Balanced entries](https://mlamoure.github.io/purser/explanation/ledger/) that keep the original bank records, so every transaction can be traced.
-- [Reconciliation](https://mlamoure.github.io/purser/how-to/reconcile-an-account/) against your statements.
+- [Reconciliation](https://mlamoure.github.io/purser/how-to/reconcile-an-account/) against your statements, and [clear marks for cleared and uncleared transactions](https://mlamoure.github.io/purser/explanation/matching/#register-views) on each row with a **Not cleared** view of what the bank has yet to show.
 - [Transfers](https://mlamoure.github.io/purser/how-to/transfers/) between your own accounts, linked and left out of spending totals.
 - [Categories, rules](https://mlamoure.github.io/purser/how-to/rules/) and [search](https://mlamoure.github.io/purser/how-to/search-transactions/) across every account.
 
@@ -165,11 +182,12 @@ How it works, with examples:
 
 - [Recurring bills and income](https://mlamoure.github.io/purser/how-to/schedules-and-bills/), detected or entered, matched to incoming transactions and confirmed automatically within limits you set.
 - Late bills and price changes are flagged, and card payments follow the statement balance.
-- [Cash-flow forecasts](https://mlamoure.github.io/purser/explanation/forecasting/) that warn when a balance will fall below your floor.
+- [Cash-flow forecasts](https://mlamoure.github.io/purser/explanation/forecasting/) that warn when a balance will fall below your minimum or a card will go over its limit.
 - [Budgets](https://mlamoure.github.io/purser/how-to/budgets/) by month or year, built with your agent from your spending history.
 
 **Working with your agent**
 
+- [Ask from the Purser UI](https://mlamoure.github.io/purser/how-to/agent-ui/) about anything on screen, and review what your agent changed.
 - [One answer for what needs your attention](https://mlamoure.github.io/purser/how-to/decide-from-a-chat/), with the decisions ready to make in the conversation.
 - [Events](https://mlamoure.github.io/purser/how-to/watch-for-events/) such as a late bill or a projected shortfall, by polling or signed webhook.
 - [Ask me before](https://mlamoure.github.io/purser/how-to/ask-before-writes/): an optional confirmation in your agent's app before consequential writes.
@@ -181,6 +199,9 @@ Day-to-day work happens through your agent. The web UI is for setup,
 connections, settings, tokens and auditing, and for looking at accounts and
 records directly. It follows your system's light or dark appearance, or the
 one you choose. These screenshots use synthetic demonstration data.
+
+The [agent panel](#ask-your-agent-in-the-purser-ui) brings your agent into
+these pages.
 
 <p align="center">
   <picture>
@@ -202,21 +223,40 @@ first, then decisions, then optional recommendations. The number on its link
 counts only what needs you.
 
 <p align="center">
-  <img src="docs/public/screenshots/account.png" width="720" alt="A brokerage account: its balance history over the past year with a History range switch and a Forecast switch, then its holdings: the securities, unrealized gain and cash, each holding's share of the account, and a table of shares, price, value, gain and weight with the total">
+  <img src="docs/public/screenshots/account.png" width="720" alt="A synced checking account with the Purser and online balances, the Not cleared shortcut, the full difference, and a register with clearing marks">
 </p>
 
-**Accounts over time:** each account opens with a chart of its balance and,
+**Accounts over time:** synced accounts compare the Purser and online balances
+for today. Each account has a chart of its balance and,
 for checking, savings, cash and card accounts, its forecast: the history up to
 today, then the bills and paychecks ahead as a dashed line. A brokerage
 account also lists its holdings, with unrealized gains and each holding's
 share of the account.
 
+<p align="center">
+  <img src="docs/public/screenshots/loan.png" width="720" alt="A mortgage's page: the Loan card with a 3.25% fixed rate, the scheduled and required monthly payments, the next due date, interest paid to date and this year, interest still to pay and the projected payoff; below, the Payoff chart of the balance and the cumulative interest, each as recorded so far and then on your schedule and on the required payments, beside the original schedule's balance, a comparison table in which your schedule pays off sooner with less interest, and a what-if form for extra or one-time payments">
+</p>
+
+**Mortgages and loans:** a loan's terms give its interest paid and still to
+pay and its projected payoff. The Payoff chart follows the balance and the
+interest paid so far on the payments you schedule and on the required ones,
+beside the original schedule, and a what-if tries an extra or one-time
+payment without saving anything.
+
+<p align="center">
+  <img src="docs/public/screenshots/holding.png" width="720" alt="A holding's page for an employer's stock: shares, value, cost basis and unrealized gain; its lots, each from a restricted stock unit vest, with shares, cost per share, basis, value, gain and short or long term; and the Vesting card with the units vested, withheld for tax and delivered, the next vest and the schedule still to come">
+</p>
+
+**Holdings:** each holding's tax lots with their cost, gain and term, and for
+an equity award the vests delivered, the shares withheld for tax and the
+vests still to come.
+
 <details>
-<summary>More screenshots: transactions, spending, bills and income, budgets, the register and agent access</summary>
+<summary>More screenshots: transactions, spending, bills and income, budgets, the register, home equity and agent access</summary>
 
 <br>
 
-![The Transactions page: every account's transactions, newest first, with a search box, filters by account, category, status and dates, Needs review and Add transaction; each row shows its account, a category you can change and a More actions menu, and the newest is tagged Manual entry](docs/public/screenshots/transactions.png)
+![The Transactions page with search, filters, each row's account, and clearing marks for synced accounts](docs/public/screenshots/transactions.png)
 
 **Transactions:** every account in one list, with search and filters, and
 each row editable where it is.
@@ -237,11 +277,16 @@ forecast, each account linking to its forecast.
 **Budgets:** targets on your categories against what you actually spent and
 received, with the lines that went over.
 
-![The checking account's register: its balance over the past three months and its forecast for the next 30 days above its transactions, with search, filters, Needs review, Show voided and Add transaction; the newest row, entered by hand and tagged Manual entry, has its More actions menu open with Edit, Mark paid and Delete, and the next is a reconciliation adjustment marked Needs review with Accept](docs/public/screenshots/register.png)
+![The checking account's Not cleared view listing two transactions and their total](docs/public/screenshots/register.png)
 
 **Record inspection:** transactions, balances and transfer links.
 
-![Settings, Agents & API, with its Tokens, Sign-ins, Events and Ask me before tabs: where agents connect, creating a token with its scopes, and the list of API tokens](docs/public/screenshots/tokens.png)
+![The Equity card on a house's page: its value less the mortgage, the share owned and the loan to value, a chart of equity and the amount owed from the purchase to the loan's end, and what built the equity: the down payment, principal paid down, change in value and improvements](docs/public/screenshots/equity.png)
+
+**Home equity:** what the loans a property secures leave of its value, over
+time, and what built it.
+
+![Settings, Agents & API, with its Tokens, Sign-ins, Events, Ask me before and Agent Purser UI integration tabs: where agents connect, creating a token with its scopes, and the list of API tokens](docs/public/screenshots/tokens.png)
 
 **Access:** create scoped agent tokens under Settings, Agents & API.
 

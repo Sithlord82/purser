@@ -685,6 +685,11 @@ def _apply_line(
         detail["before"] = {
             "period": previous.period,
             "amount": str(previous.amount) if previous.amount is not None else None,
+            "month_amounts": (
+                [str(amount) if amount is not None else None for amount in previous.month_amounts]
+                if previous.month_amounts is not None
+                else None
+            ),
         }
 
     if change.remove:

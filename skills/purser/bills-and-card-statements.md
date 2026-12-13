@@ -60,6 +60,10 @@ the new amount the schedule's. A bill whose amount really varies should be
 
 ## A card statement email
 
+Record the statement against a planned payment. Schedules enter their
+occurrences on the due date by default. Once the payment has entered the
+register, use the transaction's Edit or Void action to correct it.
+
 For "statement balance $8,347.00, payment due Oct 19", call
 `record_statement_balance(statement_balance, account, due_date)` with the
 figure as printed and the card's account (`minimum_due` too when the statement
@@ -72,8 +76,10 @@ statement on it.
 For "warn me if checking goes under $500", call
 `update_account(account, min_balance="500.00")`. Purser's nightly scan then
 emits `forecast.shortfall` when the next 30 days project below that floor, and
-`whats_new` reports it. `min_balance=""` clears it. A card is negative when
-owed, so "past $4,500 owed" is `"-4500.00"`.
+`whats_new` reports it. `min_balance=""` clears it. To set a card's limit, call
+`update_account(account, credit_limit="10000.00")` with a positive amount in
+the account's currency. The same event reports a projected over-limit card
+with `threshold_kind="credit_limit"`. Use `credit_limit=""` to clear the limit.
 
 ## Bills that did not arrive
 

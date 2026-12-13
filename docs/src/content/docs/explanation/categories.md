@@ -68,9 +68,8 @@ written for the AI classifier and surfaced in **Settings -> Categories**.
 
 The set is **finite by design**. You may rename, re-describe, and add categories,
 and delete any that are unused, but re-parenting and path renames are not
-supported in v1. The AI classifier picks from a closed list — the existing tree
-plus your own accounts in brackets (see below) — and can never invent a
-category. Agents have no tool that creates a category: a person adds one in
+supported in v1. The AI classifier picks a category from the existing tree
+or answers `transfer`, which leaves the category as it was. Agents have no tool that creates a category: a person adds one in
 the Purser UI (**Settings -> Categories**) or over REST (`POST /categories`),
 so the taxonomy stays curated rather than sprawling into a thousand
 near-duplicates.
@@ -146,14 +145,10 @@ same flat shape — a categorized expense and a transfer differ only in whether
 that slot points at a virtual or a real account. See
 [Manage transfers](../../how-to/transfers/) for the write-side sugar.
 
-The optional AI classifier can use that slot too: your own accounts are offered
-to it as bracket options, so a transfer has a correct answer available instead
-of forcing a wrong category. A bracket answer is **one-sided** — it names the
-other account and leaves that side unbacked until the counterparty row arrives —
-and it must clear a higher confidence bar than an ordinary category, because it
-restructures the row and moves a second account's balance. Below that bar the
-row simply stays uncategorized. Collapsing two rows that describe the same
-movement stays deterministic and is never something the model decides.
+You can use the bracket form in a direct edit or a categorization rule.
+The optional AI classifier receives the category tree. If it identifies a
+possible transfer, Purser records that answer and keeps the row available for
+its own transfer matching.
 
 The authoritative spec is
 [`DESIGN.md`](https://github.com/mlamoure/purser/blob/main/DESIGN.md)

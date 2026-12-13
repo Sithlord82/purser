@@ -18,14 +18,17 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Path, Query, stat
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from purser import appsettings, clock, ledger, networth
+from purser import appsettings, clock, ledger, networth, transaction_identity
 from purser.admin.auth import AdminToken, ReadToken, WriteToken
 from purser.api.disclosure import NOTHING, Emits, disclose
-from purser.db import DbSession
+from purser.core import holdings as holdings_core
+from purser.db import DbSession, consistent_read
 from purser.decimals import PlainDecimal
+from purser.holdings import awards as award_service
 from purser.holdings import cash as trade_cash
 from purser.holdings import prices as price_service
 from purser.holdings import service
+from purser.holdings.summary import percent
 from purser.models import Position, PositionEvent, SecurityPrice, SecuritySetting
 
 router = APIRouter(tags=["positions"])
@@ -112,6 +115,7 @@ class PositionOut(BaseModel):
     # (recording a close cannot fix it). market_value is null then too.
     value_out_of_range: bool
     unrealized_gain: PlainDecimal | None
+    gain_pct: PlainDecimal | None = None
     stale_price: bool  # the close is older than the configured staleness threshold
     events: int  # effective events (reversed ones and reversals excluded)
     # Lots (#393, decision 107). A position that tracks lots reports its
@@ -143,6 +147,9 @@ class PositionOut(BaseModel):
             market_value=state.market_value,
             value_out_of_range=state.value_out_of_range,
             unrealized_gain=state.unrealized_gain,
+            gain_pct=percent(state.unrealized_gain, state.cost_basis)
+            if state.unrealized_gain is not None and state.cost_basis is not None
+            else None,
             stale_price=state.stale_price,
             events=state.events,
             tracks_lots=state.lots is not None,
@@ -519,6 +526,44 @@ def _state(session: Session, position: Position) -> service.PositionState:
     return service.position_state(session, position, stale_days=_stale_days())
 
 
+class UnvestedOut(BaseModel):
+    """Unvested units valued at the latest close, for information only:
+    never counted in net worth, balances or holdings."""
+
+    symbol: str
+    units: PlainDecimal
+    value: PlainDecimal | None
+    price: PlainDecimal | None
+    price_as_of: date_type | None
+    next_vest_date: date_type | None
+    next_vest_units: PlainDecimal | None
+    next_vest_value: PlainDecimal | None
+    awards: int
+    unscheduled: PlainDecimal  # of the units, those with no vest date yet
+    complete: bool  # false: an award's remaining units are unknown (units = its scheduled ones)
+
+    @classmethod
+    def from_summary(cls, summary: award_service.Unvested) -> "UnvestedOut":
+        next_value = (
+            holdings_core.valued(summary.next_vest_units, summary.price).value
+            if summary.next_vest_units is not None
+            else None
+        )
+        return cls(
+            symbol=summary.symbol,
+            units=summary.units,
+            value=summary.value,
+            price=summary.price.close if summary.price else None,
+            price_as_of=summary.price.price_date if summary.price else None,
+            next_vest_date=summary.next_vest_date,
+            next_vest_units=summary.next_vest_units,
+            next_vest_value=next_value,
+            awards=summary.awards,
+            unscheduled=summary.unscheduled,
+            complete=summary.complete,
+        )
+
+
 class HoldingsSummaryLineOut(BaseModel):
     symbol: str
     name: str | None
@@ -541,6 +586,7 @@ class HoldingsSummaryLineOut(BaseModel):
     # The symbol's type (#1211): a crypto line is a coin priced by the
     # crypto provider; its quantity is in coins.
     kind: Kind = "security"
+    open_lots: int | None = None
 
 
 class HoldingsSummaryOut(BaseModel):
@@ -560,6 +606,7 @@ class HoldingsSummaryOut(BaseModel):
     gain_pct: PlainDecimal | None
     total: PlainDecimal
     lines: list[HoldingsSummaryLineOut]
+    unvested: list[UnvestedOut] = Field(default_factory=list)
 
 
 @router.get("/accounts/{account_id}/holdings/summary", dependencies=[disclose(NOTHING)])
@@ -575,6 +622,7 @@ def holdings_summary(
 
     from purser.holdings import summary
 
+    consistent_read(session)
     try:
         account = ledger.get_account(session, account_id)
     except ledger.LedgerError as exc:
@@ -587,6 +635,7 @@ def holdings_summary(
     result = summary.summarize(session, account)
     body = asdict(result)
     body["lines"] = [HoldingsSummaryLineOut(**line) for line in body["lines"]]
+    body["unvested"] = [UnvestedOut.from_summary(item) for item in result.unvested]
     return HoldingsSummaryOut(**body)
 
 
@@ -596,6 +645,7 @@ def list_positions(
     token: ReadToken,
     session: DbSession,
     include_closed: Annotated[bool, Query()] = False,
+    symbol: str | None = None,
 ) -> list[PositionOut]:
     """The account's positions, each valued as of today. A feed-sourced
     account lists the positions entered while its holdings were entered in Purser, if
@@ -608,7 +658,7 @@ def list_positions(
         raise HTTPException(422, f"{account.path} is a category; positions belong to accounts")
     try:
         states = service.position_states(
-            session, account, include_closed=include_closed, stale_days=_stale_days()
+            session, account, include_closed=include_closed, stale_days=_stale_days(), symbol=symbol
         )
     except ledger.LedgerError as exc:  # a value out of range (a stored close): 422
         raise _handle(exc) from exc
@@ -804,7 +854,7 @@ def record_position_event(
             proceeds_to=body.proceeds_to,
             funded_from=body.funded_from,
             settle_on=body.settle_on,
-            transaction_id=body.transaction_id,
+            transaction_id=transaction_identity.resolve_reference(session, body.transaction_id),
             force_cash=bool(body.force_cash),
             allocation=allocation,
             lot=body.lot.spec() if body.lot is not None else None,
@@ -871,7 +921,7 @@ def _record_split(
         source_note=body.source_note,
         replaces=body.replaces,
         settle_on=body.settle_on,
-        transaction_id=body.transaction_id,
+        transaction_id=transaction_identity.resolve_reference(session, body.transaction_id),
         force_cash=bool(body.force_cash),
         allocation=allocation,
         token=token,

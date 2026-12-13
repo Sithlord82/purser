@@ -58,6 +58,7 @@ export const lateBill = (n: number, over: Partial<Schemas["UnmatchedOut"]> = {})
     description: `Example Bill ${n}`,
     payee: null,
     hand_entry: false,
+    pending: false,
     attention: late && !over.has_proposed_match ? "late_bill" : null,
     flow: "payment",
     connected: true,
@@ -88,6 +89,7 @@ export const expectedOut = (
 ): Schemas["ExpectedOut"] => ({
   transaction_id: bill.transaction_id,
   open: true,
+  can_match: over.open ?? true,
   status: "expected",
   account_id: bill.account_id ?? null,
   account_name: bill.account_name ?? null,

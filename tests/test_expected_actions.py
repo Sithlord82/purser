@@ -29,6 +29,7 @@ import purser.db
 from purser import attention, expected, matching
 from purser.models import Account, ApiToken, AuditLog, Connection, Match, Transaction
 from tests.conftest import PinnedClock, today
+from tests.revision_rows import live_revision_id
 from tests.test_matching import _imported
 
 CHECKING = "assets.checking"
@@ -104,6 +105,7 @@ def _monthly(
     body: dict[str, Any] = {
         "account": account,
         "rrule": "FREQ=MONTHLY",
+        "autopost_policy": "wait_for_match",
         "dtstart": due.isoformat(),
         "amount": amount,
     }
@@ -130,6 +132,7 @@ def _once(
                 "account": account,
                 "category": UTILITIES,
                 "once": True,
+                "autopost_policy": "wait_for_match",
                 "dtstart": (today() - timedelta(days=late_days)).isoformat(),
                 "amount": amount,
                 "payee": "Chimney Sweep",
@@ -551,9 +554,9 @@ class TestFindPayment:
         assert (found["kind"], found["auto"], found["transaction_id"]) == (
             "matched",
             False,
-            _current(bank),
+            bank,
         )
-        assert (Decimal(found["amount"]), found["payee"]) == (Decimal("-91.50"), "CTY PWR 0042")
+        assert (Decimal(found["amount"]), found["payee"]) == (Decimal("-91.50"), "City Power")
 
     def test_a_retried_link_changes_nothing_and_says_what_settled_it(
         self, seeded: TestClient, migrated_engine: Engine, pinned_clock: PinnedClock
@@ -573,7 +576,7 @@ class TestFindPayment:
                 "kind": "matched",
                 "auto": False,
                 "status": None,
-                "transaction_id": _current(bank),
+                "transaction_id": bank,
                 "date": today().isoformat(),
                 "amount": None,
                 "payee": None,
@@ -599,7 +602,7 @@ class TestFindPayment:
 
         refused = c.post(f"/expected/{schedule['late']}/link", json={"posted_id": bank})
         assert refused.status_code == 422, refused.text
-        assert "already has a live match" in refused.json()["detail"]
+        assert "settles expected" in refused.json()["detail"]
         assert _ok(c.get(f"/expected/{schedule['late']}"))["open"] is True
         # ...and the list it is picked from no longer offers the row.
         rows = _ok(c.get(f"/expected/{schedule['late']}/candidates", params={"days": 30}))["rows"]
@@ -1137,7 +1140,7 @@ class TestStaleAndRaces:
             assert (found["kind"], found["auto"], found["transaction_id"]) == (
                 "matched",
                 True,
-                _current(bank),
+                bank,
             )
         assert c.get(f"/expected/{late}/candidates").status_code == 409
         after = _row(late)
@@ -1259,7 +1262,7 @@ class TestStaleAndRaces:
         assert isinstance(error, expected.AlreadySettled)
         assert (error.resolution["kind"], str(error.resolution["transaction_id"])) == (
             "matched",
-            _current(bank),
+            live_revision_id(bank),
         )
         # The match stands; the skip did not overwrite the settlement.
         row = _row(str(late))

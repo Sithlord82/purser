@@ -1146,7 +1146,7 @@ def card_feed(clean_db: None, client: TestClient, monkeypatch: pytest.MonkeyPatc
     from purser.feed import service
     from tests.test_transfer_pair_suggestions import _categorize_rule
 
-    monkeypatch.setattr(service, "after_sync", lambda: None)
+    monkeypatch.setattr(service, "after_sync", lambda window: window.close())
     from tests.test_transfers import SETUP_TOKEN, Harness
 
     harness = Harness(client, monkeypatch)
@@ -1227,7 +1227,7 @@ class TestImportTimeAccountTarget:
         assert shaped.category_id == to_category.category_id
         assert shaped.applied == [to_category.id]
 
-    def test_sync_lands_the_row_and_the_pass_makes_the_transfer(
+    def test_the_rule_waits_for_the_second_banks_row(
         self, card_feed: Any, client: TestClient
     ) -> None:
         from tests.test_transfer_pair_suggestions import _categorize_pass
@@ -1238,7 +1238,14 @@ class TestImportTimeAccountTarget:
 
         (row,) = _rows(client, "assets.checking")
         assert row["is_transfer"] is False
-        assert _categorize_pass()["rule"] == 1
+        assert _categorize_pass()["rule"] == 0
+        assert not _rows(client, "liabilities.card")
+        harness.use_payload(
+            _card_payload(
+                [{**_AUTOPAY, "posted": _recent(3)}], [{**_PAYMENT, "posted": _recent(2)}]
+            )
+        )
+        harness.sync(connection_id)
         (row,) = _rows(client, "assets.checking")
         assert row["is_transfer"] is True
         assert row["transfer_account_path"] == "liabilities.card"
@@ -1336,15 +1343,15 @@ class TestImportTimeAccountTarget:
             if Decimal(r["amount"]) == Decimal("-250.00")
         ]
         assert row["category_path"] == "expenses.uncategorized"
-        assert _categorize_pass()["rule"] == 1
+        assert _categorize_pass()["rule"] == 0
         (row,) = [
             r
             for r in _rows(client, "assets.checking")
             if Decimal(r["amount"]) == Decimal("-250.00")
         ]
-        assert row["is_transfer"] is True
-        assert row["transfer_account_path"] == "liabilities.card"
-        assert self._hits(client, "autopay") == 1
+        assert row["is_transfer"] is False
+        assert row["category_path"] == "expenses.uncategorized"
+        assert self._hits(client, "autopay") == 0
 
     def test_payee_memory_under_recommend_the_pair_is_still_offered(
         self, card_feed: Any, client: TestClient

@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 
 import purser.db
 from tests.conftest import now, today
+from tests.revision_rows import exact_revision, live_revision_id, public_id
 from tests.test_matching import _expected, _imported
 from tests.test_mcp import LiveServer, _mcp_call
 from tests.test_transfer_link_window import _activate, _merged_into, _rule
@@ -386,8 +387,8 @@ class TestTheCard:
             Decimal("250.00"),
         ]
         for original in (out_id, in_id):
-            detail = _tx(client, original)
-            assert (detail["status"], detail["superseded_by"]) == ("void", merged_id)
+            detail = exact_revision(original)
+            assert (detail["status"], detail["superseded_by_transaction_id"]) == ("void", merged_id)
         # The pattern repeats (the earlier pair), as a register confirm says;
         # no rule card is filed (decision 241).
         assert body["transfer"]["repeats"] is True
@@ -425,7 +426,10 @@ class TestTheCard:
         assert _candidates(client) == []
         assert len(_event_keys(migrated_engine, "transfer.candidate")) == 1
         for row in (out_id, in_id):
-            assert (_tx(client, row)["status"], _tx(client, row)["superseded_by"]) == (
+            assert (
+                _tx(client, row)["status"],
+                exact_revision(row)["superseded_by_transaction_id"],
+            ) == (
                 "posted",
                 None,
             )
@@ -785,7 +789,7 @@ class TestSuppression:
     def test_an_automatic_conversion_never_links_a_rejected_pair(
         self, seeded: dict[str, str], client: TestClient, migrated_engine: Engine
     ) -> None:
-        """The AI classifier's and a rule's ``[account]`` conversion pairs
+        """The rule's ``[account]`` conversion pairs
         the way the auto-linker does, so it leaves a rejected counterpart
         alone — and since round 2 (item 6) it does not convert the row in
         place either: that would make it a transfer to the rejected side's
@@ -813,13 +817,16 @@ class TestSuppression:
         linked = client.patch(f"/transactions/{by_hand_out}", json={"category": f"[{CARD}]"})
 
         for row_id in (auto_out, auto_in):
-            assert (_tx(client, row_id)["status"], _tx(client, row_id)["superseded_by"]) == (
+            assert (
+                _tx(client, row_id)["status"],
+                exact_revision(row_id)["superseded_by_transaction_id"],
+            ) == (
                 "posted",
                 None,
             )
         assert _head(auto_out) == auto_out
         assert linked.status_code == 200, linked.text
-        assert _tx(client, by_hand_in)["superseded_by"] == linked.json()["id"]
+        assert exact_revision(by_hand_in)["superseded_by_transaction_id"] == linked.json()["id"]
 
     def test_a_rejected_pending_pair_stays_rejected_once_it_posts(
         self, seeded: dict[str, str], client: TestClient, migrated_engine: Engine
@@ -881,7 +888,7 @@ class TestExplicitMergesOfCorrectedRows:
 
         assert confirmed.status_code == 200, confirmed.text
         merged = confirmed.json()["merged_transaction_id"]
-        assert _merged_into(migrated_engine, in_head) == merged
+        assert _merged_into(migrated_engine, in_head) == live_revision_id(merged)
         assert _merged_into(migrated_engine, in_id) is None  # corrected, never merged
         _rebuild()
         assert _stored_balance(client, seeded[CHECKING]) == Decimal("-250.00")
@@ -908,28 +915,25 @@ class TestExplicitMergesOfCorrectedRows:
         )
 
         merged = confirmed["merged_transaction_id"]
-        assert _merged_into(migrated_engine, out_head) == merged
+        assert _merged_into(migrated_engine, out_head) == live_revision_id(merged)
         assert _merged_into(migrated_engine, out_id) is None
         _rebuild()
         assert _stored_balance(client, seeded[CHECKING]) == Decimal("-250.00")
         assert _stored_balance(client, seeded[CARD]) == Decimal("250.00")
 
-    def test_an_account_edit_of_a_corrected_original_is_refused(
+    def test_an_account_edit_of_a_corrected_original_uses_the_live_row(
         self, seeded: dict[str, str], client: TestClient, migrated_engine: Engine
     ) -> None:
-        """The register's '[account]' sugar would merge the corrected
-        original with its counterpart; it is refused like any other edit of
-        it, before the conversion looks for a counterpart."""
+        """The register's '[account]' edit links the current revision and the counterpart."""
         out_id, in_id = _pair(client, migrated_engine, "250.00", 3, 2)
         _categorize_rule(client, "web debit")
         _categorize_pass()
 
-        refused = client.patch(f"/transactions/{out_id}", json={"category": f"[{CARD}]"})
+        edited = client.patch(f"/transactions/{out_id}", json={"category": f"[{CARD}]"})
 
-        assert refused.status_code == 422, refused.text
-        assert "already corrected" in refused.text
-        assert _merged_into(migrated_engine, in_id) is None
-        assert _tx(client, _head(out_id))["category_path"] == "expenses.utilities"
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["id"] == out_id and edited.json()["is_transfer"]
+        assert _merged_into(migrated_engine, in_id) == live_revision_id(out_id)
 
     def test_a_conversion_refuses_a_corrected_original_before_it_pairs(
         self, seeded: dict[str, str], client: TestClient, migrated_engine: Engine
@@ -982,11 +986,11 @@ class TestOneForwardWalk:
 
         assert confirmed.status_code == 200, confirmed.text
         merged = confirmed.json()["merged_transaction_id"]
-        assert _merged_into(migrated_engine, posted_confirm) == merged
+        assert _merged_into(migrated_engine, posted_confirm) == live_revision_id(merged)
         assert rejected.status_code == 200, rejected.text
         assert _not_a_transfer(client, posted_reject, reject_in).json()["already_rejected"]
 
-    def test_a_merged_rows_id_is_not_followed_into_its_transfer(
+    def test_confirm_refuses_a_pair_already_linked_as_a_transfer(
         self, seeded: dict[str, str], client: TestClient, migrated_engine: Engine
     ) -> None:
         out_id, in_id = _pair(client, migrated_engine, "250.00", 3, 2)
@@ -1000,7 +1004,7 @@ class TestOneForwardWalk:
         )
 
         assert again.status_code == 422, again.text
-        assert "not matchable" in again.text
+        assert "single real-account leg" in again.text
 
 
 class TestUnlinkedBankLines:
@@ -1037,14 +1041,15 @@ class TestUnlinkedBankLines:
     ) -> None:
         clone_out, clone_in = self._corrected_and_linked_then_unlinked(client, migrated_engine)
         assert _tx(client, clone_out)["origin"] == "rule"
+        clone_out_revision = live_revision_id(clone_out)
         card_side = _imported(
             client, migrated_engine, CARD, "500.00", _ago(3), payee="TRANSFER FROM EVERYDAY"
         )
 
         assert _pass()["transfers_auto_linked"] == 1  # never the unlinked pair again
-        merged = _merged_into(migrated_engine, clone_out)
+        merged = _merged_into(migrated_engine, clone_out_revision)
         assert merged is not None and _merged_into(migrated_engine, card_side) == merged
-        assert _merged_into(migrated_engine, clone_in) is None
+        assert _merged_into(migrated_engine, _head(clone_in)) is None
 
         second = _imported(
             client, migrated_engine, CHECKING, "-500.00", _ago(2), payee="TRANSFER TO REWARDS"
@@ -1052,7 +1057,7 @@ class TestUnlinkedBankLines:
         # The merge's checking side is backed by the clone: the next real
         # -500.00 is never absorbed into it (it may pair elsewhere).
         assert _pass()["transfers_absorbed"] == 0
-        assert _tx(client, second)["superseded_by"] != merged
+        assert exact_revision(second)["superseded_by_transaction_id"] != merged
 
     def test_a_clone_of_a_replacement_gets_its_card(
         self, seeded: dict[str, str], client: TestClient, migrated_engine: Engine
@@ -1102,7 +1107,7 @@ class TestUnlinkedBankLines:
         _categorize_rule(client, "transfer to reserve")
         assert _categorize_pass()["rule"] == 1
         assert _pass()["transfers_absorbed"] == 1
-        assert _merged_into(migrated_engine, _head(out_id)) == transfer
+        assert _merged_into(migrated_engine, _head(out_id)) == live_revision_id(transfer)
         unlinked = client.post(f"/transactions/{transfer}/unlink-transfer")
         assert unlinked.status_code == 200, unlinked.text
         (clone,) = unlinked.json()["resurrected_ids"]
@@ -1112,7 +1117,7 @@ class TestUnlinkedBankLines:
         )
         assert _pass()["transfers_absorbed"] == 1
 
-        assert _merged_into(migrated_engine, real) == transfer
+        assert _merged_into(migrated_engine, real) == live_revision_id(transfer)
         assert _merged_into(migrated_engine, clone) is None
 
 
@@ -1221,7 +1226,7 @@ class TestRejectionsFollowTheBankLine:
         assert kept["snooze_until"] == snoozed.json()["suggestion"]["snooze_until"]
         assert (kept["draft"]["outgoing_id"], kept["draft"]["incoming_id"]) == (
             out_id,
-            _head(in_id),
+            in_id,
         )
         assert _event_keys(migrated_engine, "transfer.candidate") == [_key(out_id, in_id)]
         assert [c["suggestion_id"] for c in _candidates(client)] == [card["id"]]
@@ -1267,7 +1272,7 @@ class TestRejectionsFollowTheBankLine:
 
         assert accepted.status_code == 200, accepted.text
         merged = accepted.json()["transfer"]["merged_transaction_id"]
-        assert _merged_into(migrated_engine, in_head) == merged
+        assert _merged_into(migrated_engine, in_head) == live_revision_id(merged)
         assert _merged_into(migrated_engine, in_id) is None
         _rebuild()
         assert _stored_balance(client, seeded[CARD]) == Decimal("250.00")
@@ -1290,7 +1295,7 @@ class TestRejectionsFollowTheBankLine:
 
         assert stats["transfers_auto_linked"] == 0
         assert _merged_into(migrated_engine, _head(clone_out)) is None
-        assert _merged_into(migrated_engine, clone_in) is None
+        assert _merged_into(migrated_engine, _head(clone_in)) is None
 
 
 class TestRejectionsSurviveUnlinksAndGapImports:
@@ -1334,15 +1339,15 @@ class TestRejectionsSurviveUnlinksAndGapImports:
         }
         clone_out = clones[CHECKING] if detour == "outgoing" else out_id
         clone_in = clones[CARD] if detour == "incoming" else in_id
-        assert {clone_out, clone_in} != {out_id, in_id}  # a new id on one side
+        assert {clone_out, clone_in} == {out_id, in_id}
 
         projected = _activate(client, _rule(client, seeded))
         stats = _pass()
 
         assert projected == 0
         assert (stats["transfers_auto_linked"], stats["transfer_pair_cards_created"]) == (0, 0)
-        assert _merged_into(migrated_engine, clone_out) is None
-        assert _merged_into(migrated_engine, clone_in) is None
+        assert _merged_into(migrated_engine, _head(clone_out)) is None
+        assert _merged_into(migrated_engine, _head(clone_in)) is None
         assert all(
             {c["outgoing_id"], c["incoming_id"]} != {clone_out, clone_in}
             for c in _candidates(client)
@@ -1423,8 +1428,8 @@ class TestRejectionsSurviveUnlinksAndGapImports:
         assert later["transfers_auto_linked"] == 0
         for key in ("r-out", "r-in"):
             if f"{key}-posted" in ids:  # the reconcile step now supersedes the pending
-                pending = _tx(client, ids[key])
-                assert (pending["status"], pending["superseded_by"]) == (
+                pending = exact_revision(ids[key])
+                assert (pending["status"], pending["superseded_by_transaction_id"]) == (
                     "void",
                     ids[f"{key}-posted"],
                 )
@@ -1622,6 +1627,40 @@ class TestNotATransferBindsTheMachinePath:
         assert _stored_balance(client, seeded[CHECKING]) == Decimal("-500.00")
         assert _stored_balance(client, seeded[SAVINGS]) == Decimal("500.00")
 
+    def test_ai_category_correction_keeps_rejection_for_a_later_rule_in_the_same_pass(
+        self,
+        seeded: dict[str, str],
+        client: TestClient,
+        migrated_engine: Engine,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from purser import ai_providers
+        from tests.test_categorize import _ai_env
+
+        outgoing, incoming = _pair(
+            client, migrated_engine, "500.00", 3, 2, to=SAVINGS, out_status="pending"
+        )
+        assert _not_a_transfer(client, outgoing, incoming).status_code == 200
+        # The newest row's rule primes the rejection cache before AI
+        # categorization replaces the savings row.
+        _imported(client, migrated_engine, CHECKING, "-12.34", _ago(1), payee="EXAMPLE CARD DEBIT")
+        _categorize_rule(client, "example card debit", f"[{CARD}]")
+        _categorize_rule(client, "web debit", f"[{SAVINGS}]")
+        _ai_env(monkeypatch, "openai")
+
+        def suggest(*args: Any, **kwargs: Any) -> ai_providers.Suggestion:
+            answer = "expenses.utilities" if "REMITTANCE" in kwargs["payee"] else "transfer"
+            return ai_providers.Suggestion(answer, 0.99, "test-model")
+
+        monkeypatch.setattr(ai_providers, "suggest", suggest)
+        stats = _categorize_pass()
+
+        assert (stats["rule"], stats["ai"]) == (1, 1)
+        assert _head(incoming) != incoming
+        assert _tx(client, outgoing)["is_transfer"] is False
+        savings = client.get("/transactions", params={"account": SAVINGS}).json()["items"]
+        assert len(savings) == 1 and savings[0]["category_path"] == "expenses.utilities"
+
     def test_apply_history_skips_the_row_and_says_so(
         self, seeded: dict[str, str], client: TestClient, migrated_engine: Engine
     ) -> None:
@@ -1715,7 +1754,7 @@ class TestApplyHistoryAfterAnEarlierRow:
         shared = _imported(client, migrated_engine, SAVINGS, "500.00", _ago(4), payee=IN_TEXT)
         _categorize_rule(client, "web debit", f"[{SAVINGS}]")
         (rule,) = [r for r in client.get("/rules").json() if r["type"] == "categorize"]
-        monkeypatch.setattr(transfers, "machine_answer_refused", lambda *a, **k: False)
+        monkeypatch.setattr(transfers, "machine_answer_refusal", lambda *a, **k: None)
 
         applied = client.post(
             f"/rules/{rule['id']}/apply-history", json={"dry_run": False, "posted": "correct"}
@@ -1811,7 +1850,10 @@ class TestRejectedAbsorbs:
         stats = _pass()
 
         assert stats["transfers_absorbed"] == 0
-        assert (_tx(client, in_id)["status"], _tx(client, in_id)["superseded_by"]) == (
+        assert (
+            _tx(client, in_id)["status"],
+            exact_revision(in_id)["superseded_by_transaction_id"],
+        ) == (
             "posted",
             None,
         )
@@ -1866,7 +1908,10 @@ class TestAConvertedRowBacksItsOwnSide:
         second = self._second(client, migrated_engine)
 
         assert _pass()["transfers_absorbed"] == 0
-        assert (_tx(client, second)["status"], _tx(client, second)["superseded_by"]) == (
+        assert (
+            _tx(client, second)["status"],
+            exact_revision(second)["superseded_by_transaction_id"],
+        ) == (
             "posted",
             None,
         )
@@ -1889,7 +1934,7 @@ class TestAConvertedRowBacksItsOwnSide:
         second = self._second(client, migrated_engine)
 
         assert _pass()["transfers_absorbed"] == 0
-        assert _tx(client, second)["superseded_by"] is None
+        assert exact_revision(second)["superseded_by_transaction_id"] is None
         _categorize_rule(client, "transfer to reserve", f"[{SAVINGS}]")
         assert _categorize_pass()["rule"] == 1
         assert _head(second) not in (second, converted)  # a transfer of its own
@@ -1925,7 +1970,7 @@ class TestAConvertedRowBacksItsOwnSide:
         # the open side is offered, and the second row stays its own.
         assert _pass()["transfers_absorbed"] == 0
 
-        assert _tx(client, second)["superseded_by"] is None
+        assert exact_revision(second)["superseded_by_transaction_id"] is None
         offered = {frozenset((c["outgoing_id"], c["incoming_id"])) for c in _candidates(client)}
         assert frozenset((pending, counterpart)) in offered
         assert frozenset((second, counterpart)) in offered
@@ -1946,7 +1991,7 @@ class TestAConvertedRowBacksItsOwnSide:
         second = self._second(client, migrated_engine)
 
         assert _pass()["transfers_absorbed"] == 0
-        assert _tx(client, second)["superseded_by"] is None
+        assert exact_revision(second)["superseded_by_transaction_id"] is None
         assert _tx(client, pending)["status"] == "pending"
         _rebuild()
         assert _stored_balance(client, seeded[CHECKING]) == Decimal("-1000.00")
@@ -2060,7 +2105,7 @@ class TestSuppressionInsideThePairing:
         assert stats["transfers_auto_linked"] == 1  # the keyword pair, now free to form
         merged = _merged_into(migrated_engine, out_id)
         assert merged is not None
-        assert _merged_into(migrated_engine, brokerage_in) == merged
+        assert _merged_into(migrated_engine, brokerage_in) == live_revision_id(merged)
         assert _merged_into(migrated_engine, savings_in) is None
 
     def test_the_projected_count_is_still_the_linked_count(
@@ -2222,7 +2267,11 @@ class TestARowLockSerializesItsWriters:
         assert _stored_balance(client, seeded[CARD]) == Decimal("250.00")
 
     def test_the_categorize_pass_skips_a_row_a_merge_holds(
-        self, seeded: dict[str, str], client: TestClient, migrated_engine: Engine
+        self,
+        seeded: dict[str, str],
+        client: TestClient,
+        migrated_engine: Engine,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """The pass holds the balance watermark after its first write, so it
         never waits for a row (#824 round 5, the lock order in ``matching``):
@@ -2230,6 +2279,7 @@ class TestARowLockSerializesItsWriters:
         commits the row is merged, never corrected beside it."""
         from purser import categorize, matching
 
+        monkeypatch.setattr(categorize, "provider_ready", lambda _settings: False)
         out_id, in_id = _pair(client, migrated_engine, "250.00", 3, 2)
         _categorize_rule(client, "remittance")
         result: dict[str, Any] = {}
@@ -2558,12 +2608,16 @@ class TestCorrectedBankLines:
         heads = (_head(out_id), _head(in_id))
         assert heads != (out_id, in_id)
         (card,) = _cards(client, "open")
-        assert (card["draft"]["outgoing_id"], card["draft"]["incoming_id"]) == heads
-        assert [(c["outgoing_id"], c["incoming_id"]) for c in _candidates(client)] == [heads]
+        assert (card["draft"]["outgoing_id"], card["draft"]["incoming_id"]) == tuple(
+            map(public_id, heads)
+        )
+        assert [(c["outgoing_id"], c["incoming_id"]) for c in _candidates(client)] == [
+            tuple(map(public_id, heads))
+        ]
         accepted = _decide(client, card["id"], decision="accept")
         assert accepted.status_code == 200, accepted.text
         merged = accepted.json()["transfer"]["merged_transaction_id"]
-        assert _merged_into(migrated_engine, heads[0]) == merged
+        assert _merged_into(migrated_engine, heads[0]) == live_revision_id(merged)
         assert _stored_balance(client, seeded[CHECKING]) == Decimal("-250.00")
         assert _stored_balance(client, seeded[CARD]) == Decimal("250.00")
 
@@ -2612,8 +2666,8 @@ class TestCorrectedBankLines:
 
         assert stats["transfers_absorbed"] == 0
         assert _tx(client, second)["status"] == "posted"
-        assert _tx(client, second)["superseded_by"] is None
-        assert _merged_into(migrated_engine, in_id) == merged
+        assert exact_revision(second)["superseded_by_transaction_id"] is None
+        assert _merged_into(migrated_engine, in_id) == live_revision_id(merged)
         _rebuild()
         assert _stored_balance(client, seeded[CHECKING]) == Decimal("-1000.00")
         assert _stored_balance(client, seeded[SAVINGS]) == Decimal("500.00")
@@ -2631,9 +2685,8 @@ class TestAnExplicitCounterpartReadsTheLineage:
     ) -> None:
         out_id = _imported(client, migrated_engine, CHECKING, "-500.00", _ago(3), payee=OUT_TEXT)
         in_id = _imported(client, migrated_engine, SAVINGS, "500.00", _ago(2), payee=IN_TEXT)
-        # No category of its own: a hand entry naming one would give it to
-        # the bank row it settles (decision 177), leaving the categorize pass
-        # nothing to correct.
+        # No category of its own and the same payee, so the categorize pass
+        # writes the first correction of the bank row.
         refund = client.post(
             "/transactions",
             json={
@@ -2641,7 +2694,7 @@ class TestAnExplicitCounterpartReadsTheLineage:
                 "category": "expenses.uncategorized",
                 "amount": "500.00",
                 "date": _ago(2).isoformat(),
-                "payee": "City Utilities",
+                "payee": IN_TEXT,
                 "status": "expected",
             },
         )
@@ -2680,8 +2733,8 @@ class TestThePersonsCategory:
         _categorize_rule(client, "remittance", f"[{CHECKING}]")
         assert _categorize_pass()["rule"] == 1
 
-        kept = _tx(client, persons)
-        assert (kept["status"], kept["superseded_by"]) == ("posted", None)
+        kept = exact_revision(live_revision_id(persons))
+        assert (kept["status"], kept["superseded_by_transaction_id"]) == ("posted", None)
         assert kept["category_path"] == "expenses.utilities"
         # The savings row became a transfer of its own instead (in place:
         # a reversal + a transfer-shaped replacement).
@@ -2713,7 +2766,7 @@ class TestThePersonsCategory:
 
         assert _pass()["transfers_auto_linked"] == 1
 
-        merged = _merged_into(migrated_engine, persons)
+        merged = _merged_into(migrated_engine, _head(persons))
         assert merged is not None and _merged_into(migrated_engine, in_id) == merged
 
 
@@ -2891,7 +2944,7 @@ class TestOverMcp:
 
         assert accepted["status"] == "accepted", accepted
         merged_id = accepted["transfer"]["merged_transaction_id"]
-        assert _tx(client, accept_in)["superseded_by"] == merged_id
+        assert exact_revision(accept_in)["superseded_by_transaction_id"] == merged_id
         assert "suggestion_id" not in accepted["transfer"]  # no rule card (decision 241)
         assert rejected["status"] == "rejected", rejected
         assert "transfer" not in rejected
@@ -2987,7 +3040,7 @@ class TestCardConfirmProperty:
                         " JOIN accounts a ON a.id = p.account_id"
                         " WHERE p.transaction_id = :t GROUP BY a.path"
                     ),
-                    {"t": merged_id},
+                    {"t": live_revision_id(merged_id)},
                 ).all()
             }
             unbalanced = conn.execute(
@@ -3002,7 +3055,7 @@ class TestCardConfirmProperty:
         assert sum(legs.values(), Decimal(0)) == 0
         assert unbalanced == 0
         for original in (out_id, in_id):
-            assert _tx(client, original)["superseded_by"] == merged_id
+            assert exact_revision(original)["superseded_by_transaction_id"] == merged_id
 
 
 # --------------------------------------------------------------------------

@@ -32,6 +32,7 @@ from purser import (
     matching,
     merges,
     splits,
+    transaction_identity,
     transfers,
     voids,
 )
@@ -60,6 +61,7 @@ class EditLine(BaseModel):
     category: str
     amount: Decimal = Field(decimal_places=4, max_digits=20)
     memo: str | None = Field(default=None, max_length=splits.MAX_MEMO_CHARS)
+    takes_difference: bool | None = None
     backing_ids: list[UID] = Field(default_factory=list, max_length=splits.MAX_BACKING_ROWS)
 
 
@@ -113,6 +115,7 @@ def _snapshot(row: Transaction) -> dict[str, Any]:
                 "amount": str(p.amount),
                 "currency": p.currency.strip(),
                 "memo": p.memo,
+                "takes_difference": p.takes_difference,
             }
             for p in sorted(row.postings, key=lambda p: p.id)
         ],
@@ -500,6 +503,8 @@ def _postings(
     amt = core.quantize(edit.amount if edit.amount is not None else own.amount)
     currency = own.currency.strip()
     if edit.lines is not None:
+        if sum(bool(line.takes_difference) for line in edit.lines) > 1:
+            raise ledger.LedgerError("choose one category line to take the difference")
         requested = []
         for n, line in enumerate(edit.lines):
             ref = core.parse_transfer_target(line.category)
@@ -514,6 +519,8 @@ def _postings(
             ledger.check_category_currency(currency, target)
             if target.id == own.account_id or not line.amount:
                 raise ledger.LedgerError("a split line must be nonzero and name another account")
+            if line.takes_difference and ref:
+                raise ledger.LedgerError("only a category line takes the difference")
             if line.backing_ids and not ref:
                 raise ledger.LedgerError("only account lines have backing")
             key = impact.keep_lines.get(n)
@@ -524,7 +531,13 @@ def _postings(
             ):
                 target = ledger.split_clearing_account(session)
             requested.append(
-                core.PostingSpec(target.id, -core.quantize(line.amount), currency, line.memo)
+                core.PostingSpec(
+                    target.id,
+                    -core.quantize(line.amount),
+                    currency,
+                    line.memo,
+                    bool(line.takes_difference),
+                )
             )
         specs = [core.PostingSpec(own.account_id, amt, currency), *requested]
         if not core.is_balanced(specs):
@@ -909,6 +922,7 @@ def _run(
     token: ApiToken,
     *,
     approved: str | None,
+    public_hash: str | None = None,
     remove_matches: bool,
     retry: UID | None,
 ) -> dict[str, Any]:
@@ -939,7 +953,7 @@ def _run(
         display.append({**snapshot, "postings": shown})
     removal = [impact.remove[i] for i in sorted(impact.remove)]
     accounts = _edit_accounts(session, rows, edit)
-    request_hash = digest([anchor, edit.model_dump(mode="json", exclude_unset=True)])
+    request_hash = public_hash or digest([anchor, edit.model_dump(mode="json", exclude_unset=True)])
     if approved is not None and removal and not remove_matches:
         raise StaleEdit("confirm Remove match and save edit to apply this preview")
     created: list[Transaction] = []
@@ -1049,11 +1063,45 @@ def _savepoint(session: Session, *, trial: bool = False) -> Iterator[None]:
             session.info.update(state)
 
 
+def _public_request(
+    session: Session, anchor: UID, edit: HistoricalEditIn
+) -> tuple[UID, HistoricalEditIn]:
+    """Resolve only the inputs entering the reviewed operation."""
+    ids = {anchor, *edit.source_ids}
+    backings = {row for line in edit.lines or () for row in line.backing_ids}
+    exact = transaction_identity.resolve_many(session, ids)
+    bank = transaction_identity.resolve_many(session, backings, role="backing")
+    if ids - exact.keys() or backings - bank.keys():
+        raise ledger.NotFoundError("a transaction named in the edit no longer exists")
+    updates: dict[str, Any] = {}
+    if "source_ids" in edit.model_fields_set:
+        updates["source_ids"] = [exact[row] for row in edit.source_ids]
+    if edit.lines is not None:
+        updates["lines"] = [
+            line.model_copy(update={"backing_ids": [bank[row] for row in line.backing_ids]})
+            if line.backing_ids
+            else line
+            for line in edit.lines
+        ]
+    return exact[anchor], edit.model_copy(update=updates)
+
+
 def preview(
     session: Session, anchor: UID, edit: HistoricalEditIn, token: ApiToken
 ) -> dict[str, Any]:
+    request_hash = digest([anchor, edit.model_dump(mode="json", exclude_unset=True)])
+    anchor, edit = _public_request(session, anchor, edit)
     with _savepoint(session, trial=True), balances.suspend_marks(session):
-        return _run(session, anchor, edit, token, approved=None, remove_matches=False, retry=None)
+        return _run(
+            session,
+            anchor,
+            edit,
+            token,
+            approved=None,
+            remove_matches=False,
+            retry=None,
+            public_hash=request_hash,
+        )
 
 
 def apply(
@@ -1077,6 +1125,11 @@ def apply(
         ):
             raise StaleEdit("this retry key was used for another correction")
         return dict(record.result["response"])
+    request_hash = digest([anchor, edit.model_dump(mode="json", exclude_unset=True)])
+    original_sources = {anchor, *edit.source_ids}
+    anchor, edit = _public_request(session, anchor, edit)
+    if len(original_sources) > len({anchor, *edit.source_ids}):
+        raise StaleEdit("this preview changed; review the edit again")
     with _savepoint(session):
         return _run(
             session,
@@ -1086,6 +1139,7 @@ def apply(
             approved=approved,
             remove_matches=remove_matches,
             retry=retry,
+            public_hash=request_hash,
         )
 
 
@@ -1348,6 +1402,7 @@ def edit_settled_split(
             "category": line.target,
             "amount": core.quantize(line.amount),
             "memo": line.memo,
+            "takes_difference": line.takes_difference,
         }
         if line.backing_supplied or line.backing_ids:
             heads = lineage.current_rows(session, line.backing_ids)
@@ -1370,6 +1425,7 @@ def edit_settled_split(
         left["target"] == right.category
         and left["amount"] == right.amount
         and (left["memo"] or None) == (right.memo or None)
+        and left["takes_difference"] == bool(right.takes_difference)
         and (
             "backing_ids" not in right.model_fields_set
             or set(left.get("backing_ids", [])) == set(right.backing_ids)

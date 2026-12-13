@@ -5,7 +5,7 @@
  * payee text (#1186, decision 224), with a preview of the account's recent
  * bank descriptions and which of them the rule takes. */
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, errorDetail } from "../../lib/api";
 import { formatDate } from "../../lib/dates";
@@ -73,6 +73,7 @@ type FormState = {
   ends: "never" | "on";
   ends_on: string;
   date_type: "fixed" | "estimated";
+  autoEnter: boolean;
   amount_type: "fixed" | "estimated";
   estimate_basis: "last" | "rolling_avg_3" | "rolling_avg_12" | "counterparty_balance";
   amount: string;
@@ -139,6 +140,7 @@ function initialForm(accounts: AccountOut[], existing?: ScheduleOut, accountPath
     ends: existing?.ends_on ? "on" : "never",
     ends_on: existing?.ends_on ?? "",
     date_type: existing?.date_type ?? "fixed",
+    autoEnter: existing?.autopost_policy !== "wait_for_match",
     amount_type: (existing?.amount_type as "fixed" | "estimated") ?? "fixed",
     estimate_basis: (existing?.estimate_basis as FormState["estimate_basis"]) ?? "rolling_avg_3",
     amount: existing?.amount ?? "",
@@ -244,14 +246,23 @@ export default function ScheduleForm({
   const [error, setError] = useState<string | null>(null);
   // Split lines (#1079): kept beside the form's fields, sent with them.
   const [lines, setLines] = useState<LinesState>(() => ({
-    lines: (existing?.lines ?? []).map((l) => ({
+    lines: (existing?.lines ?? []).map((l, index, all) => ({
       category: l.category ?? "",
       amount: moneyEditText(l.amount),
       memo: l.memo ?? "",
+      fromLoanTerms: l.from_loan_terms,
+      takesDifference: l.takes_difference || (
+        existing?.on_difference === "line" &&
+        !!existing.difference_target &&
+        !l.category?.startsWith("[") &&
+        !all.some((item) => item.takes_difference) &&
+        index === all.findIndex((item) => item.category === existing.difference_target)
+      ),
     })),
     on_difference: existing?.on_difference ?? "line",
     difference_target: existing?.difference_target ?? "",
   }));
+  const originalLines = useRef(lines);
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     setForm((f) => {
       const next = { ...f, [key]: value };
@@ -311,6 +322,7 @@ export default function ScheduleForm({
         ...cadence,
         dtstart: form.dtstart || null,
         date_type: form.date_type,
+        autopost_policy: form.autoEnter ? "auto_post" as const : "wait_for_match" as const,
         amount_type: form.amount_type,
         amount: form.amount === "" ? null : form.amount,
         category: isTransfer || form.target === "" ? null : form.target,
@@ -328,8 +340,8 @@ export default function ScheduleForm({
         match_days: form.match_days,
         payee_match: form.payee_match,
         payee_match_text: payeeRule ? form.payee_match_text.trim() : null,
-        // A transfer schedule has no lines (#1079); a flat one sends its own.
-        ...(isTransfer ? {} : linesBody(lines)),
+        // An unrelated edit can keep the lines already saved on the schedule.
+        ...(isTransfer || (existing && lines === originalLines.current) ? {} : linesBody(lines)),
         // Statement-cycle sizing (#674) only on a payment to a card; all three null
         // turns it off on an edit.
         ...(card
@@ -358,8 +370,6 @@ export default function ScheduleForm({
           account: form.account,
           payee: payee || null,
           memo: memo || null,
-          // Stored, never enacted (amount_match and the household's auto_match decide): the default.
-          autopost_policy: "wait_for_match",
           propose: false,
         };
         const { error: err } = await api.POST("/schedules", { body });
@@ -584,6 +594,16 @@ export default function ScheduleForm({
             </p>
           )}
         </div>
+
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            className="size-4"
+            checked={form.autoEnter}
+            onChange={(e) => set("autoEnter", e.target.checked)}
+          />
+          Enter automatically on the due date
+        </label>
 
         <div>
           <Label htmlFor={field("amount_type")}>Amount</Label>

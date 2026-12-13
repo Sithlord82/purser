@@ -17,6 +17,7 @@ from hypothesis import strategies as st
 from sqlalchemy import Engine, select, text
 
 from tests.conftest import reset_db, today
+from tests.revision_rows import exact_revision, live_revision_id, public_id
 from tests.test_hand_entry_settlement import (
     CHECKING,
     DINING,
@@ -61,6 +62,7 @@ def _schedule(
     }
     if counterparty is not None:
         body["counterparty_account"] = counterparty
+        body["autopost_policy"] = "wait_for_match"
     else:
         body["category"] = category
     resp = client.post("/schedules", json=body, headers=headers or {})
@@ -101,8 +103,9 @@ def _settle(
             headers=headers or {},
         )
         assert resp.status_code == 200, resp.text
-    assert _detail(client, occurrence)["status"] == "void"
-    return _match_of(occurrence)
+    revision = live_revision_id(occurrence, role="occurrence")
+    assert exact_revision(revision)["status"] == "void"
+    return _match_of(revision)
 
 
 def _match_of(expected: str) -> str:
@@ -180,13 +183,14 @@ class TestTheBankRowTakesTheSchedulesCategory:
 
         _settle(client, path, occurrence, bank)
 
-        head = _detail(client, _head(bank))
+        head = exact_revision(_head(bank))
         assert head["category_path"] == UTILITIES
-        original = _detail(client, bank)
-        for field in ("date", "payee", "description"):
+        original = exact_revision(bank)
+        for field in ("date", "description"):
             assert head[field] == original[field], field
+        assert head["payee"] == "City Power Co"
         (row,) = _register(client)
-        assert row["id"] == head["id"]
+        assert row["id"] == bank
         assert row["needs_review"] is False
         assert row["category_source"] == "schedule"
         if status == "pending":
@@ -195,9 +199,10 @@ class TestTheBankRowTakesTheSchedulesCategory:
             assert head["id"] != bank and head["reverses_id"] is not None
         snapshot = _posted_snapshot()
         assert all(snapshot[k] == v for k, v in before_posted.items())
-        assert _balances(client) == before_balances
+        assert before_balances[CHECKING] == Decimal("-84")
+        assert _balances(client) == {**before_balances, CHECKING: Decimal("-42")}
         _assert_zero_sum()
-        assert _detail(client, occurrence)["superseded_by"] == bank
+        assert exact_revision(occurrence)["superseded_by_transaction_id"] == bank
 
     def test_the_audit_names_the_schedule_the_occurrence_and_who_confirmed(
         self, seeded: None, client: TestClient
@@ -365,7 +370,7 @@ class TestUndoRestoresTheCategory:
 
         assert _live_postings(bank) == before
         assert _balances(client) == balances
-        (row,) = [r for r in _register(client) if r["status"] != "expected"]
+        (row,) = [r for r in _register(client) if r["id"] == public_id(bank)]
         assert row["category_path"] == DINING
         assert row["category_source"] == "rule"
         _assert_zero_sum()
@@ -385,7 +390,7 @@ class TestUndoRestoresTheCategory:
         bank = _bank_for_today()
         match_id = _settle(client, "auto", occurrence, bank)
         _unmatch(client, match_id)
-        (row,) = [r for r in _register(client) if r["status"] != "expected"]
+        (row,) = [r for r in _register(client) if r["id"] == public_id(bank)]
         assert row["category_path"] == UNCATEGORIZED
         assert row["needs_review"] is True
         assert row["category_source"] not in ("schedule", "hand_entry", "person")
@@ -430,7 +435,7 @@ class TestUndoRestoresTheCategory:
         assert _register(client)[0]["category_source"] == "schedule"
         _unmatch(client, match_id)
         assert _posted_snapshot() == before
-        (row,) = [r for r in _register(client) if r["status"] != "expected"]
+        (row,) = [r for r in _register(client) if r["id"] == public_id(bank)]
         assert row["category_source"] == "rule"
         with _session() as session:
             head = session.get(Transaction, uuid.UUID(_head(bank)))
@@ -502,7 +507,7 @@ class TestUndoRestoresTheCategory:
         assert _detail(client, _head(posted))["category_path"] == UTILITIES
         _unmatch(client, match_id)
         assert _detail(client, _head(posted))["category_path"] == UNCATEGORIZED
-        assert _balances(client) == before
+        assert _balances(client) == {**before, CHECKING: before[CHECKING] - Decimal("42")}
         _assert_zero_sum()
 
     def test_settle_undo_settle_undo_on_a_posted_row(
@@ -520,7 +525,7 @@ class TestUndoRestoresTheCategory:
         _unmatch(client, second)
         assert _live_postings(bank) == before
         assert _balances(client) == balances
-        (row,) = [r for r in _register(client) if r["status"] != "expected"]
+        (row,) = [r for r in _register(client) if r["id"] == public_id(bank)]
         assert row["category_source"] == "rule"
         _assert_zero_sum()
 
@@ -555,7 +560,7 @@ class TestUndoRestoresTheCategory:
         reopened = _unmatch(client, match_id)
         stats = client.post("/matching/run").json()
         assert stats["auto_matched"] == 1, stats
-        assert _detail(client, reopened)["status"] == "void"
+        assert exact_revision(live_revision_id(reopened, role="occurrence"))["status"] == "void"
         assert _detail(client, _head(bank))["category_path"] == UTILITIES
         _assert_zero_sum()
 
@@ -627,9 +632,8 @@ def test_settling_and_undoing_keeps_the_ledger(
     status: str,
     size: Decimal,
 ) -> None:
-    """Every real balance is unchanged by the settle and by its undo, the
-    undo gives the bank line back its exact postings, postings sum to zero
-    throughout, and settling twice changes nothing."""
+    """Settlement removes the counted estimate. Undo restores the opening
+    balances and the bank line's exact postings. All postings stay balanced."""
     from tests.conftest import ADMIN_SETUP
 
     reset_db(migrated_engine)
@@ -650,7 +654,7 @@ def test_settling_and_undoing_keeps_the_ledger(
 
     match_id = _settle(client, "manual", entry, bank)
     _assert_zero_sum()
-    assert _balances(client) == before_balances
+    assert _balances(client) == {**before_balances, CHECKING: before_balances[CHECKING] + size}
     settled = _posted_snapshot()
     client.post("/matching/run")
     assert _posted_snapshot() == settled
@@ -703,7 +707,7 @@ class TestMatchingAfterTheSync:
 
         assert order == ["matching", "categorize"]
         assert seen["category"] == UTILITIES
-        assert _detail(client, occurrence)["status"] == "void"
+        assert exact_revision(occurrence)["status"] == "void"
         assert _detail(client, bank)["category_path"] == UTILITIES
 
 

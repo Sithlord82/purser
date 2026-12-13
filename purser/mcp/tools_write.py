@@ -6,6 +6,8 @@ call. Registered on import.
 """
 
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date as date_type
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
@@ -13,8 +15,10 @@ from typing import Any, Literal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from purser import transaction_identity
+from purser.admin import security
 from purser.mcp import asking
-from purser.mcp._registry import _amount, _principal, _run, _token_row, audited_tool
+from purser.mcp._registry import Principal, _amount, _principal, _run, _token_row, audited_tool
 from purser.models import Schedule, Suggestion
 from purser.privacy import NOTHING, Emits
 
@@ -123,16 +127,22 @@ async def update_transaction(
 
         principal = _principal()
         token = _token_row(session, principal)
-        tx = ledger_service.update_transaction(
+        supplied = uuid.UUID(transaction_id)
+        tx = transaction_identity.write(
             session,
-            tx_id=uuid.UUID(transaction_id),
-            token=token,
-            amount=Decimal(amount) if amount else None,
-            category_ref=category,
-            payee_name=payee,
-            description=description,
-            account_ref=account,
-            securities_trade=securities_trade,
+            supplied,
+            lambda exact: ledger_service.update_transaction(
+                session,
+                tx_id=exact,
+                token=token,
+                amount=Decimal(amount) if amount else None,
+                category_ref=category,
+                payee_name=payee,
+                description=description,
+                account_ref=account,
+                securities_trade=securities_trade,
+                addressed_as=supplied,
+            ),
         )
         out: dict[str, Any] = {
             "id": str(tx.id),
@@ -166,7 +176,8 @@ async def void_transaction(
     loan payment that includes it), or another reason (reason=other with a
     note). The row is corrected to zero: it stays in the ledger as history
     and a sync never brings it back. A pending row may be voided with no
-    reason; an expected row is skipped (prefer skip_instance).
+    reason. An expected entry or one still waiting for its bank row is
+    skipped without a reason (prefer skip_instance for a schedule).
 
     Void only a row that should not exist at all. A row in the wrong category
     is recategorized (update_transaction); never void a row to hide a balance
@@ -183,25 +194,37 @@ async def void_transaction(
 
         principal = _principal()
         token = _token_row(session, principal)
-        target = uuid.UUID(transaction_id)
+        supplied = uuid.UUID(transaction_id)
         if restore:
             if reason is not None or duplicate_of is not None or note is not None:
                 raise ValueError("restore takes only transaction_id (and dry_run)")
-            restored = voids.restore(session, tx_id=target, token=token, dry_run=dry_run)
+            restored = transaction_identity.write(
+                session,
+                supplied,
+                lambda exact: voids.restore(session, tx_id=exact, token=token, dry_run=dry_run),
+                role="restore",
+            )
             return {
                 "result": "would restore" if dry_run else "restored",
-                "transaction_id": transaction_id,
+                "transaction_id": str(restored.original_id),
                 "restored_id": str(restored.restored_id) if restored.restored_id else None,
                 "void_id": str(restored.void_id),
             }
-        outcome = voids.void(
+        outcome = transaction_identity.write(
             session,
-            tx_id=target,
-            token=token,
-            reason=reason,
-            duplicate_of=uuid.UUID(duplicate_of) if duplicate_of else None,
-            note=note,
-            dry_run=dry_run,
+            supplied,
+            lambda exact: voids.void(
+                session,
+                tx_id=exact,
+                token=token,
+                reason=reason,
+                duplicate_of=transaction_identity.resolve(session, uuid.UUID(duplicate_of))
+                if duplicate_of
+                else None,
+                note=note,
+                dry_run=dry_run,
+                addressed_as=supplied,
+            ),
         )
         if outcome.prior_status == "expected":
             result = "would skip" if dry_run else "skipped"
@@ -239,7 +262,9 @@ def _decimal_arg(value: str | None, name: str) -> Decimal | None:
         raise LedgerError(f"{name} must be a decimal string, e.g. 25.00") from exc
 
 
-def _split_lines_arg(lines: list[dict[str, Any]]) -> list[Any]:
+def _split_lines_arg(
+    session: Session, lines: list[dict[str, Any]], *, schedule: bool = False
+) -> list[Any]:
     from purser import splits
     from purser.ledger import LedgerError
 
@@ -251,9 +276,16 @@ def _split_lines_arg(lines: list[dict[str, Any]]) -> list[Any]:
     for i, line in enumerate(lines):
         if not isinstance(line, dict) or "category" not in line or "amount" not in line:
             raise LedgerError(f"line {i + 1}: give category and amount")
-        unknown = set(line) - {"category", "amount", "memo", "backing_ids"}
+        allowed = {"category", "amount", "memo", "backing_ids", "takes_difference"}
+        if schedule:
+            allowed.add("from_loan_terms")
+        unknown = set(line) - allowed
         if unknown:
             raise LedgerError(f"line {i + 1}: unknown keys {', '.join(sorted(unknown))}")
+        if not isinstance(line.get("takes_difference", False), bool):
+            raise LedgerError(f"line {i + 1}: takes_difference is true or false")
+        if not isinstance(line.get("from_loan_terms", False), bool):
+            raise LedgerError(f"line {i + 1}: from_loan_terms is true or false")
         raw_backing = line.get("backing_ids") or []
         if not isinstance(raw_backing, list) or len(raw_backing) > splits.MAX_BACKING_ROWS:
             raise LedgerError(
@@ -263,18 +295,21 @@ def _split_lines_arg(lines: list[dict[str, Any]]) -> list[Any]:
             raise LedgerError(f"line {i + 1}: memo is text")
         try:
             amount = Decimal(str(line["amount"]))
-            backing = tuple(uuid.UUID(str(b)) for b in raw_backing)
+            backing = tuple(uuid.UUID(str(row)) for row in raw_backing)
         except (InvalidOperation, ValueError) as exc:
             raise LedgerError(f"line {i + 1}: {exc}") from exc
         if not amount.is_finite():
             raise LedgerError(f"line {i + 1}: amount must be a finite number")
+        resolved = transaction_identity.resolve_many(session, backing, role="backing")
         out.append(
             splits.LineInput(
                 target=str(line["category"]),
                 amount=amount,
                 memo=line.get("memo"),
-                backing_ids=backing,
+                backing_ids=tuple(resolved.get(row, row) for row in backing),
                 backing_supplied="backing_ids" in line,
+                takes_difference=line.get("takes_difference", False),
+                from_loan_terms=line.get("from_loan_terms", False),
             )
         )
     return out
@@ -291,6 +326,8 @@ def _split_out(session: Session, result: dict[str, Any], tx_id: str) -> dict[str
         item: dict[str, Any] = {"category": line["target"], "amount": _amount(line["amount"])}
         if line.get("memo"):
             item["memo"] = line["memo"]
+        if line.get("takes_difference"):
+            item["takes_difference"] = True
         if line["kind"] == "account":
             item["backing_ids"] = line.get("backing_ids", [])
             if not item["backing_ids"]:
@@ -347,10 +384,15 @@ async def split_transaction(
     when certain (one exact row) or offers as a split_backing suggestion;
     several entries for one row is merge_split_entries. The result lists,
     for each waiting account line, exact-amount candidates. The row keeps
-    the bank's amount; a posted row becomes a reversal + replacement
-    (transaction_id in the result is the new row), a pending one you
-    entered changes in place, and the bank's pending row is refused until
-    it posts. Edits keep compatible settled lines. Changing a settled leg
+    the bank's amount and transaction ID. A posted row becomes a reversal
+    and replacement. A pending split changes in place. Account lines can
+    clear on their own account before or after the main row. A split on a
+    pending row carries only when Purser links the posted row to it. A
+    matched manual transaction's lines carry. Set takes_difference=true
+    on one category line to assign any difference to it. The default uses
+    the largest category line in the transaction's direction. Account lines
+    keep their amounts and clearing state. Edits keep compatible settled lines.
+    Changing a settled leg
     requires a reviewed historical edit through REST, or unmerging first.
     dry_run=true validates and writes nothing. A split is never a transfer;
     unsplit_transaction removes it."""
@@ -359,12 +401,17 @@ async def split_transaction(
         from purser import splits
 
         principal = _principal()
-        result = splits.split_transaction(
+        token = _token_row(session, principal)
+        result = transaction_identity.write(
             session,
-            tx_id=uuid.UUID(transaction_id),
-            lines=_split_lines_arg(lines),
-            token=_token_row(session, principal),
-            dry_run=dry_run,
+            uuid.UUID(transaction_id),
+            lambda exact: splits.split_transaction(
+                session,
+                tx_id=exact,
+                lines=_split_lines_arg(session, lines),
+                token=token,
+                dry_run=dry_run,
+            ),
         )
         out = _split_out(session, result, result["transaction_id"])
         if dry_run:
@@ -381,19 +428,20 @@ async def unsplit_transaction(
     """Remove a split (write scope): the row goes back to a single category —
     category, else the uncategorized placeholder. Refused while a merge
     settles one of its lines (unmerge first). A posted split becomes a
-    reversal + replacement (transaction_id is the new row). dry_run=true
+    reversal and replacement under the same transaction ID. dry_run=true
     writes nothing."""
 
     def op(session: Session) -> dict[str, Any]:
         from purser import splits
 
         principal = _principal()
-        result = splits.unsplit_transaction(
+        token = _token_row(session, principal)
+        result = transaction_identity.write(
             session,
-            tx_id=uuid.UUID(transaction_id),
-            token=_token_row(session, principal),
-            category_ref=category,
-            dry_run=dry_run,
+            uuid.UUID(transaction_id),
+            lambda exact: splits.unsplit_transaction(
+                session, tx_id=exact, token=token, category_ref=category, dry_run=dry_run
+            ),
         )
         out = _split_out(session, result, result["transaction_id"])
         if dry_run:
@@ -413,7 +461,7 @@ _MERGE_EMITS = Emits(
 )
 
 
-def _entries_arg(entries: list[dict[str, Any]]) -> list[Any]:
+def _entries_arg(session: Session, entries: list[dict[str, Any]]) -> list[Any]:
     from purser import merges
     from purser.ledger import LedgerError
 
@@ -430,7 +478,12 @@ def _entries_arg(entries: list[dict[str, Any]]) -> list[Any]:
         if line is not None and (not isinstance(line, int) or line < 1):
             raise LedgerError(f"entry {i + 1}: line counts from 1")
         try:
-            out.append(merges.EntryRef(uuid.UUID(str(entry["transaction_id"])), line))
+            out.append(
+                merges.EntryRef(
+                    transaction_identity.resolve(session, uuid.UUID(str(entry["transaction_id"]))),
+                    line,
+                )
+            )
         except ValueError as exc:
             raise LedgerError(f"entry {i + 1}: {exc}") from exc
     return out
@@ -469,6 +522,25 @@ def _merge_out(result: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+@contextmanager
+def _merge_access(principal: Principal, *, dry_run: bool) -> Iterator[bool]:
+    from purser.ledger import LedgerError
+
+    can_read = security.can_read(list(principal.scopes))
+    if dry_run and not can_read:
+        raise LedgerError("Previewing a merge requires read scope")
+    try:
+        yield can_read
+    except LedgerError as exc:
+        if not can_read:
+            raise LedgerError("Could not apply the merge change") from exc
+        raise
+
+
+def _merge_receipt(result: dict[str, Any]) -> dict[str, Any]:
+    return {"merge_id": str(result["merge_id"]), "unmerged": result.get("unmerged", False)}
+
+
 @audited_tool(kind="write", entity="merge", scope="write", emits=_MERGE_EMITS)
 async def merge_split_entries(
     entries: list[dict[str, Any]],
@@ -495,8 +567,9 @@ async def merge_split_entries(
     must be equal exactly. The rows become the record in the account's
     register, on the bank's dates, listing what they cover; balances,
     income and spending do not change. Ask the person before merging
-    entries they did not name; dry_run=true shows the merge and writes
-    nothing. unmerge undoes it exactly. For one entry and one row,
+    entries they did not name. dry_run=true requires read scope and writes
+    nothing. A write-only caller receives a merge receipt. unmerge undoes
+    it exactly. For one entry and one row,
     create_rule, link_earlier and confirm_links make the transfer_link rule
     that settles entries like it on its own, as confirm_transfer does."""
 
@@ -505,21 +578,24 @@ async def merge_split_entries(
         from purser.ledger import LedgerError
 
         principal = _principal()
-        try:
-            rows = [uuid.UUID(str(r)) for r in row_ids]
-        except ValueError as exc:
-            raise LedgerError(f"row_ids: {exc}") from exc
-        result, outcome = link_rules.merge(
-            session,
-            entries=_entries_arg(entries),
-            row_ids=rows,
-            account_ref=account,
-            token=_token_row(session, principal),
-            dry_run=dry_run,
-            create_rule=create_rule,
-            link_earlier=link_earlier,
-            confirm_links=confirm_links,
-        )
+        with _merge_access(principal, dry_run=dry_run) as can_read:
+            try:
+                rows = [transaction_identity.resolve(session, uuid.UUID(str(r))) for r in row_ids]
+            except ValueError as exc:
+                raise LedgerError(f"row_ids: {exc}") from exc
+            result, outcome = link_rules.merge(
+                session,
+                entries=_entries_arg(session, entries),
+                row_ids=rows,
+                account_ref=account,
+                token=_token_row(session, principal),
+                dry_run=dry_run,
+                create_rule=create_rule,
+                link_earlier=link_earlier,
+                confirm_links=confirm_links,
+            )
+        if not can_read:
+            return _merge_receipt(result)
         out = _merge_out(result)
         if outcome is not None:
             out["link_rule"] = outcome.fields(session)
@@ -536,7 +612,8 @@ async def unmerge(merge_id: str, dry_run: bool = False) -> dict[str, Any]:
     category it had, and each split entry is back on its account, waiting
     for a row again. A one-to-one match Purser made and you undo is
     remembered: it is never matched automatically again. Also ends a
-    keep_split_entries record. dry_run=true writes nothing."""
+    keep_split_entries record. dry_run=true requires read scope and writes
+    nothing. A write-only caller receives a merge receipt."""
 
     def op(session: Session) -> dict[str, Any]:
         from purser import merges
@@ -547,9 +624,12 @@ async def unmerge(merge_id: str, dry_run: bool = False) -> dict[str, Any]:
             merge = uuid.UUID(merge_id)
         except ValueError as exc:
             raise LedgerError(f"merge_id: {exc}") from exc
-        result = merges.unmerge(
-            session, merge_id=merge, token=_token_row(session, principal), dry_run=dry_run
-        )
+        with _merge_access(principal, dry_run=dry_run) as can_read:
+            result = merges.unmerge(
+                session, merge_id=merge, token=_token_row(session, principal), dry_run=dry_run
+            )
+        if not can_read:
+            return _merge_receipt({**result, "merge_id": merge_id})
         out = _merge_out({**result, "merge_id": merge_id})
         if dry_run:
             session.rollback()
@@ -569,18 +649,22 @@ async def keep_split_entries(
     free to correct them, and the account's reconciliation in the Purser UI
     stops listing them. Changes no balance. Only when
     the person says the row will not come; unmerge with the returned
-    merge_id takes it back. entries as for merge_split_entries."""
+    merge_id takes it back. entries as for merge_split_entries.
+    A preview requires read scope. A write-only caller receives a merge receipt."""
 
     def op(session: Session) -> dict[str, Any]:
         from purser import merges
 
         principal = _principal()
-        result = merges.keep(
-            session,
-            entries=_entries_arg(entries),
-            token=_token_row(session, principal),
-            dry_run=dry_run,
-        )
+        with _merge_access(principal, dry_run=dry_run) as can_read:
+            result = merges.keep(
+                session,
+                entries=_entries_arg(session, entries),
+                token=_token_row(session, principal),
+                dry_run=dry_run,
+            )
+        if not can_read:
+            return _merge_receipt(result)
         out = _merge_out(result)
         if dry_run:
             session.rollback()
@@ -602,7 +686,7 @@ async def create_schedule(
     category: str | None = None,
     dtstart: str | None = None,
     estimate_basis: str | None = None,
-    autopost_policy: str = "wait_for_match",
+    autopost_policy: str = "auto_post",
     counterparty_account: str | None = None,
     note: str | None = None,
     propose: bool = False,
@@ -681,7 +765,9 @@ async def create_schedule(
     amount differs: after accepting it, set the new amount with
     update_schedule(amount=...) if the price changed. A proposal keeps the
     amount_match it is sent (unset: the kind's default). The answer names
-    the schedule's amount_match. autopost_policy is stored, no effect.
+    the schedule's amount_match. autopost_policy defaults to auto_post, which
+    enters an occurrence on its due date. Use wait_for_match to leave it
+    planned until enter_instance or a bank match.
 
     payee_match names the bank's own text when the payee is not how the bank
     writes it: equals (payee_match_text is the bank row's payee or its
@@ -694,6 +780,8 @@ async def create_schedule(
     ({category, amount, memo}; two or more): a paycheck's gross, taxes and
     [401k]. Or lines_from=<transaction id> copies a split on the account.
     A fixed schedule sent lines without amount expects their total.
+    Set from_loan_terms=true on the [Loan] and its interest category lines
+    to calculate the pair at entry. Their amounts set the combined payment.
     on_difference says where a differing bank amount goes: line (default;
     onto the line difference_target names, else the largest in the row's
     direction), category (an extra line to the category difference_target
@@ -709,8 +797,10 @@ async def create_schedule(
         wanted = schedule_lines.requested(
             session,
             account=ledger.resolve_account(session, account),
-            lines=_split_lines_arg(lines) if lines is not None else None,
-            lines_from=uuid.UUID(lines_from) if lines_from else None,
+            lines=_split_lines_arg(session, lines, schedule=True) if lines is not None else None,
+            lines_from=transaction_identity.resolve(session, uuid.UUID(lines_from))
+            if lines_from
+            else None,
         )
         if propose and (wanted or on_difference or difference_target):
             raise ledger.LedgerError(
@@ -748,6 +838,10 @@ async def create_schedule(
             payee_match_text=payee_match_text,
             once=once,
             ends_on=date_type.fromisoformat(ends_on) if ends_on else None,
+            lines=wanted,
+            on_difference=on_difference,
+            difference_target=difference_target or None,
+            difference_sent=difference_target is not None,
         )
         if isinstance(schedule, Suggestion):
             # propose=true: the draft landed in the inbox (#233).
@@ -759,21 +853,13 @@ async def create_schedule(
                 # Decision 197: the option the accepted schedule gets.
                 "amount_match": amount_match or service.default_amount_match(amount_type, None),
             }
-        schedule_lines.store(
-            session,
-            schedule,
-            lines=wanted,
-            on_difference=on_difference,
-            difference_target=difference_target or None,
-            difference_sent=difference_target is not None,
-            token=token,
-        )
         return {
             "id": str(schedule.id),
             "status": schedule.status,
             "next_due": schedule.next_due.isoformat() if schedule.next_due else None,
             "lines": len(schedule.lines),
             "amount_match": schedule.amount_match,
+            "autopost_policy": schedule.autopost_policy,
         }
 
     return await _run(op)
@@ -849,8 +935,10 @@ async def update_schedule(
         wanted = schedule_lines.requested(
             session,
             account=ledger.resolve_account(session, str(current.account_id)),
-            lines=_split_lines_arg(lines) if lines is not None else None,
-            lines_from=uuid.UUID(lines_from) if lines_from else None,
+            lines=_split_lines_arg(session, lines, schedule=True) if lines is not None else None,
+            lines_from=transaction_identity.resolve(session, uuid.UUID(lines_from))
+            if lines_from
+            else None,
         )
         cycle_off = payment_amount == "off"
         cycle_sent = cycle_off or any(
@@ -889,17 +977,12 @@ async def update_schedule(
             once=once,
             ends_on=date_type.fromisoformat(ends_on) if ends_on else None,
             ends_on_set=ends_on is not None,
-        )
-        schedule = updated.schedule
-        schedule_lines.store(
-            session,
-            schedule,
             lines=wanted,
             on_difference=on_difference,
             difference_target=difference_target or None,
             difference_sent=difference_target is not None,
-            token=_token_row(session, principal),
         )
+        schedule = updated.schedule
         return {
             "id": str(schedule.id),
             "status": schedule.status,
@@ -909,6 +992,7 @@ async def update_schedule(
             "later_estimate": schedule.later_estimate,
             "amount_match": schedule.amount_match,
             "payee_match": schedule.payee_match,
+            "autopost_policy": schedule.autopost_policy,
             "auto_confirmed": updated.auto_confirmed,
             "rrule": schedule.rrule,
             "dtstart": schedule.dtstart.isoformat(),
@@ -960,24 +1044,43 @@ async def end_schedule(schedule_id: str, action: str = "end") -> dict[str, Any]:
 
 
 @audited_tool(kind="write", entity="transaction", scope="write", emits=NOTHING)
+async def enter_instance(transaction_id: str) -> dict[str, Any]:
+    """Book a planned scheduled transaction as pending (write scope).
+    A live match proposal keeps the transaction planned and returns status=expected."""
+
+    def op(session: Session) -> dict[str, Any]:
+        from purser import due_entries
+
+        principal = _principal()
+        token = _token_row(session, principal)
+        tx = transaction_identity.write(
+            session,
+            uuid.UUID(transaction_id),
+            lambda exact: due_entries.enter(session, tx_id=exact, token=token),
+            role="occurrence",
+        )
+        return {"transaction_id": str(tx.id), "status": tx.status}
+
+    return await _run(op)
+
+
+@audited_tool(kind="write", entity="transaction", scope="write", emits=NOTHING)
 async def skip_instance(transaction_id: str) -> dict[str, Any]:
     """Skip one occurrence of a schedule (write scope): the expected instance
     is voided and its slot stays filled, so it does not come back — use it for
     "not this month". The schedule itself is untouched."""
 
     def op(session: Session) -> dict[str, Any]:
-        from purser import ledger as ledger_service
-        from purser.core import ledger as core
+        from purser import expected
 
         principal = _principal()
-        tx = ledger_service.get_transaction(session, uuid.UUID(transaction_id))
-        if tx.schedule_id is None or tx.status != core.Status.EXPECTED.value:
-            raise ValueError("not a live schedule instance")
-        tx = ledger_service.transition_status(
+        tx = expected.skip(
             session,
-            tx_id=tx.id,
-            new_status=core.Status.VOID,
+            tx_id=transaction_identity.resolve(
+                session, uuid.UUID(transaction_id), role="occurrence"
+            ),
             token=_token_row(session, principal),
+            schedule_only=True,
         )
         return {"transaction_id": str(tx.id), "status": tx.status}
 
@@ -998,19 +1101,27 @@ async def override_instance(
     card and due date and keeps the statement on the instance."""
 
     def op(session: Session) -> dict[str, Any]:
+        from purser import due_entries
         from purser import ledger as ledger_service
-        from purser.core import ledger as core
 
         principal = _principal()
-        tx = ledger_service.get_transaction(session, uuid.UUID(transaction_id))
-        if tx.schedule_id is None or tx.status != core.Status.EXPECTED.value:
+        tx = ledger_service.get_transaction(
+            session, transaction_identity.resolve(session, uuid.UUID(transaction_id))
+        )
+        new_date = date_type.fromisoformat(date) if date else None
+        if due_entries.is_plan(tx) and tx.schedule_id is not None:
+            if new_date is not None:
+                due_entries.lock_entry_accounts(session, tx)
+            due_entries.lock_schedule(session, tx.schedule_id)
+        tx = ledger_service.lock_transaction(session, tx.id)
+        if not due_entries.is_plan(tx):
             raise ValueError("not a live schedule instance")
         tx = ledger_service.update_transaction(
             session,
             tx_id=tx.id,
             token=_token_row(session, principal),
             amount=Decimal(amount) if amount is not None else None,
-            date=date_type.fromisoformat(date) if date else None,
+            date=new_date,
         )
         schedule = session.get(Schedule, tx.schedule_id)
         leg = next(
@@ -1043,7 +1154,9 @@ async def reset_instance(transaction_id: str) -> dict[str, Any]:
 
         principal = _principal()
         tx = service.reset_instance(
-            session, tx_id=uuid.UUID(transaction_id), token=_token_row(session, principal)
+            session,
+            tx_id=transaction_identity.resolve(session, uuid.UUID(transaction_id)),
+            token=_token_row(session, principal),
         )
         schedule = session.get(Schedule, tx.schedule_id)
         leg = next(
@@ -1149,15 +1262,16 @@ async def record_statement_balance(
 
 @audited_tool(kind="write", entity="match", scope="write", emits=Emits(amount=("variance",)))
 async def match(expected_id: str, posted_id: str) -> dict[str, Any]:
-    """Manually match an expected transaction to a posted one (write scope)
-    — "mark paid". Open proposals also wait in list_suggestions
+    """Match an expected or due pending transaction to its bank row
+    (write scope). Open proposals also wait in list_suggestions
     (kind='match'), decided with decide_suggestion; calling match with
     expected_id and proposed_posted_id (from list_unmatched) confirms the
     proposal in place too, and can pair a bank row a rejected proposal
-    named. A posted row proposed for a different expected is refused,
-    naming it. The bank row takes the expected row's category (a hand
-    entry's or a schedule occurrence's) unless a person or an agent chose
-    its category."""
+    named. A bank row proposed for a different transaction is refused,
+    naming it. An exact amount match applies a manual transaction's split to
+    the bank row, and a match at a different amount keeps the bank row's
+    category. Scheduled occurrences use the schedule's split rules. For a flat transaction,
+    an existing bank category chosen by a person or agent takes priority."""
 
     def op(session: Session) -> dict[str, Any]:
         from purser import matching as service
@@ -1165,8 +1279,8 @@ async def match(expected_id: str, posted_id: str) -> dict[str, Any]:
         principal = _principal()
         m = service.manual_match(
             session,
-            expected_id=uuid.UUID(expected_id),
-            posted_id=uuid.UUID(posted_id),
+            expected_id=transaction_identity.resolve(session, uuid.UUID(expected_id)),
+            posted_id=transaction_identity.resolve(session, uuid.UUID(posted_id)),
             token=_token_row(session, principal),
         )
         return {"match_id": str(m.id), "state": m.state, "variance": _amount(m.variance)}
@@ -1233,8 +1347,8 @@ async def confirm_transfer(
         principal = _principal()
         merged, outcome = service.confirm_transfer_linked(
             session,
-            outgoing_id=uuid.UUID(outgoing_id),
-            incoming_id=uuid.UUID(incoming_id),
+            outgoing_id=transaction_identity.resolve(session, uuid.UUID(outgoing_id)),
+            incoming_id=transaction_identity.resolve(session, uuid.UUID(incoming_id)),
             token=_token_row(session, principal),
             remainder_category_ref=remainder_category,
             create_rule=create_rule,
@@ -1246,13 +1360,14 @@ async def confirm_transfer(
     return await _run(op)
 
 
-@audited_tool(kind="write", entity="account", scope="write", emits=NOTHING)
+@audited_tool(kind="write", entity="account", scope="write", emits=Emits(amount=("credit_limit",)))
 async def update_account(
     account: str,
     name: str | None = None,
     description: str | None = None,
     hidden: bool | None = None,
     min_balance: str | None = None,
+    credit_limit: str | None = None,
     asset_kind: str | None = None,
     secured_by: str | None = None,
     revalue_after_days: int | None = None,
@@ -1285,10 +1400,11 @@ async def update_account(
     ledger sign: use it when the user says "warn me if checking goes under
     $500" (min_balance="500.00"). Each night Purser projects the next 30 days
     and emits a forecast.shortfall event when the projection drops below the
-    floor; forecast_balance shows it as min_balance. A credit card is
-    negative when owed, so "warn me past $4,500 owed" is "-4500.00".
-    min_balance="" clears the floor and stops the warnings. Checking,
-    savings, cash and credit-card accounts only. Categories are renamed in
+    floor. min_balance="" clears the floor. Checking, savings and cash
+    accounts only. credit_limit is a positive decimal string in the card's
+    currency, such as "10000.00". Credit cards only. The nightly forecast
+    emits forecast.shortfall when the projected amount owed goes over it.
+    credit_limit="" clears it. Categories are renamed in
     the app, not here, and moving an account to another path is done in the
     app too.
     statement_close_day, on a credit card, is the day of the month its
@@ -1309,6 +1425,7 @@ async def update_account(
             description,
             hidden,
             min_balance,
+            credit_limit,
             asset_kind,
             secured_by,
             revalue_after_days,
@@ -1317,8 +1434,8 @@ async def update_account(
         )
         if all(v is None for v in sent):
             raise ValueError(
-                "nothing to change: pass name, description, hidden, min_balance, asset_kind, "
-                "secured_by, revalue_after_days, balance_true_up or statement_close_day"
+                "nothing to change: pass name, description, hidden, min_balance, credit_limit, "
+                "asset_kind, secured_by, revalue_after_days, balance_true_up or statement_close_day"
             )
         if name is not None and not name.strip():
             raise ValueError("name must not be empty")
@@ -1343,6 +1460,10 @@ async def update_account(
             hidden=hidden,
             min_balance=floor,
             min_balance_set=min_balance is not None,
+            credit_limit=_decimal_arg(credit_limit.strip() or None, "credit_limit")
+            if credit_limit is not None
+            else None,
+            credit_limit_set=credit_limit is not None,
             balance_true_up=balance_true_up,
             statement_close_day=statement_close_day or None,
             statement_close_day_set=statement_close_day is not None,
@@ -1361,6 +1482,7 @@ async def update_account(
             out["balance_true_up"] = updated.balance_true_up
         if updated.type == "credit_card":
             out["statement_close_day"] = updated.statement_close_day
+            out["credit_limit"] = _amount(updated.credit_limit)
         if asset_kind is not None or revalue_after_days is not None:
             row = assets_service.update_details(
                 session,
@@ -1589,17 +1711,16 @@ async def set_starting_balance(
 ) -> dict[str, Any]:
     """Start a bank-fed checking, savings, cash or credit-card account from
     the balance its bank reported in the latest sync (write scope). Use it
-    when account_balance shows bank_snapshot.comparison.difference far from
-    zero on an account that has no starting balance yet: a bank feed brings
-    about three months of transactions and nothing from before them.
+    to set or verify an account's starting balance. The feed usually only
+    brings about three months of its transactions.
     You pass only the account. Purser takes the bank's figure, date, sign and
     basis, and posts ONE entry for the difference against the system account
     equity.opening_balances (neither income nor spending), dated the day
     before the account's earliest transaction.
-    Afterwards the comparison's difference is zero. Purser keeps the entry in
-    step by itself: when older history is imported it gives way by exactly
-    those rows, so do not correct it. Mapping a new account in the UI does
-    this by default, so most accounts already have one.
+    Verify setup from this operation's status. The dated account_balance
+    comparison can differ from setup when there are bank pendings or future
+    postings. The entry gives way by the amount of older history imported.
+    Mapping a new account in the Purser UI does this by default.
     Safe to repeat: status is set (this call), unchanged (it already had
     one), removed or none. Amounts are ledger sign (a card is negative when
     owed). It is refused, with the reason, when the bank's balance cannot be
@@ -1725,9 +1846,13 @@ async def trigger_sync(
     account (path or id) syncs the connection that feeds it, with every
     account on it. Omit both to sync every active connection."""
 
+    from contextlib import ExitStack
+
+    from purser.feed import service as feed_service
+    from purser.feed.sync_window import through_matching
+
     def op(session: Session) -> dict[str, Any]:
         from purser import ledger as ledger_service
-        from purser.feed import service as feed_service
 
         principal = _principal()
         if account is not None:
@@ -1741,6 +1866,7 @@ async def trigger_sync(
             ids = [uuid.UUID(connection_id)]
         else:
             ids = feed_service.live_connection_ids(session)
+        window.enter_context(through_matching())
         results = []
         for outcome in feed_service.sync_connections(
             session, ids, actor_token_id=principal.token_id
@@ -1763,15 +1889,11 @@ async def trigger_sync(
             results.append(line)
         return {"synced": results}
 
-    answer = await _run(op)
-    # Matching can take a minute on a large ledger and categorization can
-    # wait on a model: both run on their own thread after the answer, as
-    # REST runs them behind its response.
-    import threading
-
-    from purser.feed import service as feed_service
-
-    threading.Thread(target=feed_service.after_sync, name="purser-after-sync", daemon=True).start()
+    # Matching and categorization run off the request thread. The matching
+    # window closes once matching finishes, before categorization starts.
+    with ExitStack() as window:
+        answer = await _run(op)
+        feed_service.start_after_sync(window.pop_all())
     return answer
 
 
@@ -1791,8 +1913,12 @@ async def refetch_feed(
     omitted when there is one connection. Idempotent: rows already in the
     ledger are skipped. Uses one of the day's 24 fetches."""
 
+    from contextlib import ExitStack
+
+    from purser.feed import service as feed_service
+    from purser.feed.sync_window import through_matching
+
     def op(session: Session) -> dict[str, Any]:
-        from purser.feed import service as feed_service
         from purser.models import Connection
 
         principal = _principal()
@@ -1807,6 +1933,7 @@ async def refetch_feed(
             if len(ids) != 1:
                 raise ValueError("several connections: pass connection_id")
             cid = ids[0]
+        window.enter_context(through_matching())
         result = feed_service.refetch_connection(
             session,
             connection_id=cid,
@@ -1823,4 +1950,8 @@ async def refetch_feed(
             "skipped": result["skipped"],
         }
 
-    return await _run(op)
+    with ExitStack() as window:
+        answer = await _run(op)
+        if answer["imported"]:
+            feed_service.start_after_sync(window.pop_all())
+    return answer

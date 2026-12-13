@@ -12,6 +12,7 @@ from sqlalchemy import Engine, text
 
 from purser import crypto
 from tests.conftest import today
+from tests.revision_rows import exact_revision
 
 
 @pytest.fixture
@@ -270,7 +271,7 @@ class TestCorrectionsFeedback:
 class TestConfidenceFloor:
     """ai_min_confidence (decision 141): a model guess below it is not
     applied, so the row stays uncategorized — and a bank-sync row with no
-    category is what needs review. The bracket bar is max(0.85, floor)."""
+    category is what needs review."""
 
     def test_the_default_floor_is_point_seven(self) -> None:
         from purser.config import Settings
@@ -327,24 +328,6 @@ class TestConfidenceFloor:
             tx: client.get(f"/transactions/{tx}").json()["category_path"] for tx in (held, fresh)
         }
         assert paths == {held: "expenses.uncategorized", fresh: "expenses.groceries"}
-
-    def test_a_floor_above_the_bracket_bar_raises_it(
-        self, seeded: None, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        _real_account(client, "Savings", "assets.savings")
-        _ai_env(monkeypatch, "openai")
-        monkeypatch.setenv("PURSER_AI_MIN_CONFIDENCE", "0.95")
-        import purser.config
-
-        purser.config.get_settings.cache_clear()
-        _patch_http(
-            monkeypatch,
-            _mock_ai_transport('{"category": "[assets.savings]", "confidence": 0.9}', []),
-        )
-        tx_id = _pending(client, "Online Transfer")
-        stats = client.post("/categorize/run").json()
-        assert (stats["ai"], stats["unresolved"]) == (0, 1)
-        assert client.get(f"/transactions/{tx_id}").json()["is_transfer"] is False
 
 
 class TestProviderFailures:
@@ -500,7 +483,7 @@ class TestBornCategorizedImports:
         _posted(client, "Chipotle", "expenses.dining")
         _posted(client, "Chipotle", "expenses.dining")
         tx_id = self._import_row(migrated_engine, "Chipotle", tx_hash="h-born-1")
-        detail = client.get(f"/transactions/{tx_id}").json()
+        detail = exact_revision(tx_id)
         assert detail["category_path"] == "expenses.dining"
         assert detail["status"] == "posted"  # born categorized — no correction chain
         assert detail["reverses_id"] is None
@@ -570,7 +553,7 @@ class TestPostedCoverage:
             for t in page["items"]
             if t["category_path"] == "expenses.dining" and t["origin"] == "rule"
         )
-        assert head["id"] != stale_id
+        assert head["id"] == stale_id
         with migrated_engine.connect() as conn:
             balance = conn.execute(
                 text(
@@ -621,238 +604,62 @@ class TestPostedCoverage:
 
 
 # --------------------------------------------------------------------------
-# Transfer categorization (issue #183, DESIGN §11.1 / decision 49)
+# Transfer answers (decision 302, issue #1296)
 # --------------------------------------------------------------------------
 
 
-def _real_account(client: TestClient, name: str, path: str, type_: str = "savings") -> str:
-    resp = client.post("/accounts", json={"name": name, "type": type_, "path": path})
-    assert resp.status_code == 201, resp.text
-    account_id: str = resp.json()["id"]
-    return account_id
+@pytest.mark.parametrize(
+    ("answer", "confidence", "outcome"),
+    [("transfer", 0.5, "transfer"), ("[assets.savings]", 0.99, "no_answer")],
+)
+def test_automatic_ask_keeps_a_transfer_looking_row_uncategorized(
+    seeded: None,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    migrated_engine: Engine,
+    answer: str,
+    confidence: float,
+    outcome: str,
+) -> None:
+    account = client.post(
+        "/accounts",
+        json={"name": "Example Reserve", "type": "savings", "path": "assets.savings"},
+    )
+    assert account.status_code == 201, account.text
+    _ai_env(monkeypatch, "openai")
+    seen: list[dict] = []
+    _patch_http(
+        monkeypatch,
+        _mock_ai_transport(json.dumps({"category": answer, "confidence": confidence}), seen),
+    )
+    tx_id = _pending(client, "Example Transfer")
+    before = client.get(f"/transactions/{tx_id}").json()
+    stats = client.post("/categorize/run").json()
+    assert (stats["ai"], stats["unresolved"]) == (0, 1)
+    assert client.get(f"/transactions/{tx_id}").json() == before
+    prompt = seen[0]["messages"][0]["content"]
+    assert "expenses.groceries" in prompt and '"transfer"' in prompt
+    assert "assets.savings" not in prompt and "assets.checking" not in prompt
+    assert "Example Reserve" not in prompt
 
-
-class TestTransferCategorization:
-    """Before #183 a transfer row had NO correct answer available: §3.2 omits
-    transfer categories because the category FIELD carries them, and the
-    option list was virtual-accounts-only. The classifier could only mislabel
-    the row or leave it uncategorized."""
-
-    def test_option_list_offers_real_accounts_and_omits_the_rows_own(
-        self, seeded: None, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        _real_account(client, "Savings", "assets.savings")
-        hidden = _real_account(client, "Old Card", "liabilities.oldcard", type_="credit_card")
-        assert client.patch(f"/accounts/{hidden}", json={"hidden": True}).status_code == 200
-
-        _ai_env(monkeypatch, "openai")
-        seen: list[dict] = []
-        _patch_http(
-            monkeypatch,
-            _mock_ai_transport('{"category": "expenses.groceries", "confidence": 0.9}', seen),
-        )
-        _pending(client, "Trader Joes")
-        client.post("/categorize/run")
-
-        prompt = json.dumps(seen[0])
-        assert "[assets.savings]" in prompt
-        # A transfer to itself is not a legal answer.
-        assert "[assets.checking]" not in prompt
-        # Hidden accounts stay out of the option list.
-        assert "[liabilities.oldcard]" not in prompt
-
-    def test_bracket_reply_converts_the_row_to_a_transfer(
-        self, seeded: None, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        _real_account(client, "Savings", "assets.savings")
-        _ai_env(monkeypatch, "openai")
-        _patch_http(
-            monkeypatch,
-            _mock_ai_transport('{"category": "[assets.savings]", "confidence": 0.95}', []),
-        )
-        tx_id = _pending(client, "Online Transfer")
-        stats = client.post("/categorize/run").json()
-        assert stats["ai"] == 1
-
-        detail = client.get(f"/transactions/{tx_id}").json()
-        assert detail["is_transfer"] is True
-        assert detail["transfer_account_path"] == "assets.savings"
-        # Two REAL legs, no virtual one — this is the shape recategorize_posted
-        # cannot produce, which is why _apply_category has to delegate.
-        paths = sorted(p["account_path"] for p in detail["postings"])
-        assert paths == ["assets.checking", "assets.savings"]
-
-    def test_virtual_reply_still_takes_the_leg_swap_path(
-        self, seeded: None, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        _real_account(client, "Savings", "assets.savings")
-        _ai_env(monkeypatch, "openai")
-        _patch_http(
-            monkeypatch,
-            _mock_ai_transport('{"category": "expenses.groceries", "confidence": 0.9}', []),
-        )
-        tx_id = _pending(client, "Trader Joes")
-        client.post("/categorize/run")
-
-        detail = client.get(f"/transactions/{tx_id}").json()
-        assert detail["category_path"] == "expenses.groceries"
-        assert detail["is_transfer"] is False
-
-    def test_bracket_below_the_confidence_bar_leaves_the_row_uncategorized(
-        self, seeded: None, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A bracket answer restructures the row and moves a second account's
-        balance, and the merge it may trigger is balance-neutral so §7.3
-        cannot detect a bad one. The bar stands in for that missing check."""
-        from purser.categorize import BRACKET_MIN_CONFIDENCE
-
-        _real_account(client, "Savings", "assets.savings")
-        _ai_env(monkeypatch, "openai")
-        low = BRACKET_MIN_CONFIDENCE - 0.1
-        _patch_http(
-            monkeypatch,
-            _mock_ai_transport(json.dumps({"category": "[assets.savings]", "confidence": low}), []),
-        )
-        tx_id = _pending(client, "Online Transfer")
-        stats = client.post("/categorize/run").json()
-        assert stats["unresolved"] == 1
-        assert stats["ai"] == 0
-
-        detail = client.get(f"/transactions/{tx_id}").json()
-        assert detail["is_transfer"] is False
-        assert detail["category_path"] == "expenses.uncategorized"
-
-    def test_an_ordinary_category_is_not_held_to_the_bracket_bar(
-        self, seeded: None, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The higher bar applies to bracket answers ONLY — an ordinary
-        category at the same confidence must still land."""
-        from purser.categorize import BRACKET_MIN_CONFIDENCE
-
-        _real_account(client, "Savings", "assets.savings")
-        _ai_env(monkeypatch, "openai")
-        low = BRACKET_MIN_CONFIDENCE - 0.1
-        _patch_http(
-            monkeypatch,
-            _mock_ai_transport(
-                json.dumps({"category": "expenses.groceries", "confidence": low}), []
+    suggested = answer if outcome == "transfer" else None
+    with migrated_engine.connect() as conn:
+        assert conn.execute(
+            text("SELECT outcome, suggested_path FROM ai_category_asks WHERE transaction_id = :id"),
+            {"id": tx_id},
+        ).one() == (outcome, suggested)
+        enc = conn.execute(
+            text(
+                "SELECT before_after_enc FROM audit_log "
+                "WHERE action = 'categorize.ask' AND entity_id = :id"
             ),
-        )
-        _pending(client, "Trader Joes")
-        stats = client.post("/categorize/run").json()
-        assert stats["ai"] == 1
+            {"id": tx_id},
+        ).scalar_one()
+    after = crypto.decrypt_json(enc)["after"]
+    assert (after["outcome"], after["suggested_category"]) == (outcome, suggested)
 
-    def test_a_bracket_naming_no_real_account_is_rejected(
-        self, seeded: None, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        _real_account(client, "Savings", "assets.savings")
-        _ai_env(monkeypatch, "openai")
-        _patch_http(
-            monkeypatch,
-            _mock_ai_transport('{"category": "[assets.imaginary]", "confidence": 0.99}', []),
-        )
-        _pending(client, "Online Transfer")
-        stats = client.post("/categorize/run").json()
-        assert stats["unresolved"] == 1
-
-    def test_the_system_path_will_not_merge_a_pending_counterpart(
-        self, seeded: None, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """DESIGN §11 rule 5: the model names the ACCOUNT; which rows pair
-        stays deterministic, and `auto_link_pass` is posted-only on purpose —
-        a bank-pending row can come back posted under a different description,
-        and consuming it in a merge first turns that rehash into a duplicated
-        leg. The explicit user conversion may still merge a pending row."""
-        _real_account(client, "Savings", "assets.savings")
-        counterpart = client.post(
-            "/transactions",
-            json={
-                "account": "assets.savings",
-                "category": "expenses.uncategorized",
-                "amount": "25.00",
-                "date": today().isoformat(),
-                "payee": "Online Transfer",
-                "status": "pending",
-            },
-        )
-        assert counterpart.status_code == 201, counterpart.text
-        counterpart_id = counterpart.json()["id"]
-
-        _ai_env(monkeypatch, "openai")
-        _patch_http(
-            monkeypatch,
-            _mock_ai_transport('{"category": "[assets.savings]", "confidence": 0.99}', []),
-        )
-        tx_id = _pending(client, "Online Transfer")
-        assert client.post(f"/transactions/{tx_id}/post").status_code == 200
-        client.post("/categorize/run")
-
-        # The row became a one-sided transfer of its own...
-        detail = client.get(f"/transactions/{tx_id}").json()
-        assert detail["status"] in {"posted", "void"}
-        # ...and the pending counterpart was NOT consumed.
-        other = client.get(f"/transactions/{counterpart_id}").json()
-        assert other["status"] == "pending"
-        assert other["is_transfer"] is False
-
-    def test_the_system_path_respects_unlink_suppression(
-        self, seeded: None, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """`_absorb_target_for_convert` documents "explicit user intent: no
-        unlink suppression" — true for a human typing [account], false for an
-        automated pass, which would otherwise re-merge a pair the user just
-        unlinked on every sync."""
-        _real_account(client, "Savings", "assets.savings")
-        out_id = _pending(client, "Online Transfer")
-        assert client.post(f"/transactions/{out_id}/post").status_code == 200
-        incoming = client.post(
-            "/transactions",
-            json={
-                "account": "assets.savings",
-                "category": "expenses.uncategorized",
-                "amount": "25.00",
-                "date": today().isoformat(),
-                "payee": "Online Transfer",
-                "status": "posted",
-            },
-        )
-        assert incoming.status_code == 201, incoming.text
-        in_id = incoming.json()["id"]
-
-        merged = client.post(
-            "/matching/confirm-transfer", json={"outgoing_id": out_id, "incoming_id": in_id}
-        )
-        assert merged.status_code == 200, merged.text
-        merged_id = merged.json()["merged_transaction_id"]
-        assert client.post(f"/transactions/{merged_id}/unlink-transfer").status_code == 200
-
-        # Unlink resurrects each voided original as a fresh CLONE with a new
-        # id (decision 29 — the content_hash moves onto it), so capture the
-        # live rows rather than reusing the pre-merge ids.
-        def live_savings() -> set[str]:
-            page = client.get(
-                "/transactions", params={"account": "assets.savings", "status": ["posted"]}
-            ).json()
-            return {t["id"] for t in page["items"]}
-
-        before = live_savings()
-        assert len(before) == 1
-
-        _ai_env(monkeypatch, "openai")
-        _patch_http(
-            monkeypatch,
-            _mock_ai_transport('{"category": "[assets.savings]", "confidence": 0.99}', []),
-        )
-        client.post("/categorize/run")
-
-        # A merge would VOID the savings clone, dropping it out of the live
-        # set. It survives: the checking clone took the ordinary posted
-        # conversion (reversal + transfer-shaped replacement) instead, which
-        # is why the set grows by that replacement's savings leg rather than
-        # staying equal.
-        assert before <= live_savings(), (
-            "the automated pass re-consumed a pair the user explicitly unlinked"
-        )
+    assert client.post("/categorize/run").json()["unresolved"] == 1
+    assert len(seen) == 1
 
 
 SALARY, TAXES = "income.salary", "expenses.taxes"

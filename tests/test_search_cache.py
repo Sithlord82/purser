@@ -688,8 +688,8 @@ def _bench_ledger(conn: object, n: int) -> tuple[uuid.UUID, list[str]]:
             postings.append({"tx": tx, "a": categories[i % 10], "amt": amount, "m": None})
         execute(
             text(
-                "INSERT INTO transactions (id, date, description_enc, payee_id, status, origin) "
-                "VALUES (:id, :d, :desc, :p, 'posted', 'import')"
+                "INSERT INTO transactions (id, stable_id, date, description_enc, payee_id, "
+                "status, origin) VALUES (:id, :id, :d, :desc, :p, 'posted', 'import')"
             ),
             txs,
         )

@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from purser import occurrences, schedule_lines
+from purser import occurrences, schedule_lines, transaction_identity
 from purser import schedules as service
 from purser import suggestions as suggestions_service
 from purser.admin.auth import ReadToken, WriteToken
@@ -18,6 +18,7 @@ from purser.api.disclosure import Emits, disclose
 from purser.core import forecasting as core_forecasting
 from purser.db import DbSession
 from purser.decimals import PlainDecimal
+from purser.feed.sync_window import ForecastUpdating, start_forecast_snapshot
 from purser.ledger import LedgerError, NotFoundError
 from purser.models import Schedule, ScheduleLine, Suggestion
 
@@ -62,11 +63,12 @@ _LATER_ESTIMATE_DESCRIPTION = (
     "(the average of the last later_window statements), same_cycle_last_year (the "
     "statement a year earlier, else the average) or fixed (the schedule's amount)"
 )
-AutopostLiteral = Literal["auto_post", "wait_for_match", "reminder_only"]
+AutopostLiteral = Literal["auto_post", "wait_for_match"]
 AmountMatchLiteral = Literal["exact", "within", "any"]
 PayeeMatchLiteral = Literal["automatic", "equals", "contains"]
 _AUTOPOST_DESCRIPTION = (
-    "stored, not enacted; amount_match and the household's auto_match decide what happens"
+    "auto_post enters an occurrence on its due date; wait_for_match leaves it planned "
+    "until you enter it or its bank transaction matches it"
 )
 _AMOUNT_MATCH_DESCRIPTION = (
     "how far a bank row's amount may differ from an occurrence's for the match to be certain "
@@ -112,6 +114,11 @@ class ScheduleLineIn(BaseModel):
         description="the line's share in the schedule amount's sign (negative = money out)",
     )
     memo: str | None = Field(default=None, max_length=500)
+    takes_difference: bool | None = None
+    from_loan_terms: bool | None = Field(
+        default=None,
+        description="mark the loan account and its interest category to compute at entry",
+    )
 
 
 class ScheduleLineOut(BaseModel):
@@ -120,6 +127,8 @@ class ScheduleLineOut(BaseModel):
     )
     amount: PlainDecimal
     memo: str | None = None
+    takes_difference: bool = False
+    from_loan_terms: bool = False
 
 
 class ScheduleOut(BaseModel):
@@ -253,6 +262,7 @@ def _suggestion_ref(row: Suggestion, names: suggestions_service.AccountNames) ->
 
 
 class InstanceOut(BaseModel):
+    status: str
     """A live (unmatched) expected instance of a schedule."""
 
     transaction_id: uuid.UUID
@@ -355,9 +365,7 @@ class ScheduleCreate(BaseModel):
         default=None, description=_LATER_ESTIMATE_DESCRIPTION
     )
     later_window: int | None = Field(default=None, ge=1, le=24, description="default 6")
-    autopost_policy: AutopostLiteral = Field(
-        default="wait_for_match", description=_AUTOPOST_DESCRIPTION
-    )
+    autopost_policy: AutopostLiteral = Field(default="auto_post", description=_AUTOPOST_DESCRIPTION)
     amount_match: AmountMatchLiteral | None = Field(
         default=None, description=_AMOUNT_MATCH_DESCRIPTION + ". Omitted: the kind's default"
     )
@@ -578,7 +586,14 @@ def _line_inputs(lines: list[ScheduleLineIn] | None) -> list[Any] | None:
     if lines is None:
         return None
     return [
-        splits.LineInput(target=line.category, amount=line.amount, memo=line.memo) for line in lines
+        splits.LineInput(
+            target=line.category,
+            amount=line.amount,
+            memo=line.memo,
+            takes_difference=bool(line.takes_difference),
+            from_loan_terms=bool(line.from_loan_terms),
+        )
+        for line in lines
     ]
 
 
@@ -589,7 +604,14 @@ def _requested_lines(
 
     account = ledger.resolve_account(session, account_ref)
     return schedule_lines.requested(
-        session, account=account, lines=_line_inputs(body.lines), lines_from=body.lines_from
+        session,
+        account=account,
+        lines=_line_inputs(body.lines),
+        lines_from=(
+            transaction_identity.resolve(session, body.lines_from)
+            if body.lines_from is not None
+            else None
+        ),
     )
 
 
@@ -637,17 +659,11 @@ def create_schedule(
             payee_match_text=body.payee_match_text,
             once=body.once,
             ends_on=body.ends_on,
+            lines=lines,
+            on_difference=body.on_difference,
+            difference_target=body.difference_target,
+            difference_sent=body.difference_target is not None,
         )
-        if isinstance(schedule, Schedule):
-            schedule_lines.store(
-                session,
-                schedule,
-                lines=lines,
-                on_difference=body.on_difference,
-                difference_target=body.difference_target,
-                difference_sent=body.difference_target is not None,
-                token=token,
-            )
     except LedgerError as exc:
         raise _handle(exc) from exc
     session.commit()
@@ -848,15 +864,10 @@ def update_schedule(
             once=body.once is True,
             ends_on=body.ends_on,
             ends_on_set="ends_on" in body.model_fields_set,
-        )
-        schedule_lines.store(
-            session,
-            updated.schedule,
             lines=lines,
             on_difference=body.on_difference,
             difference_target=body.difference_target,
             difference_sent="difference_target" in body.model_fields_set,
-            token=token,
         )
     except LedgerError as exc:
         raise _handle(exc) from exc
@@ -992,12 +1003,17 @@ def record_statement_balance(
     replaces it; resetting the instance removes it. Credit cards only — a
     loan payment is an ordinary override (`PATCH /transactions/{id}`)."""
     try:
+        transaction_id = (
+            transaction_identity.resolve(session, body.transaction_id, role="occurrence")
+            if body.transaction_id is not None
+            else None
+        )
         recorded = service.record_statement_balance(
             session,
             token=token,
             statement_balance=body.statement_balance,
             statement_date=body.statement_date,
-            transaction_id=body.transaction_id,
+            transaction_id=transaction_id,
             account_ref=body.account,
             due_date=body.due_date,
             minimum_due=body.minimum_due,
@@ -1020,6 +1036,7 @@ def record_statement_balance(
 
 @forecast_router.get(
     "",
+    responses={503: {"description": "The forecast is updating after a bank sync."}},
     dependencies=[
         disclose(
             Emits(
@@ -1058,7 +1075,14 @@ def forecast(
     ranged event at its worst / best — and `pessimistic_low`/`optimistic_low`
     their minimums. `first_shortfall` stays on the point series."""
     try:
+        start_forecast_snapshot(session)
         result = service.forecast_account(session, account_ref=account, horizon_days=days)
+    except ForecastUpdating as exc:
+        raise HTTPException(
+            503,
+            {"code": "forecast_updating", "message": str(exc)},
+            headers={"Retry-After": "2"},
+        ) from exc
     except LedgerError as exc:
         raise _handle(exc) from exc
     fc = result["forecast"]
@@ -1132,7 +1156,12 @@ def get_occurrence_certainty(
     try:
         return occurrences.CertaintyOut(
             **occurrences.describe(
-                session, ledger.get_transaction(session, transaction_id), history=True
+                session,
+                ledger.get_transaction(
+                    session,
+                    transaction_identity.resolve(session, transaction_id, role="occurrence"),
+                ),
+                history=True,
             )
         )
     except LedgerError as exc:
@@ -1149,7 +1178,12 @@ def update_occurrence_certainty(
     """Update only the supplied dimensions on one occurrence, never post it.
     `clear` returns a dimension's certainty to the rule's without moving its value."""
     try:
-        result = occurrences.update(session, tx_id=transaction_id, change=body, token=token)
+        result = occurrences.update(
+            session,
+            tx_id=transaction_identity.resolve(session, transaction_id, role="occurrence"),
+            change=body,
+            token=token,
+        )
     except LedgerError as exc:
         raise _handle(exc) from exc
     session.commit()

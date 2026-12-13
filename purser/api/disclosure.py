@@ -156,6 +156,47 @@ def scrub_body(
     return json.dumps(scrubbed, separators=(",", ":")).encode(), named
 
 
+# These routes serialize ledger references. Audit and external data exports
+# keep their own contracts and never go through this projection.
+_TRANSACTION_ROUTERS = frozenset(
+    [
+        "transactions",
+        "expected",
+        "matching",
+        "merges",
+        "suggestions",
+        "schedules",
+        "accounts",
+        "categorize",
+        "connections",
+        "attention",
+        "rules",
+        "positions",
+        "position-events",
+        "value-changes",
+        "lots",
+        "imports",
+        "import",
+        "quicken",
+        "qif",
+        "csv",
+        "holdings",
+        "assets",
+        "account-types",
+        "forecast",
+    ]
+)
+
+
+def _transaction_body(body: bytes) -> bytes:
+    from purser import transaction_identity
+    from purser.db import get_sessionmaker
+
+    with get_sessionmaker()() as session:
+        data = transaction_identity.projected(session, json.loads(body))
+    return json.dumps(data, separators=(",", ":")).encode()
+
+
 class DisclosureMiddleware:
     """Resolves payee references in requests and applies a read route's
     ``withhold`` to its JSON response. Sits inside ``AuditMiddleware``, so
@@ -172,10 +213,17 @@ class DisclosureMiddleware:
             await self.app(scope, receive, send)
             return
 
-        routed = await self._resolve_references(scope, receive, send)
+        routed: Receive | None
+        # Agent-request bodies are conversation text, so even a payee
+        # reference pasted into a question is passed through as written.
+        if path == "/agent-requests" or path.startswith("/agent-requests/"):
+            routed = receive
+        else:
+            routed = await self._resolve_references(scope, receive, send)
         if routed is None:
             return
 
+        map_transactions = path.split("/", 2)[1] in _TRANSACTION_ROUTERS if path else False
         start: MutableMapping[str, Any] | None = None
         chunks: list[bytes] = []
         disclosure: Disclosure | None = None
@@ -186,10 +234,8 @@ class DisclosureMiddleware:
             if message["type"] == "http.response.start":
                 disclosure = scope.get("state", {}).get("disclosure")
                 if (
-                    disclosure is None
-                    or not disclosure.requested
-                    or not _is_json(list(message.get("headers", [])))
-                ):
+                    not map_transactions and (disclosure is None or not disclosure.requested)
+                ) or not _is_json(list(message.get("headers", []))):
                     passthrough = True
                     await send(message)
                     return
@@ -201,16 +247,19 @@ class DisclosureMiddleware:
             chunks.append(message.get("body", b""))
             if message.get("more_body"):
                 return
-            assert disclosure is not None
-            notes = privacy.current_notes.get()
-            body, named = await anyio.to_thread.run_sync(
-                scrub_body,
-                b"".join(chunks),
-                int(start["status"]),
-                disclosure,
-                frozenset(notes.left_out) if notes is not None else frozenset(),
-            )
-            scope.setdefault("state", {})["disclosure_withheld"] = named
+            body = b"".join(chunks)
+            if map_transactions and body:
+                body = await anyio.to_thread.run_sync(_transaction_body, body)
+            if disclosure is not None and disclosure.requested:
+                notes = privacy.current_notes.get()
+                body, named = await anyio.to_thread.run_sync(
+                    scrub_body,
+                    body,
+                    int(start["status"]),
+                    disclosure,
+                    frozenset(notes.left_out) if notes is not None else frozenset(),
+                )
+                scope.setdefault("state", {})["disclosure_withheld"] = named
             headers = [
                 (k, v) for k, v in start.get("headers", []) if k.lower() != b"content-length"
             ]

@@ -53,30 +53,44 @@ def _review_count(page: Any) -> int:
     return int(re.search(r"\d+", button.inner_text()).group(0))
 
 
-def _ledger_count(context: Any, url: str) -> int:
-    """Every transaction row the ledger holds, as the reviewer counts the
-    table: expected rows, and void ones (an import that completes a
-    one-sided transfer voids the old side), which the list leaves out by
-    default."""
-    resp = context.request.get(
-        url + "/transactions?status=pending&status=posted&status=expected&status=void",
-        params={"limit": 1, "include_collapsed": "true"},
-    )
-    assert resp.ok, resp.text()
-    return int(resp.json()["total"])
+def _ledger_ids(context: Any, url: str) -> set[str]:
+    """The ID of every transaction the ledger lists: expected rows and void
+    ones included, which the list leaves out by default."""
+    ids: set[str] = set()
+    while True:
+        resp = context.request.get(
+            url + "/transactions?status=pending&status=posted&status=expected&status=void",
+            params={"limit": 200, "offset": len(ids), "include_voided": "true"},
+        )
+        assert resp.ok, resp.text()
+        page = resp.json()
+        ids |= {row["id"] for row in page["items"]}
+        if not page["items"] or len(ids) >= page["total"]:
+            return ids
 
 
 def _import_and_check(page: Any, context: Any, url: str, expect: Any) -> None:
-    """Review's number is what lands in the ledger, and what the result says."""
+    """Review's number is what lands in the ledger, and what the result says.
+
+    Each reviewed row is a new transaction. A row the import folds into one
+    of them (a one-sided transfer it completes) leaves the list, and its ID
+    resolves to the transaction that took it (decision 243), so nothing is
+    lost or counted twice."""
     shown = _review_count(page)
-    before = _ledger_count(context, url)
+    before = _ledger_ids(context, url)
     page.get_by_role("button", name=re.compile(r"^Import \d+ transactions?$")).click()
     expect(
         page.get_by_role(
             "heading", name=f"Imported {shown} new transaction{'' if shown == 1 else 's'}"
         )
     ).to_be_visible(timeout=120000)
-    assert _ledger_count(context, url) - before == shown
+    after = _ledger_ids(context, url)
+    added = after - before
+    assert len(added) == shown, (sorted(added), shown)
+    for gone in before - after:
+        resp = context.request.get(url + f"/transactions/{gone}")
+        assert resp.ok, resp.text()
+        assert resp.json()["id"] in added, (gone, resp.json()["id"], sorted(added))
 
 
 def test_one_walk_per_file_type(tmp_path: Path) -> None:

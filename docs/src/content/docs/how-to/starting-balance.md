@@ -58,8 +58,9 @@ bank's balance and the account's ledger:
 - **Labelled in the register.** Purser made the entry, and the register
   shows it as **Starting balance**. It never needs review.
 
-Afterwards `account_balance` reports `bank_snapshot.comparison.difference` of
-zero.
+Check the result from `set_starting_balance` to confirm setup.
+The account page compares balances for today, so bank pendings and postings
+dated ahead can make its comparison differ from the starting-balance calculation.
 
 ## Older history arrives later
 

@@ -36,6 +36,7 @@ export type EditorLine = {
   amount: string;
   memo: string;
   backing: string[];
+  takesDifference?: boolean;
 };
 
 type Line = EditorLine & { key: number };
@@ -62,6 +63,24 @@ export function fromUnits(units: bigint): string {
 }
 
 const isAccountLine = (category: string) => /^\[.+\]$/.test(category);
+
+export function DifferenceLineControl({
+  checked, onChange,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <label className="flex items-center gap-2 text-xs">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(event) => onChange(event.target.checked)}
+      />
+      Takes any difference
+    </label>
+  );
+}
 
 let nextKey = 1;
 const line = (over: Partial<EditorLine> = {}): Line => ({
@@ -273,6 +292,7 @@ export default function SplitEditor({
   category,
   currency,
   isSplit,
+  showDifference = false,
   initialLines,
   reviewHistoricalEdit = false,
   onEditApplied,
@@ -288,6 +308,7 @@ export default function SplitEditor({
   category?: string | null;
   currency?: string | null;
   isSplit: boolean;
+  showDifference?: boolean;
   initialLines?: EditorLine[];
   reviewHistoricalEdit?: boolean;
   onEditApplied?: (receipt: EditReceipt) => void;
@@ -338,6 +359,7 @@ export default function SplitEditor({
             amount: moneyEditText(l.amount),
             memo: l.memo ?? "",
             backing: l.backing_ids ?? [],
+            takesDifference: l.takes_difference,
           }),
         ),
       );
@@ -390,6 +412,7 @@ export default function SplitEditor({
       amount: fromUnits(toUnits(l.amount) ?? 0n),
       ...(l.memo.trim() ? { memo: l.memo.trim() } : {}),
       backing_ids: isAccountLine(l.category) ? l.backing : [],
+      ...(l.takesDifference ? { takes_difference: true } : {}),
     }));
 
   const finish = () => {
@@ -454,7 +477,7 @@ export default function SplitEditor({
   return (
     <section
       aria-labelledby={headingId}
-      className="min-w-0 rounded-lg border border-border bg-card p-3 text-sm"
+      className="min-w-0 rounded-lg border border-border bg-card p-3 text-sm max-sm:max-w-[calc(100vw_-_4rem)]"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h3 id={headingId} className="font-medium">
@@ -478,8 +501,11 @@ export default function SplitEditor({
                 <CategorySelect
                   value={l.category}
                   currentAccountPath={ownAccount}
+                  transfers
                   includeClosed={reviewHistoricalEdit}
-                  onChange={(category) => update(l.key, { category, backing: [] })}
+                  onChange={(category) => update(l.key, {
+                    category, backing: [], takesDifference: !isAccountLine(category) && l.takesDifference,
+                  })}
                   aria-label={`Line ${i + 1} category or account`}
                 />
               </div>
@@ -508,6 +534,14 @@ export default function SplitEditor({
                 ✕
               </Button>
             </div>
+            {showDifference && l.category && !isAccountLine(l.category) && (
+              <DifferenceLineControl
+                checked={!!l.takesDifference}
+                onChange={(checked) => setLines((current) => current.map((item) => ({
+                  ...item, takesDifference: item.key === l.key && checked,
+                })))}
+              />
+            )}
             {isAccountLine(l.category) && savedAs(l, i) && (
               <LineState
                 saved={savedAs(l, i)!}

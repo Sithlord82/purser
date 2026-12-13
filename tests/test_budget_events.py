@@ -5,7 +5,7 @@ delivers. Synthetic data only, dates from the pinned clock."""
 
 import json
 import uuid
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -151,6 +151,7 @@ class TestThresholdCheck:
                 "name": "Power",
                 "account": "assets.checking",
                 "rrule": "FREQ=DAILY",
+                "dtstart": (today() + timedelta(days=1)).isoformat(),
                 "amount_type": "fixed",
                 "amount": "-5.00",
                 "category": "expenses.utilities",
@@ -286,7 +287,7 @@ class TestPayload:
         # No budget name (plain user text) rides on the event.
         assert "Household" not in json.dumps(listed["payload"])
         (event,) = _events(db_session)
-        body = json.loads(webhooks._event_body(event))
+        body = json.loads(webhooks._event_body(event, session=db_session))
         assert body["type"] == EVENT and body["payload"] == listed["payload"]
 
 

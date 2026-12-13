@@ -25,7 +25,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.orm import Session
 
 from purser import ledger, matching, schedules
@@ -107,6 +107,38 @@ def test_the_matching_job_on_five_years_of_history(clean_db: None, db_session: S
             token=None,
             content_hash=f"bench-feed-{i}",
         )
+    entries = []
+    for i in range(0, ACCOUNTS, 2):
+        source, destination = accounts[i : i + 2]
+        amount = Decimal(1000 + i)
+        debit, credit = (
+            ledger.create_flat_transaction(
+                db_session,
+                account_ref=str(account.id),
+                category_ref=str(category.path),
+                amount=leg,
+                date=today(),
+                description="Synthetic transfer receipt",
+                requested_status=core.Status.POSTED,
+                origin=core.Origin.IMPORT,
+                token=None,
+                content_hash=f"bench-transfer-{account.id}",
+            )
+            for account, leg in ((source, -amount), (destination, amount))
+        )
+        matching._confirm_transfer_pair(db_session, outgoing=debit, incoming=credit, token=None)
+        entries.append(
+            ledger.create_transfer(
+                db_session,
+                from_account_ref=str(source.id),
+                to_account_ref=str(destination.id),
+                amount=amount,
+                date=today(),
+                requested_status=core.Status.PENDING,
+                origin=core.Origin.HUMAN,
+                token=None,
+            ).id
+        )
     db_session.commit()
     total = db_session.execute(text("SELECT count(*) FROM transactions")).scalar_one()
     open_expected = db_session.execute(
@@ -114,15 +146,34 @@ def test_the_matching_job_on_five_years_of_history(clean_db: None, db_session: S
     ).scalar_one()
 
     timings = []
-    for _ in range(SAMPLES):
-        began = time.perf_counter()
-        matching.run_matching_job()
-        timings.append((time.perf_counter() - began) * 1000)
+    queries = []
+    count = 0
+
+    def record_query(*_: object) -> None:
+        nonlocal count
+        count += 1
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", record_query)
+    try:
+        for _ in range(SAMPLES):
+            count = 0
+            began = time.perf_counter()
+            matching.run_matching_job()
+            timings.append((time.perf_counter() - began) * 1000)
+            queries.append(count)
+    finally:
+        event.remove(engine, "before_cursor_execute", record_query)
     settled = db_session.execute(
         text("SELECT count(*) FROM matches WHERE state IN ('confirmed', 'proposed')")
     ).scalar_one()
     print(
-        f"\nrows={total} open_expected={open_expected} matched_or_proposed={settled} "
+        f"\nrows={total} open_expected={open_expected} pending_transfers={len(entries)} "
+        f"matched_or_proposed={settled} queries_by_pass={queries} "
         f"first_ms={timings[0]:.0f} later_median_ms={statistics.median(timings[1:]):.0f}"
     )
     assert settled > 0
+    assert db_session.execute(
+        text("SELECT count(*) FROM matches WHERE expected_id = ANY(:ids) AND state = 'confirmed'"),
+        {"ids": entries},
+    ).scalar_one() == len(entries)

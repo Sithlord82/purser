@@ -2,6 +2,7 @@
 own routes are in ``purser.api.plaid``)."""
 
 import uuid
+from contextlib import ExitStack
 from datetime import date, datetime
 from typing import Any, Literal
 
@@ -17,6 +18,7 @@ from purser.db import DbSession
 from purser.decimals import PlainDecimal
 from purser.feed import service
 from purser.feed.simplefin import SimpleFinError
+from purser.feed.sync_window import through_matching
 
 router = APIRouter(prefix="/connections", tags=["connections"])
 
@@ -548,20 +550,23 @@ def sync_every_connection(
     categorization, follow on their own (decision 237). One entry per
     connection, in the order they were added; no connection is an empty
     list."""
-    outcomes = service.sync_connections(
-        session, service.live_connection_ids(session), actor_token_id=token.id
-    )
-    background_tasks.add_task(service.after_sync)
-    return [
-        ConnectionSyncOut(
-            **(o.result or {}),
-            connection_id=o.connection_id,
-            provider=o.provider or "",
-            ok=o.error is None,
-            error=o.message,
+    with ExitStack() as window:
+        window.enter_context(through_matching())
+        outcomes = service.sync_connections(
+            session, service.live_connection_ids(session), actor_token_id=token.id
         )
-        for o in outcomes
-    ]
+        result = [
+            ConnectionSyncOut(
+                **(o.result or {}),
+                connection_id=o.connection_id,
+                provider=o.provider or "",
+                ok=o.error is None,
+                error=o.message,
+            )
+            for o in outcomes
+        ]
+        background_tasks.add_task(service.after_sync, window.pop_all())
+    return result
 
 
 @router.post("/{connection_id}/sync")
@@ -575,14 +580,17 @@ def trigger_sync(
     import is done; matching bills and transfers against the new rows, then
     categorization, follow on their own (decision 237). Agents may trigger
     syncs."""
-    (outcome,) = service.sync_connections(session, [connection_id], actor_token_id=token.id)
-    if isinstance(outcome.error, service.FeedError | EncryptionKeyMissing):
-        raise _wrap(outcome.error) from outcome.error
-    if outcome.error is not None:
-        raise outcome.error
-    assert outcome.result is not None
-    background_tasks.add_task(service.after_sync)
-    return SyncOut(**outcome.result)
+    with ExitStack() as window:
+        window.enter_context(through_matching())
+        (outcome,) = service.sync_connections(session, [connection_id], actor_token_id=token.id)
+        if isinstance(outcome.error, service.FeedError | EncryptionKeyMissing):
+            raise _wrap(outcome.error) from outcome.error
+        if outcome.error is not None:
+            raise outcome.error
+        assert outcome.result is not None
+        result = SyncOut(**outcome.result)
+        background_tasks.add_task(service.after_sync, window.pop_all())
+    return result
 
 
 @router.post("/{connection_id}/backfill")
@@ -623,20 +631,24 @@ def trigger_refetch(
     accounts and import what is missing — for a gap a bank outage left that
     the automatic repair did not cover. Archive-first, idempotent; shares
     the daily fetch budget. Agents may run it (write scope)."""
-    try:
-        result = service.refetch_connection(
-            session,
-            connection_id=connection_id,
-            start=body.start,
-            end=body.end,
-            accounts=body.accounts,
-            actor_token_id=token.id,
-        )
-    except (service.FeedError, EncryptionKeyMissing) as exc:
-        raise _wrap(exc) from exc
-    session.commit()
-    background_tasks.add_task(networth.consume_watermark)
-    return RefetchOut(**result)
+    with ExitStack() as window:
+        window.enter_context(through_matching())
+        try:
+            result = service.refetch_connection(
+                session,
+                connection_id=connection_id,
+                start=body.start,
+                end=body.end,
+                accounts=body.accounts,
+                actor_token_id=token.id,
+            )
+        except (service.FeedError, EncryptionKeyMissing) as exc:
+            raise _wrap(exc) from exc
+        session.commit()
+        response = RefetchOut(**result)
+        if response.imported:
+            background_tasks.add_task(service.after_sync, window.pop_all())
+    return response
 
 
 @router.get("/{connection_id}/discovered", dependencies=[disclose(NOTHING)])

@@ -13,12 +13,13 @@ from datetime import date as date_type
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from purser import rules as rules_service
 from purser import suggestions as service
+from purser.admin import security
 from purser.admin.auth import ReadToken, WriteToken
 from purser.api.disclosure import NOTHING, Emits, disclose
 from purser.api.matching import (
@@ -531,8 +532,14 @@ def _price_change_offer(session: Session, match: Match) -> dict[str, Any] | None
     return {"schedule_id": schedule.id, "from_amount": scheduled, "to_amount": posted}
 
 
-@router.post("/{suggestion_id}/undo")
-def undo(suggestion_id: uuid.UUID, token: WriteToken, session: DbSession) -> SuggestionOut:
+@router.post(
+    "/{suggestion_id}/undo",
+    response_model=SuggestionOut,
+    responses={204: {"description": "Decision undone by a write-only token."}},
+)
+def undo(
+    suggestion_id: uuid.UUID, token: WriteToken, session: DbSession
+) -> SuggestionOut | Response:
     """Take back a decision on a match or split_backing card (write scope).
     A match card (#705): accepted → the match goes back to review; rejected
     → the pair is proposed again and the rejection forgotten; returns the
@@ -547,13 +554,19 @@ def undo(suggestion_id: uuid.UUID, token: WriteToken, session: DbSession) -> Sug
     except LedgerError as exc:
         raise _handle(exc) from exc
     session.commit()
+    if not security.can_read(token.scopes):
+        return Response(status_code=204)
     return suggestion_out(session, row)
 
 
-@router.post("/{suggestion_id}/decide")
+@router.post(
+    "/{suggestion_id}/decide",
+    response_model=DecisionOut,
+    responses={204: {"description": "Decision recorded by a write-only token."}},
+)
 def decide(
     suggestion_id: uuid.UUID, body: DecisionRequest, token: WriteToken, session: DbSession
-) -> DecisionOut:
+) -> DecisionOut | Response:
     """accept / edit_then_accept apply the draft: a schedule suggestion
     creates the schedule (active, materialized); a trade_rule
     suggestion creates its categorize rule as a DRAFT and returns
@@ -599,6 +612,8 @@ def decide(
     except LedgerError as exc:
         raise _handle(exc) from exc
     session.commit()
+    if not security.can_read(token.scopes):
+        return Response(status_code=204)
     out = DecisionOut(suggestion=suggestion_out(session, row))
     if isinstance(created, Schedule):
         out.schedule = ScheduleOut.from_model(created)

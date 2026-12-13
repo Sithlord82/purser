@@ -595,7 +595,7 @@ class TestForecastPresentation:
                 "account": "assets.checking",
                 "category": "expenses.groceries",
                 "amount": "-918.56",
-                "date": (today() - timedelta(days=2)).isoformat(),
+                "date": (today() + timedelta(days=2)).isoformat(),
                 "payee": "Proposed Synthetic Bill",
                 "status": "expected",
             },
@@ -690,7 +690,7 @@ class TestForecastMatchesPending:
                 "account": "assets.checking",
                 "category": "expenses.groceries",
                 "amount": "-200.00",
-                "date": (today() - timedelta(days=4)).isoformat(),
+                "date": (today() + timedelta(days=2)).isoformat(),
                 "payee": "JP Cleaning",
                 "status": "expected",
             },
@@ -909,7 +909,7 @@ class TestRecurringRadar:
         )
         assert resp.status_code == 201, resp.text
         expected_rows = client.get(
-            "/transactions", params={"status": "expected", "payee": "Netflix"}
+            "/transactions", params={"status": ["expected", "pending"], "payee": "Netflix"}
         ).json()["items"]
         assert len(expected_rows) >= 2, "materialization should produce upcoming instances"
         expected_rows.sort(key=lambda r: r["date"])

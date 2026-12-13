@@ -284,6 +284,7 @@ def _forecast_shortfall(session: Session, event: Event) -> dict[str, Any]:
         "date": p.get("date"),
         "low": p.get("low"),
         "min_balance": p.get("min_balance"),
+        **({"threshold_kind": p["threshold_kind"]} if "threshold_kind" in p else {}),
     }
 
 
@@ -460,10 +461,88 @@ def _transaction_restored(session: Session, event: Event) -> dict[str, Any]:
 
 # -- the catalog --------------------------------------------------------------
 
+
+def _agent_request_queued(_session: Session, event: Event) -> dict[str, Any]:
+    return {key: event.payload[key] for key in ("request_id", "mode", "kinds", "follow_up")}
+
+
+def _agent_request_answered(_session: Session, event: Event) -> dict[str, Any]:
+    return {
+        key: event.payload[key] for key in ("request_id", "mode", "outcome", "reported_changes")
+    }
+
+
 SUGGESTION_KINDS: tuple[str, ...] = suggestion_kinds.KINDS
 BUDGET_LEVELS = ("projected_over", "over")
 
+_LOAN_CHANGE_PROPERTIES = {
+    "account": PATH_S,
+    "account_id": UUID_S,
+    "operation": {"type": "string", "enum": ["set", "delete"]},
+}
+
+
+def _loan_changed(_session: Session, event: Event) -> dict[str, Any]:
+    payload = event.payload
+    return {
+        key: payload[key] for key in (*_LOAN_CHANGE_PROPERTIES, "effective_on") if key in payload
+    }
+
+
 CATALOG: tuple[EventType, ...] = (
+    EventType(
+        name="loan.terms_set",
+        description="Terms for a loan were set or removed.",
+        properties=_LOAN_CHANGE_PROPERTIES,
+        required=("account", "account_id", "operation"),
+        project=_loan_changed,
+        filters=(account_filter(),),
+    ),
+    EventType(
+        name="loan.rate_changed",
+        description="A dated rate change for a loan was recorded or removed.",
+        properties={**_LOAN_CHANGE_PROPERTIES, "effective_on": DATE_S},
+        required=("account", "account_id", "operation", "effective_on"),
+        project=_loan_changed,
+        filters=(account_filter(),),
+    ),
+    EventType(
+        name="agent_request.queued",
+        description="A request from the Purser UI is waiting for an agent.",
+        properties={
+            "request_id": UUID_S,
+            "mode": {"enum": ["question", "change"], "type": "string"},
+            "kinds": {
+                "type": "array",
+                "items": {
+                    "enum": [
+                        "transaction",
+                        "account",
+                        "budget_line",
+                        "schedule_item",
+                        "chart",
+                        "page",
+                    ],
+                    "type": "string",
+                },
+            },
+            "follow_up": {"type": "boolean"},
+        },
+        required=("request_id", "mode", "kinds", "follow_up"),
+        project=_agent_request_queued,
+    ),
+    EventType(
+        name="agent_request.answered",
+        description="An agent finished a claim with an answer.",
+        properties={
+            "request_id": UUID_S,
+            "mode": {"enum": ["question", "change"], "type": "string"},
+            "outcome": {"enum": ["answered", "could_not"], "type": "string"},
+            "reported_changes": {"type": "integer", "minimum": 0},
+        },
+        required=("request_id", "mode", "outcome", "reported_changes"),
+        project=_agent_request_answered,
+    ),
     EventType(
         name="bill.late",
         description="An expected bill or payment passed its date without a matching bank "
@@ -471,7 +550,7 @@ CATALOG: tuple[EventType, ...] = (
         f"window plus {hand_entries.HAND_ENTRY_LAG_DAYS} days past its date first "
         "(checked every two minutes; once per transaction).",
         properties={
-            "transaction_id": UUID_S,
+            "transaction_id": UUID_N,
             "schedule_id": UUID_N,
             "account": PATH_N,
             "category": PATH_N,
@@ -486,19 +565,22 @@ CATALOG: tuple[EventType, ...] = (
     ),
     EventType(
         name="forecast.shortfall",
-        description="The nightly forecast (07:15 UTC) projects an account below its floor "
-        "(min_balance) within 30 days; once per account and first shortfall date.",
+        description="The nightly forecast (07:15 UTC) projects a balance below its minimum "
+        "or an amount owed above its credit limit within 30 days; once per account and first "
+        "breach date.",
         properties={
             "account_id": UUID_S,
             "account": PATH_S,
             "date": DATE_S,
             "low": DEC_S,
             "min_balance": DEC_S,
+            "threshold_kind": {"type": "string", "enum": ["minimum_balance", "credit_limit"]},
         },
         required=("account_id", "account", "date", "low", "min_balance"),
         project=_forecast_shortfall,
         filters=(account_filter(),),
-        kept=("low", "min_balance"),
+        amounts=("min_balance",),
+        kept=("low",),
     ),
     EventType(
         name="budget.threshold",
@@ -720,13 +802,22 @@ CATALOG: tuple[EventType, ...] = (
         description="A transaction reached posted: a bank row cleared, an import, or one "
         "entered as posted.",
         properties={
-            "transaction_id": UUID_S,
+            "transaction_id": UUID_N,
             "date": DATE_S,
             "account": PATH_N,
             "counterparty_account": PATH_N,
             "category": PATH_N,
             "amount": DEC_N,
             "currency": STR_N,
+            "correction": {
+                "type": "object",
+                "properties": {
+                    "part": {"enum": ["reversal", "replacement", "restatement"]},
+                    "corrects": UUID_N,
+                },
+                "required": ["part", "corrects"],
+                "additionalProperties": False,
+            },
         },
         required=("transaction_id", "date", "account", "counterparty_account", "category"),
         project=_transaction_posted,
@@ -744,7 +835,7 @@ CATALOG: tuple[EventType, ...] = (
         "pending row voided. transaction_id is the row taken out; voided_id the zero row a "
         "posted void left.",
         properties={
-            "transaction_id": UUID_S,
+            "transaction_id": UUID_N,
             "voided_id": UUID_N,
             "void_id": UUID_S,
             "reason": {
@@ -775,10 +866,10 @@ CATALOG: tuple[EventType, ...] = (
     EventType(
         name="transaction.restored",
         description="A voided row was restored and counts again. transaction_id is the row that "
-        "counts now; original_id the row the void had taken out.",
+        "counts now; original_id the row the void had taken out, if its ID is still known.",
         properties={
-            "transaction_id": UUID_S,
-            "original_id": UUID_S,
+            "transaction_id": UUID_N,
+            "original_id": UUID_N,
             "void_id": UUID_S,
             "prior_status": {"type": "string", "enum": ["pending", "posted"]},
             "date": DATE_S,

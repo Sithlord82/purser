@@ -11,12 +11,11 @@ import uuid
 from typing import Any
 from urllib.parse import urlencode
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from purser import transaction_identity
 from purser.config import get_settings
 from purser.ledger import LedgerError
-from purser.models import Transaction
 
 PRESENT_MAX = 50
 NOTE_MAX = 200
@@ -38,10 +37,13 @@ def selection_link(
         ids = list(dict.fromkeys(uuid.UUID(str(t)) for t in transaction_ids))
     except ValueError as exc:
         raise LedgerError("transaction_ids must be transaction UUIDs") from exc
-    found = set(session.execute(select(Transaction.id).where(Transaction.id.in_(ids))).scalars())
+    found = transaction_identity.resolve_many(session, ids)
     missing = [str(i) for i in ids if i not in found]
     if missing:
         raise LedgerError(f"unknown transaction id(s): {', '.join(missing)}")
-    query = [("id", str(i)) for i in ids] + ([("note", note)] if note else [])
+    exact = set(found.values())
+    mapped = transaction_identity.references(session, exact)
+    public = dict.fromkeys(mapped[found[i]] for i in ids)
+    query = [("id", str(i)) for i in public] + ([("note", note)] if note else [])
     base = get_settings().public_url.rstrip("/")
-    return {"url": f"{base}/selection?{urlencode(query)}", "count": len(ids)}
+    return {"url": f"{base}/selection?{urlencode(query)}", "count": len(public)}

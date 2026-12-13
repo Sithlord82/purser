@@ -61,7 +61,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, exists, func, select, text
+from sqlalchemy import and_, exists, func, or_, select, text
 from sqlalchemy.orm import Session, aliased, selectinload
 
 from purser import audit, balances, clock, events, matching, voids
@@ -146,6 +146,10 @@ class Entry:
     legacy: bool = False
 
     @property
+    def date(self) -> date:
+        return self.head.split_line_date or self.head.date
+
+    @property
     def leg(self) -> Decimal:
         """What the line books on its account: the line negated."""
         return -core.quantize(self.amount)
@@ -187,6 +191,40 @@ def live_entries(
     ).all():
         out[entry.split_root].append((entry, merge))
     return out
+
+
+def move_split_entries(
+    session: Session,
+    source: Transaction,
+    destination: Transaction,
+    *,
+    token: ApiToken | None,
+) -> None:
+    """Move an exact settlement with unchanged account lines.
+
+    The destination already carries the same clearing postings. Moving
+    the split part of the merge leaves its bank records and anchor share intact.
+    """
+    source_root = bank_lineage.correction_roots(session, [source.id])[source.id]
+    entries = live_entries(session, [source_root]).get(source_root, [])
+    if not entries:
+        return
+    root = bank_lineage.correction_roots(session, [destination.id])[destination.id]
+    for entry, _ in entries:
+        entry.split_root = root
+    session.flush()
+    audit.record(
+        session,
+        actor_token_id=token.id if token is not None else None,
+        action="merge.move_split",
+        entity_type="transaction",
+        entity_id=destination.id,
+        before={"split_id": str(source.id)},
+        after={
+            "split_id": str(destination.id),
+            "merge_ids": [str(record.id) for record in {m.id: m for _, m in entries}.values()],
+        },
+    )
 
 
 def _same(a: Decimal, b: Decimal) -> bool:
@@ -307,6 +345,26 @@ def _load(session: Session, ids: Any) -> list[Transaction]:
     )
 
 
+def _written_split(row: Transaction) -> bool:
+    # An entered scheduled occurrence (decision 308) is the schedule's standing
+    # instruction; its entry terms follow every correction and reopen.
+    return (
+        row.origin in USER_ORIGINS
+        or row.entry_terms is not None
+        or row.split_line_date is not None
+        or (row.status == "pending" and row.source_fetch_id is not None)
+    )
+
+
+def _written_split_clause(row: Any) -> Any:
+    return or_(
+        row.origin.in_(USER_ORIGINS),
+        row.entry_terms.is_not(None),
+        row.split_line_date.is_not(None),
+        and_(row.status == "pending", row.source_fetch_id.is_not(None)),
+    )
+
+
 def open_entries(
     session: Session,
     *,
@@ -333,9 +391,9 @@ def open_entries(
     if account_ids is not None:
         query = query.where(Posting.account_id.in_(account_ids))
     if since is not None:
-        query = query.where(Transaction.date >= since)
+        query = query.where(func.coalesce(Transaction.split_line_date, Transaction.date) >= since)
     if user_only:
-        query = query.where(Transaction.origin.in_(USER_ORIGINS))
+        query = query.where(_written_split_clause(Transaction))
     heads = _load(session, session.execute(query).scalars())
     wanted = set(account_ids) if account_ids is not None else None
     out = []
@@ -434,9 +492,9 @@ def is_waiting(entry: Entry, cover: Coverage) -> bool:
     return (
         entry.merge_kind is None
         and not entry.legacy
-        and entry.head.origin in USER_ORIGINS
+        and _written_split(entry.head)
         and feed_connected(entry.account)
-        and (cover.start is None or entry.head.date >= cover.start)
+        and (cover.start is None or entry.date >= cover.start)
     )
 
 
@@ -448,10 +506,10 @@ def is_matchable(entry: Entry, cover: Coverage) -> bool:
     return (
         entry.merge_kind is None
         and not entry.legacy
-        and entry.head.origin in USER_ORIGINS
+        and _written_split(entry.head)
         and not entry.account.is_virtual
         and entry.account.closed_at is None
-        and (cover.start is None or entry.head.date >= cover.start)
+        and (cover.start is None or entry.date >= cover.start)
     )
 
 
@@ -491,7 +549,7 @@ def waiting_entries(session: Session, *, account_ids: list[uuid.UUID] | None = N
                     leg.account_id != entry.split_account_id,
                     entry.status.in_(matching.MATCHABLE_STATUSES),
                     entry.superseded_by.is_(None),
-                    entry.origin.in_(USER_ORIGINS),
+                    _written_split_clause(entry),
                 )
             ),
         )
@@ -520,11 +578,11 @@ def entry_state(entry: Entry, cover: Coverage) -> str:
         return "kept"
     if not feed_connected(entry.account):
         return "no_feed"
-    if cover.start is not None and entry.head.date < cover.start:
-        if cover.covered_through is not None and entry.head.date <= cover.covered_through:
+    if cover.start is not None and entry.date < cover.start:
+        if cover.covered_through is not None and entry.date <= cover.covered_through:
             return f"covered_by_{cover.covered_by}"
         return "before_feed"
-    if entry.head.origin not in USER_ORIGINS:
+    if not _written_split(entry.head):
         return "imported"
     return "waiting"
 
@@ -538,7 +596,7 @@ def held_for_waiting(session: Session, account: Account, as_of: date) -> tuple[D
     held = Decimal(0)
     count = 0
     for entry in waiting_entries(session, account_ids=[account.id]):
-        if entry.head.date <= as_of:
+        if entry.date <= as_of:
             held += entry.leg
             count += 1
     return core.quantize(held), count
@@ -859,6 +917,7 @@ def _repoint_split(
                 amount=core.quantize(Decimal(p.amount)),
                 currency=p.currency.strip(),
                 memo=p.memo,
+                takes_difference=p.takes_difference,
             )
         )
     if head.status == core.Status.POSTED.value:
@@ -2062,7 +2121,7 @@ def _entry_out(entry: Entry) -> dict[str, Any]:
     return {
         "transaction_id": str(entry.head.id),
         "line": entry.line,
-        "date": entry.head.date,
+        "date": entry.date,
         "payee": entry.head.payee.name if entry.head.payee else None,
         "amount": entry.leg,
         "memo": entry.memo,
@@ -2154,9 +2213,9 @@ def attention_items(
             and e.key not in fitting
             and not any(legs[r.id] == e.leg and in_row_window(e.head.date, r.date) for r in rows)
         }
-        # The rows a person may merge by hand: those of the entries' sign,
+        # The rows a person may merge by hand: those in any waiting direction,
         # and every combination's row (the review opens on it).
-        sign = sum((e.leg for e in waiting), Decimal(0)) > 0
+        directions = {e.leg > 0 for e in waiting}
         combined = {c.row.id for c in combinations}
         items.append(
             {
@@ -2174,7 +2233,7 @@ def attention_items(
                 "rows": [
                     _row_out(r, legs[r.id])
                     for r in rows
-                    if (legs[r.id] > 0) == sign or r.id in combined
+                    if (legs[r.id] > 0) in directions or r.id in combined
                 ],
                 "combinations": [
                     {
@@ -2204,7 +2263,7 @@ def lines_without_counterpart(session: Session, head: Transaction) -> set[int]:
     """The lines of split ``head`` (counting from 1) that are waiting
     entries historical with no counterpart (decision 228), as their
     account's list reads them (``attention_items``)."""
-    if head.origin not in USER_ORIGINS or head.date >= clock.ledger_today() - timedelta(
+    if not _written_split(head) or head.date >= clock.ledger_today() - timedelta(
         days=ROW_WINDOW_AFTER_DAYS
     ):
         return set()
@@ -2240,7 +2299,7 @@ def attention_count(session: Session, *, account_id: uuid.UUID | None = None) ->
             leg.account_id != entry.split_account_id,
             entry.status.in_(matching.MATCHABLE_STATUSES),
             entry.superseded_by.is_(None),
-            entry.origin.in_(USER_ORIGINS),
+            _written_split_clause(entry),
             destination.is_virtual.is_(False),
             destination.connection_id.is_not(None),
             destination.closed_at.is_(None),

@@ -5,7 +5,7 @@
  * alone (guardrail 9). */
 
 import type { WidgetHost } from "../lib/host";
-import { clear, h, icon, money, moneySign, pathLabel, shortDate } from "../lib/kit";
+import { clear, h, icon, money, moneySign, negateMoney, pathLabel, shortDate } from "../lib/kit";
 
 /** One active-budget line that went over or is projected to (#706). */
 export interface DigestBudgetLine {
@@ -31,7 +31,7 @@ export interface WhatsNewResult {
   matches_truncated: boolean;
   price_changes: { payee: string; delta: string; schedule_id: string }[];
   price_changes_truncated: boolean;
-  forecast_flags: { account: string; low: string | null; date: string }[];
+  forecast_flags: { account: string; low: string | null; date: string; threshold_kind?: string }[];
   upcoming: {
     count: number;
     total: string;
@@ -101,11 +101,12 @@ export function render(data: WhatsNewResult, host: WidgetHost): void {
   }
   for (const flag of data.forecast_flags) {
     const leaf = flag.account.split(".").at(-1) ?? flag.account;
-    lines.push(
-      line("alert", "var(--text-warning)", [
-        `${leaf.charAt(0).toUpperCase()}${leaf.slice(1)} projected${flag.low ? ` at ${money(flag.low)}` : " short"} on ${shortDate(flag.date)}`,
-      ]),
-    );
+    const account = leaf.charAt(0).toUpperCase() + leaf.slice(1);
+    const description = flag.threshold_kind === "credit_limit"
+      ? `first projected over its credit limit on ${shortDate(flag.date)}${flag.low ? ` · peak owed ${money(negateMoney(flag.low))}` : ""}`
+      : `projected${flag.low ? ` at ${money(flag.low)}` : " short"} on ${shortDate(flag.date)}`;
+    lines.push(line("alert", "var(--text-warning)", [`${account} ${description}`]));
+
   }
   const budget = data.budget;
   if (budget?.count) {

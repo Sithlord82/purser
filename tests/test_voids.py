@@ -40,6 +40,7 @@ from purser.models import (
 )
 from tests import test_feed
 from tests.conftest import now, today
+from tests.revision_rows import exact_revision, live_revision_id
 from tests.test_feed import FeedHarness, _account_id_by_path, payload_of
 
 harness = test_feed.harness
@@ -144,12 +145,12 @@ class TestVoidADuplicateFeedRow:
         client = harness.client
         starting = _starting_amount(dup.account)
         assert starting is not None
-        assert _difference(client, dup.account) == Decimal("12.99")
+        assert _difference(client, dup.account) == Decimal("-12.99")
         before_balance = _balance(client, dup.account)
         before_networth = _networth(client)
 
         voided = dup.void()
-        assert voided["voided_id"] != dup.again_id
+        assert voided["voided_id"] == dup.again_id
         assert voided["amount"] == "0.0000"
         assert voided["void"]["reason"] == "duplicate"
         assert voided["void"]["duplicate_of"] == dup.first_id
@@ -174,20 +175,21 @@ class TestVoidADuplicateFeedRow:
         (zero,) = [i for i in shown if i["id"] == voided["voided_id"]]
         assert zero["void"]["reason"] == "duplicate" and zero["amount"] == "0.0000"
         # The original and its reversal stay in the ledger, linked.
-        everything = _items(client, dup.account, include_collapsed=True)
-        reversal = next(i for i in everything if i["description"] == f"Reversal of {dup.again_id}")
+        history = client.get(f"/transactions/{dup.again_id}/history").json()
+        (change,) = history["changes"]
+        reversal = exact_revision(change["reversal_revision_id"])
         assert Decimal(reversal["amount"]) == Decimal("12.99")
-        original = client.get(f"/transactions/{dup.again_id}").json()
+        original = exact_revision(dup.again_id)
         assert original["status"] == "posted" and original["content_hash"]
         assert original["void"]["void_id"] == voided["void_id"]
-        zero_detail = client.get(f"/transactions/{voided['voided_id']}").json()
+        zero_detail = exact_revision(change["revision_id"])
         assert zero_detail["reverses_id"] == reversal["id"]
 
     def test_no_sync_backfill_or_refetch_brings_it_back(self, harness: FeedHarness) -> None:
         dup = _Duplicate(harness)
         dup.void()
         client = harness.client
-        count = len(_items(client, dup.account, include_collapsed=True))
+        count = len(_items(client, dup.account, include_voided=True))
         assert harness.sync(dup.cid)["imported"] == 0
         assert harness.backfill(dup.cid, windows=1)["imported"] == 0
         resp = client.post(
@@ -196,7 +198,7 @@ class TestVoidADuplicateFeedRow:
         )
         assert resp.status_code == 200, resp.text
         assert resp.json()["imported"] == 0
-        assert len(_items(client, dup.account, include_collapsed=True)) == count
+        assert len(_items(client, dup.account, include_voided=True)) == count
         assert _difference(client, dup.account) == 0
 
     def test_purge_keeps_the_void_and_replay_applies_it_again(self, harness: FeedHarness) -> None:
@@ -253,7 +255,7 @@ class TestVoidADuplicateFeedRow:
         assert restored["category_path"] == voided["category_path"]
         assert restored["void"] is None
         assert _balance(client, dup.account) == before
-        assert _difference(client, dup.account) == Decimal("12.99")
+        assert _difference(client, dup.account) == Decimal("-12.99")
         # A second restore is refused, by either id.
         for ref in (voided["voided_id"], dup.again_id):
             again = client.post(f"/transactions/{ref}/restore")
@@ -321,9 +323,10 @@ class TestVoidedPending:
         resp = client.post(f"/transactions/{row['id']}/restore")
         assert resp.status_code == 200, resp.text
         clone = resp.json()
-        assert clone["id"] != row["id"] and clone["status"] == "pending"
+        assert clone["id"] == row["id"] and clone["status"] == "pending"
         assert clone["content_hash"] == held
-        assert client.get(f"/transactions/{row['id']}").json()["content_hash"] is None
+        assert exact_revision(row["id"])["content_hash"] is None
+        clone_revision = live_revision_id(clone["id"])
         # The bank posts it under the same identity (decision 70): the posted
         # row takes the identity over and supersedes the clone.
         posted = {k: v for k, v in pending.items() if k != "pending"}
@@ -333,8 +336,11 @@ class TestVoidedPending:
         live = _items(client, account)
         (now_posted,) = [i for i in live if i["description"] == "FUEL STOP"]
         assert now_posted["status"] == "posted"
-        detail = client.get(f"/transactions/{clone['id']}").json()
-        assert detail["status"] == "void" and detail["superseded_by"] == now_posted["id"]
+        detail = exact_revision(clone_revision)
+        assert (
+            detail["status"] == "void"
+            and detail["superseded_by_transaction_id"] == now_posted["id"]
+        )
 
 
 # --------------------------------------------------------------------------
@@ -511,10 +517,10 @@ class TestGuards:
         book = _Book(db_session)
         # A corrected original: void the row that stands now.
         corrected = book.bank("-20.00")
-        head = ledger.update_transaction(
+        ledger.update_transaction(
             db_session, tx_id=corrected.id, token=token, description="renamed"
         )
-        with pytest.raises(LedgerError, match=f"void the row that stands for it now, {head.id}"):
+        with pytest.raises(LedgerError, match="was corrected while the void was being checked"):
             _void(db_session, corrected, token)
         # A reversal leg.
         reversal = db_session.execute(
@@ -522,7 +528,7 @@ class TestGuards:
         ).scalar_one()
         with pytest.raises(LedgerError, match="reversal leg"):
             _void(db_session, reversal, token)
-        # A transfer: convert it back (or unlink it) first.
+        # An imported transfer: convert it back (or unlink it) first.
         transfer = ledger.create_transfer(
             db_session,
             from_account_ref=str(book.checking.id),
@@ -530,6 +536,7 @@ class TestGuards:
             amount=Decimal("100.00"),
             date=today() - timedelta(days=3),
             requested_status=core.Status.POSTED,
+            origin=core.Origin.IMPORT,
             token=token,
         )
         with pytest.raises(LedgerError, match="a transfer is not voided"):
@@ -951,7 +958,7 @@ def _categorize(client: TestClient, tx_id: str) -> str:
     resp = client.patch(f"/transactions/{tx_id}", json={"category": "expenses.streaming"})
     assert resp.status_code == 200, resp.text
     head = str(resp.json()["id"])
-    assert head != tx_id
+    assert head == tx_id
     return head
 
 
@@ -1187,8 +1194,8 @@ class TestRestoreAPostedPending:
         ]
         # Nothing counts as voided any more; the pending points at its posting.
         assert _items(client, account, include_voided=True) == live
-        detail = client.get(f"/transactions/{p['id']}").json()
-        assert detail["superseded_by"] == live[0]["id"] and detail["void"] is None
+        detail = exact_revision(p["id"])
+        assert detail["superseded_by_transaction_id"] == live[0]["id"] and detail["void"] is None
         resp = client.post(f"/transactions/{p['id']}/restore")
         assert resp.status_code == 422 and f"posted this charge as transaction {live[0]['id']}" in (
             resp.text
@@ -1197,11 +1204,11 @@ class TestRestoreAPostedPending:
             (event,) = session.execute(
                 select(Event).where(Event.type == "transaction.void_posted")
             ).scalars()
-            assert str(event.entity_id) == live[0]["id"]
+            assert str(event.entity_id) == live_revision_id(live[0]["id"])
             news = digest.whats_new(session)
             assert news["voided_pendings_posted"] == [
                 {
-                    "transaction_id": live[0]["id"],
+                    "transaction_id": live_revision_id(live[0]["id"]),
                     "voided_pending_id": p["id"],
                     "date": live[0]["date"],
                 }
@@ -1265,17 +1272,19 @@ class TestSignChangeOfAVoidedLine:
         voided = client.post(
             f"/transactions/{held['id']}/void", json={"reason": "information_only"}
         ).json()
-        before = len(_items(client, account, include_collapsed=True))
+        before = len(_items(client, account, include_voided=True))
         result = sync(harness, cid, [flipped(original, "b")])
         assert (result["imported"], result["sign_changed"], result["skipped_sign_changed"]) == (
             0,
             1,
             1,
         )
-        assert len(_items(client, account, include_collapsed=True)) == before
+        assert len(_items(client, account, include_voided=True)) == before
         (record,) = _last_sync_after()["sign_changes"]
         assert record["voided"] == "true" and record["outcome"] == "skipped"
-        assert record["original_id"] == voided["voided_id"]  # the VOID row a person opens
+        assert record["original_id"] == live_revision_id(
+            voided["voided_id"]
+        )  # the VOID row a person opens
         assert record["bank_row_id"] == held["id"]
         with db.get_sessionmaker()() as session:
             from purser.models import Suggestion
@@ -1420,13 +1429,13 @@ class TestWhatTheStartingBalanceCounted:
         resp = client.patch(f"/transactions/{again_id}", json={"amount": "-15.00"})
         assert resp.status_code == 200, resp.text
         head = resp.json()["id"]
-        assert _difference(client, account) == Decimal("2.01")
+        assert _difference(client, account) == Decimal("-2.01")
         resp = client.post(f"/transactions/{head}/void", json={"reason": "information_only"})
         assert resp.status_code == 200, resp.text
         assert _difference(client, account) == 0
         assert _starting_amount(account) == starting - Decimal("12.99")
         assert client.post(f"/transactions/{again_id}/restore").status_code == 200
-        assert _difference(client, account) == Decimal("2.01")
+        assert _difference(client, account) == Decimal("-2.01")
         assert _starting_amount(account) == starting
 
     def test_a_pending_counted_then_and_posted_since(self, harness: FeedHarness) -> None:

@@ -175,10 +175,8 @@ def test_a_hand_categorized_payment_with_a_signal_is_recommended_not_linked(
     assert _merged_into(migrated_engine, out_head) is None
     assert _auto_links(client) == []
     (card,) = _cards(client, "open")
-    assert (card["draft"]["outgoing_id"], card["draft"]["incoming_id"]) == (out_head, in_id)
-    assert [(c["outgoing_id"], c["incoming_id"]) for c in _candidates(client)] == [
-        (out_head, in_id)
-    ]
+    assert (card["draft"]["outgoing_id"], card["draft"]["incoming_id"]) == (out_id, in_id)
+    assert [(c["outgoing_id"], c["incoming_id"]) for c in _candidates(client)] == [(out_id, in_id)]
     # A second pass still leaves the decision to the person.
     assert _pass()["transfers_auto_linked"] == 0
     accepted = client.post(f"/suggestions/{card['id']}/decide", json={"decision": "accept"})
@@ -217,10 +215,8 @@ def test_a_categorized_pair_without_a_signal_gets_its_card(
     assert _pass()["transfers_auto_linked"] == 0
 
     (card,) = _cards(client, "open")
-    assert (card["draft"]["outgoing_id"], card["draft"]["incoming_id"]) == (out_head, in_id)
-    assert [(c["outgoing_id"], c["incoming_id"]) for c in _candidates(client)] == [
-        (out_head, in_id)
-    ]
+    assert (card["draft"]["outgoing_id"], card["draft"]["incoming_id"]) == (out_id, in_id)
+    assert [(c["outgoing_id"], c["incoming_id"]) for c in _candidates(client)] == [(out_id, in_id)]
     accepted = client.post(f"/suggestions/{card['id']}/decide", json={"decision": "accept"})
     assert accepted.status_code == 200, accepted.text
     assert _merged_into(migrated_engine, out_head) is not None
@@ -263,7 +259,7 @@ def test_a_pair_four_days_apart_is_inside_the_default_window(
     if who == "human":
         assert linked == 0
         (card,) = _cards(client, "open")
-        assert {card["draft"]["outgoing_id"], card["draft"]["incoming_id"]} == {head, in_id}
+        assert {card["draft"]["outgoing_id"], card["draft"]["incoming_id"]} == {out_id, in_id}
     else:
         assert linked == 1
         assert _merged_into(migrated_engine, head) == _merged_into(migrated_engine, in_id)
@@ -347,7 +343,7 @@ def test_every_categorizer_is_recommended_and_a_link_keeps_every_balance(
         payee=PAID_TEXT,
         content_hash=f"in-{tag}",
     )
-    assert (out_head, in_id) in {(c["outgoing_id"], c["incoming_id"]) for c in _candidates(client)}
+    assert (out_id, in_id) in {(c["outgoing_id"], c["incoming_id"]) for c in _candidates(client)}
     before = _real_balances(migrated_engine)
 
     linked = _pass()["transfers_auto_linked"]

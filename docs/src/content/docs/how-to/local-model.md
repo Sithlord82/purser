@@ -123,11 +123,13 @@ error text.
 With a provider saved, Purser categorizes after every bank sync: rules first,
 then your earlier choices for the same payee, then the model for what is
 left. Only transactions with no category are sent to the model this way.
-Each answer is recorded with the model's name and confidence and can be
-changed like any category. A failing server never breaks a sync: Purser stops
+Each answer is recorded in the audit log with the model's name and confidence.
+An applied category can be changed in the Purser UI. A `transfer` answer
+leaves the row uncategorized for Purser's own
+[transfer matching](../../how-to/transfers/). A failing server never breaks a sync: Purser stops
 asking it for the rest of that pass and leaves those rows uncategorized.
 
-An answer below the confidence floor (`ai_min_confidence`, 0.7 by default;
+A category below the confidence floor (`ai_min_confidence`, 0.7 by default;
 **Minimum confidence** on the same tab, as a percentage) is not applied
 either: the row stays uncategorized and, for a bank row,
 [needs review](../../how-to/review-new-transactions/). Raise the floor when
@@ -153,7 +155,7 @@ send to the model yourself, signed in to the web app, are not limited and
 not counted. With the limit at 0, an API token cannot send anything.
 
 Each transaction is sent once per model. If the model could not place it (no
-usable answer, or one below the confidence floor), Purser does not send it
+usable answer, a category below the confidence floor, or `transfer`), Purser does not send it
 again after every sync: the answer would be the same. It is sent again only
 when you change the model or the provider. A failed request is not an answer,
 so it does not count against the limit and the transaction is tried again.
@@ -186,11 +188,12 @@ from the web app is not held to the daily limit. An agent's or app's ask with
 an API token is: each transaction it sends counts, and once the day's limit
 is reached the call is refused, or the transactions past it are answered
 `not_asked`, with the answer's `limit` saying how many were left out and when
-the count starts again (midnight in the household time zone). Its answer is applied only at or above the confidence
-floor (85% for a transfer to one of your accounts), the same as after a sync.
-Purser then tells you, for each transaction, what happened: the category
-changed, the model agreed with the category it has, the model was not sure
-enough (with what it suggested), or the transaction is one this cannot apply
+the count starts again (midnight in the household time zone). A category
+applies at or above the same confidence floor as after a sync. A `transfer`
+answer appears in the results and leaves the category as it was. Purser
+handles linking through its own transfer matching.
+Purser also tells you when the category changed, the model agreed with it,
+the model was unsure (and what it suggested), or the transaction is one this cannot apply
 to (a split, a transfer, a securities trade, a balance adjustment or starting
 balance, a transaction on a closed account). `"dry_run": true` asks and shows
 the answers without changing any category. The transactions were still sent,

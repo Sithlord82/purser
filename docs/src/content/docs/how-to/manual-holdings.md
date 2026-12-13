@@ -174,7 +174,7 @@ Positions tab. An agent calls
 
 - **Shares.** Every share held the day before becomes that many shares, at
   the start of the effective date: 40 shares in a 2-for-1 split become 80.
-  The result is rounded to ten decimal places. Other events dated that day
+  The result is rounded to six decimal places. Other events dated that day
   are in post-split shares.
 - **Basis.** The total cost basis stays the same, so the basis per share is
   divided by the ratio. If you track tax lots, every lot keeps its own total
@@ -600,6 +600,11 @@ curl -X POST https://purser.example.com/prices \
   plan's site, recorded as above.
 
 ## Tax lots and equity awards
+
+In the Purser UI, select a symbol on **Investments** or the account's
+**Holdings** card to open its lots. For an account that has equity awards,
+the **Unvested** line also links to the vest schedule. These units stay
+outside the holdings and net worth totals.
 
 A position entered in Purser can also track its tax lots (acquisition date,
 remaining shares, basis), and the account its equity awards and vest

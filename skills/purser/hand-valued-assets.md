@@ -39,6 +39,21 @@ a lender feed follows the lender: each sync posts a "Balance the lender
 reported" row for any difference, so an entry made there is kept but brought
 back to the lender's figure by the next sync on or after its date.
 
+## Set up a mortgage or loan
+
+Use the closing disclosure or a statement. Call
+`set_loan_terms(account, original_amount, started_on, term_months, annual_rate)`
+with the figures the person supplied. If known, include the first payment date,
+frequency, interest method and required principal-and-interest payment. Ask for
+missing required figures. Choose an expense category dedicated to this loan's
+interest and leave escrow and insurance as payment-schedule lines.
+
+Use `record_rate_change(account, effective_on, annual_rate, payment=...)` for a
+dated change. Call `loan_payoff(account)` for required payments versus the
+person's schedule. Use `loan_payoff(account, extra="500.00")` for an unsaved
+what-if. Use its computed differences as given. Loan terms and forecasts leave
+the register balance to the register and the lender's feed.
+
 ## Money put in is not a gain
 
 What was paid is money put in: `record_value_change(account, as_of, amount,

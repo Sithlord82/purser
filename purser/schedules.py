@@ -35,7 +35,18 @@ from typing import Any
 from sqlalchemy import exists, or_, select
 from sqlalchemy.orm import Session, selectinload
 
-from purser import appsettings, audit, clock, crypto, events, occurrences, voids
+from purser import (
+    appsettings,
+    audit,
+    balances,
+    clock,
+    crypto,
+    due_entries,
+    events,
+    occurrences,
+    schedule_lines,
+    voids,
+)
 from purser import cycles as cycles_service
 from purser import ledger as ledger_service
 from purser import networth as networth_service
@@ -55,6 +66,7 @@ from purser.models import (
     Payee,
     Posting,
     Schedule,
+    ScheduleLine,
     Suggestion,
     Transaction,
 )
@@ -65,7 +77,7 @@ NEXT_DUE_LOOKAHEAD_DAYS = 366
 
 AMOUNT_TYPES = ("fixed", "estimated")
 ESTIMATE_BASES = tuple(b.value for b in core_forecasting.EstimateBasis)
-AUTOPOST_POLICIES = ("auto_post", "wait_for_match", "reminder_only")
+AUTOPOST_POLICIES = ("auto_post", "wait_for_match")
 # The amount match's date window can be no wider than the matcher's own
 # candidate window (decision 142).
 MATCH_DAYS_MAX = core_matching.DATE_WINDOW_DAYS
@@ -81,8 +93,12 @@ AMOUNT_MATCH_OFFER_MIN_CONFIRMED = 2
 STATEMENT_DUE_WINDOW_DAYS = 14
 
 
-def get_schedule(session: Session, schedule_id: uuid.UUID) -> Schedule:
-    schedule = session.get(Schedule, schedule_id)
+def get_schedule(session: Session, schedule_id: uuid.UUID, *, lock: bool = False) -> Schedule:
+    schedule = (
+        due_entries.lock_schedule(session, schedule_id)
+        if lock
+        else session.get(Schedule, schedule_id)
+    )
     if schedule is None:
         raise NotFoundError(f"schedule {schedule_id} not found")
     return schedule
@@ -489,7 +505,7 @@ def create_schedule(
     payee_name: str | None = None,
     category_path: str | None = None,
     estimate_basis: str | None = None,
-    autopost_policy: str = "wait_for_match",
+    autopost_policy: str = "auto_post",
     source: str = "manual",
     dtstart: date_type | None = None,
     counterparty_account_ref: str | None = None,
@@ -508,6 +524,10 @@ def create_schedule(
     payee_match_text: str | None = None,
     once: bool = False,
     ends_on: date_type | None = None,
+    lines: list[schedule_lines.Line] | None = None,
+    on_difference: str | None = None,
+    difference_target: str | None = None,
+    difference_sent: bool = False,
 ) -> Schedule | Suggestion:
     """Create an ACTIVE schedule and materialize it. With ``propose`` the
     caller asks instead (#436): a **suggestion** carrying the validated draft
@@ -534,7 +554,7 @@ def create_schedule(
     if account.closed_at is not None:
         raise LedgerError(f"{account.path} is closed; reopen it before scheduling against it")
     if autopost_policy not in AUTOPOST_POLICIES:
-        raise LedgerError("autopost_policy must be auto_post | wait_for_match | reminder_only")
+        raise LedgerError("autopost_policy must be auto_post | wait_for_match")
     if counterparty_account_ref is not None and category_path is not None:
         raise LedgerError("a schedule is either a transfer (counterparty) or flat (category)")
     counterparty = _resolve_counterparty(session, account, counterparty_account_ref)
@@ -695,6 +715,15 @@ def create_schedule(
             "status": status,
         },
     )
+    schedule_lines.store(
+        session,
+        schedule,
+        lines=lines,
+        on_difference=on_difference,
+        difference_target=difference_target,
+        difference_sent=difference_sent,
+        token=token,
+    )
     if status == "active":
         materialize_schedule(session, schedule)
     return schedule
@@ -791,7 +820,7 @@ def _relabel_instances(
         crypto.blind_index(core.normalize_payee(old_payee_name)) if old_payee_name else None
     )
     changed: list[str] = []
-    for tx in _live_instances(session, schedule):
+    for tx in _live_instances(session, schedule, lock=True):
         touched = False
         if rename and tx.description == old_name:
             tx.description = schedule.name
@@ -851,6 +880,10 @@ def update_schedule(
     once: bool = False,
     ends_on: date_type | None = None,
     ends_on_set: bool = False,
+    lines: list[schedule_lines.Line] | None = None,
+    on_difference: str | None = None,
+    difference_target: str | None = None,
+    difference_sent: bool = False,
 ) -> UpdatedSchedule:
     """Edit the rule (write scope). Live, un-pinned instances are resynced:
     slots the new rule no longer produces are voided-and-released, amounts
@@ -888,7 +921,7 @@ def update_schedule(
     sent rrule or the current one (decision 211). The resync then drops the
     live instances the rule no longer produces, those after the end."""
     _require_write(token, "editing a schedule")
-    schedule = get_schedule(session, schedule_id)
+    schedule = get_schedule(session, schedule_id, lock=True)
     if schedule.status == "ended":
         raise LedgerError("an ended schedule is terminal; create a new one")
     refuse_out_of_range(dtstart, "dtstart")
@@ -974,7 +1007,7 @@ def update_schedule(
     schedule.later_window = cycle.later_window
     if autopost_policy is not None:
         if autopost_policy not in AUTOPOST_POLICIES:
-            raise LedgerError("autopost_policy must be auto_post | wait_for_match | reminder_only")
+            raise LedgerError("autopost_policy must be auto_post | wait_for_match")
         schedule.autopost_policy = autopost_policy
     rule_changed = False
     if (
@@ -1072,6 +1105,15 @@ def update_schedule(
         entity_id=schedule.id,
         before=before,
         after=_schedule_audit_shape(schedule),
+    )
+    schedule_lines.store(
+        session,
+        schedule,
+        lines=lines,
+        on_difference=on_difference,
+        difference_target=difference_target,
+        difference_sent=difference_sent,
+        token=token,
     )
     if schedule.status == "active":
         if shape_changed:
@@ -1178,7 +1220,7 @@ def pause_schedule(session: Session, *, schedule_id: uuid.UUID, token: ApiToken)
     """Stop expecting: live un-pinned instances are voided and their slots
     released, so resume re-materializes them. Pinned instances survive."""
     _require_write(token, "pausing a schedule")
-    schedule = get_schedule(session, schedule_id)
+    schedule = get_schedule(session, schedule_id, lock=True)
     if schedule.status != "active":
         raise LedgerError(f"only active schedules pause (status is {schedule.status})")
     _set_status(session, schedule, status="paused", token=token, action="schedule.paused")
@@ -1190,7 +1232,7 @@ def pause_schedule(session: Session, *, schedule_id: uuid.UUID, token: ApiToken)
 def resume_schedule(session: Session, *, schedule_id: uuid.UUID, token: ApiToken) -> Schedule:
     """paused -> active; materializes immediately."""
     _require_write(token, "activating a schedule")
-    schedule = get_schedule(session, schedule_id)
+    schedule = get_schedule(session, schedule_id, lock=True)
     if schedule.status == "ended":
         raise LedgerError("an ended schedule is terminal; create a new one")
     if schedule.status == "active":
@@ -1207,7 +1249,7 @@ def end_schedule(session: Session, *, schedule_id: uuid.UUID, token: ApiToken) -
     """Terminal. Live un-pinned instances are voided (slots released, though
     nothing will fill them again); history and matched instances are kept."""
     _require_write(token, "ending a schedule")
-    schedule = get_schedule(session, schedule_id)
+    schedule = get_schedule(session, schedule_id, lock=True)
     if schedule.status == "ended":
         return schedule
     _set_status(session, schedule, status="ended", token=token, action="schedule.ended")
@@ -1379,9 +1421,26 @@ def matched_actuals(session: Session, schedule: Schedule) -> list[tuple[Decimal,
             )
         ).scalars()
     )
-    if not matched:
-        return []
     heads = set(chain_heads(session, matched).values())
+    if schedule.counterparty_account_id is not None:
+        from purser import lineage, transfers
+
+        entered = select(Transaction.stable_id).where(
+            Transaction.schedule_id == schedule.id, Transaction.entry_terms.is_not(None)
+        )
+        candidates = session.scalars(
+            select(Transaction)
+            .options(selectinload(Transaction.postings).selectinload(Posting.account))
+            .where(
+                Transaction.stable_id.in_(entered),
+                Transaction.status == "posted",
+                Transaction.superseded_by.is_(None),
+                lineage.chain_head_clause(),
+            )
+        ).all()
+        heads.update(row.id for row in candidates if transfers.posted_backed_sides(session, row))
+    if not heads:
+        return []
     rows = session.execute(
         select(Posting.transaction_id, Posting.account_id, Posting.amount, Transaction.date)
         .join(Transaction, Transaction.id == Posting.transaction_id)
@@ -1512,21 +1571,24 @@ def instance_amount(session: Session, schedule: Schedule) -> Decimal:
 _instance_amount = instance_amount  # internal call sites predate the public name
 
 
-def _live_instances(session: Session, schedule: Schedule) -> list[Transaction]:
+def _live_instances(
+    session: Session, schedule: Schedule, *, include_entered: bool = False, lock: bool = False
+) -> list[Transaction]:
     """Unmatched expected instances of a schedule (any date — an overdue one
     is still due), postings loaded."""
-    return list(
-        session.execute(
-            select(Transaction)
-            .options(selectinload(Transaction.postings))
-            .where(
-                Transaction.schedule_id == schedule.id,
-                Transaction.status == core.Status.EXPECTED.value,
-                Transaction.superseded_by.is_(None),
-            )
-            .order_by(Transaction.date)
-        ).scalars()
+    stmt = (
+        select(Transaction)
+        .options(selectinload(Transaction.postings))
+        .where(
+            Transaction.schedule_id == schedule.id,
+            Transaction.superseded_by.is_(None),
+            Transaction.status.in_(("expected", "pending") if include_entered else ("expected",)),
+        )
+        .order_by(Transaction.date, Transaction.id)
     )
+    if lock:
+        stmt = stmt.with_for_update(key_share=True).execution_options(populate_existing=True)
+    return list(session.scalars(stmt))
 
 
 def _void_and_release(
@@ -1540,6 +1602,7 @@ def _void_and_release(
         "occurrence_date": (tx.occurrence_date.isoformat() if tx.occurrence_date else None),
     }
     occurrences.release(session, tx, reason=reason, actor=actor_token_id)
+    was_counted = tx.status == core.Status.PENDING
     tx.status = core.Status.VOID.value
     tx.occurrence_date = None
     session.flush()
@@ -1552,13 +1615,15 @@ def _void_and_release(
         before=before,
         after={"status": tx.status, "occurrence_date": None, "reason": reason},
     )
+    if was_counted:
+        balances.mark_dirty(session, tx.date)
 
 
 def _release_live_instances(
     session: Session, schedule: Schedule, *, actor_token_id: uuid.UUID | None, reason: str
 ) -> int:
     released = 0
-    for tx in _live_instances(session, schedule):
+    for tx in _live_instances(session, schedule, lock=True):
         if tx.schedule_pinned_at is not None or occurrences.protected(session, tx):
             continue  # the user's row, not the rule's
         _void_and_release(session, tx, actor_token_id=actor_token_id, reason=reason)
@@ -1566,12 +1631,20 @@ def _release_live_instances(
     return released
 
 
-def _set_instance_amount(tx: Transaction, amount: Decimal, account_id: uuid.UUID) -> None:
+def _set_instance_amount(
+    session: Session, tx: Transaction, amount: Decimal, account_id: uuid.UUID
+) -> None:
     """Move an instance's amount: the schedule account's leg takes ``amount``
     and the other leg (category, or counterparty in #232) the negation, so the
     zero-sum invariant holds by construction."""
+    changed = False
     for posting in tx.postings:
-        posting.amount = amount if posting.account_id == account_id else -amount
+        new = amount if posting.account_id == account_id else -amount
+        if posting.amount != new:
+            posting.amount = new
+            changed = True
+    if changed and tx.status == core.Status.PENDING:
+        balances.mark_dirty(session, tx.date)
 
 
 def _rule_slots(schedule: Schedule) -> set[date_type]:
@@ -1596,7 +1669,7 @@ def _resync_instances(
     slots = _rule_slots(schedule)
     plan = cycles_service.plan_schedule(session, schedule)
     flat_amount = _instance_amount(session, schedule) if plan is None else Decimal(0)
-    for tx in _live_instances(session, schedule):
+    for tx in _live_instances(session, schedule, lock=True):
         if tx.schedule_pinned_at is not None:
             continue
         if tx.occurrence_date not in slots:
@@ -1612,7 +1685,7 @@ def _resync_instances(
         )
         row = occurrences.ensure(session, tx)
         if amount != 0 and not occurrences.held(row, "amount", occurrences.amount_of(tx, schedule)):
-            _set_instance_amount(tx, amount, schedule.account_id)
+            _set_instance_amount(session, tx, amount, schedule.account_id)
             row.amount_overridden = False
     session.flush()
 
@@ -1631,7 +1704,7 @@ def _refresh_estimates(
     if schedule.amount_type != "estimated" or amount == 0:
         return 0
     moved: list[dict[str, str]] = []
-    for tx in _live_instances(session, schedule):
+    for tx in _live_instances(session, schedule, lock=True):
         if tx.schedule_pinned_at is not None:
             continue
         leg = next((p for p in tx.postings if p.account_id == schedule.account_id), None)
@@ -1641,7 +1714,7 @@ def _refresh_estimates(
         if occurrences.held(row, "amount", Decimal(leg.amount)):
             continue
         moved.append({"transaction_id": str(tx.id), "from": str(leg.amount), "to": str(amount)})
-        _set_instance_amount(tx, amount, schedule.account_id)
+        _set_instance_amount(session, tx, amount, schedule.account_id)
         row.amount_overridden = False
     if moved:
         session.flush()
@@ -1670,7 +1743,7 @@ def _refresh_cycle(
     little with each charge does not write an audit row every night. A slot
     the plan now sizes at zero keeps its instance (the user skips it)."""
     moved: list[dict[str, str]] = []
-    for tx in _live_instances(session, schedule):
+    for tx in _live_instances(session, schedule, lock=True):
         if tx.schedule_pinned_at is not None or tx.occurrence_date is None:
             continue
         new = plan.amount(tx.occurrence_date)
@@ -1694,7 +1767,7 @@ def _refresh_cycle(
                 "basis": plan.basis(tx.occurrence_date) or "",
             }
         )
-        _set_instance_amount(tx, new, schedule.account_id)
+        _set_instance_amount(session, tx, new, schedule.account_id)
         row.amount_overridden = False
     if moved:
         session.flush()
@@ -1732,7 +1805,15 @@ def refresh_next_due(session: Session, schedule: Schedule) -> date_type | None:
             start=today,
             end=today + timedelta(days=NEXT_DUE_LOOKAHEAD_DAYS),
         )
-        schedule.next_due = upcoming[0] if upcoming else None
+        occupied = set(
+            session.scalars(
+                select(Transaction.occurrence_date).where(
+                    Transaction.schedule_id == schedule.id,
+                    Transaction.occurrence_date.in_(upcoming),
+                )
+            )
+        )
+        schedule.next_due = next((slot for slot in upcoming if slot not in occupied), None)
     session.flush()
     return schedule.next_due
 
@@ -1783,9 +1864,9 @@ def touch_instance(session: Session, tx: Transaction, *, pin: bool) -> None:
     """Hook for the ledger/matching write paths (#231): a token-bearing edit
     pins the instance; every instance change re-derives the schedule's
     ``next_due`` so the cache never drifts from the rows."""
-    if tx.schedule_id is None:
+    if tx.schedule_id is None or tx.entry_terms is not None:
         return
-    if pin and tx.status == core.Status.EXPECTED.value:
+    if pin and due_entries.is_plan(tx):
         tx.schedule_pinned_at = datetime.now(UTC)
     schedule = session.get(Schedule, tx.schedule_id)
     if schedule is not None:
@@ -1831,12 +1912,11 @@ def reset_instance(session: Session, *, tx_id: uuid.UUID, token: ApiToken) -> Tr
     resync would; an instance whose legs no longer have the rule's shape is
     released and the slot materialized afresh. Audited ``schedule.instance_reset``."""
     _require_write(token, "resetting a schedule instance")
+    candidate = ledger_service.get_transaction(session, tx_id)
+    if due_entries.is_plan(candidate) and candidate.schedule_id is not None:
+        get_schedule(session, candidate.schedule_id, lock=True)
     tx = ledger_service.lock_transaction(session, tx_id)
-    if (
-        tx.schedule_id is None
-        or tx.status != core.Status.EXPECTED.value
-        or tx.superseded_by is not None
-    ):
+    if tx.schedule_id is None or not due_entries.is_plan(tx):
         raise LedgerError("not a live schedule instance")
     schedule = get_schedule(session, tx.schedule_id)
     if schedule.status != "active":
@@ -1872,7 +1952,13 @@ def reset_instance(session: Session, *, tx_id: uuid.UUID, token: ApiToken) -> Tr
             materialize_schedule(session, schedule, actor_token_id=token.id)
     else:
         assert tx.occurrence_date is not None
+        old_date, old_status = tx.date, core.Status(tx.status)
         tx.date = tx.occurrence_date
+        tx.status = due_entries.dated_status_of(session, tx, old_status, tx.date).value
+        if core.Status.PENDING in (old_status, tx.status) and (
+            old_date != tx.date or old_status != tx.status
+        ):
+            balances.mark_dirty(session, min(old_date, tx.date))
         tx.description = schedule.name
         if schedule.counterparty_account_id is None:
             payee_name = _rule_payee_name(session, schedule)
@@ -1880,7 +1966,7 @@ def reset_instance(session: Session, *, tx_id: uuid.UUID, token: ApiToken) -> Tr
             tx.payee = ledger_service.resolve_payee(session, payee_name)
             category_leg = next(p for p in tx.postings if p.account.is_virtual)
             category_leg.account = _rule_category(session, schedule, amount)
-        _set_instance_amount(tx, amount, schedule.account_id)
+        _set_instance_amount(session, tx, amount, schedule.account_id)
         session.flush()
     touch_instance(session, tx, pin=False)
     audit.record(
@@ -1911,7 +1997,7 @@ def list_instances(
             )
         )
         if matched
-        else _live_instances(session, schedule)
+        else _live_instances(session, schedule, include_entered=True)
     )
     statements = statements_for(session, [tx.id for tx in live])
     plan = None if matched else cycles_service.plan_schedule(session, schedule)
@@ -1928,6 +2014,7 @@ def list_instances(
         out.append(
             {
                 "transaction_id": tx.id,
+                "status": tx.status,
                 "date": tx.date,
                 "occurrence_date": tx.occurrence_date,
                 "amount": Decimal(leg.amount) if leg is not None else None,
@@ -2198,13 +2285,12 @@ def record_statement_balance(
     else:
         assert transaction_id is not None
         tx = ledger_service.get_transaction(session, transaction_id)
-    if (
-        tx.schedule_id is None
-        or tx.status != core.Status.EXPECTED.value
-        or tx.superseded_by is not None
-    ):
+    if tx.schedule_id is None or not due_entries.is_plan(tx):
         raise LedgerError("not a live schedule instance")
-    schedule = get_schedule(session, tx.schedule_id)
+    schedule = get_schedule(session, tx.schedule_id, lock=True)
+    tx = ledger_service.lock_transaction(session, tx.id)
+    if not due_entries.is_plan(tx):
+        raise LedgerError("not a live schedule instance")
     card_leg = _card_leg(tx) if schedule.counterparty_account_id is not None else None
     if card_leg is None:
         raise LedgerError(
@@ -2329,10 +2415,12 @@ def materialize_schedule(
     *,
     horizon_days: int = MATERIALIZE_HORIZON_DAYS,
     actor_token_id: uuid.UUID | None = None,
+    enter_due: bool = True,
 ) -> int:
     """Create expected instances on the rolling horizon. Idempotent on
     (schedule, occurrence_date) across every status — a matched (voided)
     or skipped slot is never re-created; only a released slot (NULL) is."""
+    schedule = get_schedule(session, schedule.id, lock=True)
     if schedule.status != "active":
         return 0
     occurrences.lock_slots(session, schedule.id)
@@ -2411,8 +2499,37 @@ def materialize_schedule(
         )
         occurrences.ensure(session, created_tx)
         created += 1
+    if enter_due and schedule.autopost_policy == "auto_post":
+        due_entries.promote_schedules(session, today=today, schedule_ids=[schedule.id])
     refresh_next_due(session, schedule)
     return created
+
+
+def refresh_entry_amount(session: Session, schedule: Schedule, tx: Transaction) -> None:
+    """Refresh an unpinned estimate before this row leaves the schedule."""
+    if tx.schedule_pinned_at is not None or tx.occurrence_date is None:
+        return
+    if schedule.amount_type != "estimated" and schedule.payment_amount is None:
+        return
+    leg = next((leg for leg in tx.postings if leg.account_id == schedule.account_id), None)
+    if leg is None or session.get(InstanceStatement, tx.id) is not None:
+        return
+    old = Decimal(leg.amount)
+    evidence = occurrences.ensure(session, tx)
+    if occurrences.held(evidence, "amount", old):
+        return
+    new = slot_amount(session, schedule, tx.occurrence_date)
+    if new and new != old:
+        _set_instance_amount(session, tx, new, schedule.account_id)
+        evidence.amount_overridden = False
+        audit.record(
+            session,
+            actor_token_id=None,
+            action="schedule.refresh",
+            entity_type="schedule",
+            entity_id=schedule.id,
+            after={"instances": [{"transaction_id": str(tx.id), "from": str(old), "to": str(new)}]},
+        )
 
 
 def resize_card_payments(
@@ -2424,21 +2541,33 @@ def resize_card_payments(
     than at the next nightly run. Returns the schedules touched."""
     schedules = list(
         session.execute(
-            select(Schedule).where(
+            select(Schedule)
+            .where(
                 Schedule.status == "active",
                 Schedule.counterparty_account_id == card.id,
                 Schedule.payment_amount.is_not(None),
             )
+            .order_by(Schedule.id)
         ).scalars()
     )
     for schedule in schedules:
-        materialize_schedule(session, schedule, actor_token_id=actor_token_id)
+        materialize_schedule(session, schedule, actor_token_id=actor_token_id, enter_due=False)
+    if schedules:
+        due_entries.promote_schedules(
+            session,
+            today=clock.ledger_today(),
+            schedule_ids=[schedule.id for schedule in schedules],
+        )
     return len(schedules)
 
 
 def materialize_all(session: Session) -> dict[str, int]:
-    schedules = session.execute(select(Schedule).where(Schedule.status == "active")).scalars()
-    created = sum(materialize_schedule(session, s) for s in schedules)
+    schedules = session.scalars(
+        select(Schedule).where(Schedule.status == "active").order_by(Schedule.id)
+    ).all()
+    created = sum(materialize_schedule(session, s, enter_due=False) for s in schedules)
+    # Finish taking schedule locks before entry takes the balance watermark.
+    due_entries.promote_schedules(session, today=clock.ledger_today())
     return {"instances_created": created}
 
 
@@ -2862,6 +2991,39 @@ def _estimate_band(
     return -band[1], -band[0]
 
 
+def _line_schedules(account: Account) -> Any:
+    """SQL: the schedules with a split line on ``account`` (decision 308)."""
+    return select(ScheduleLine.schedule_id).where(ScheduleLine.account_id == account.id)
+
+
+def _line_items(
+    schedule: Schedule,
+    account: Account,
+    on: date_type,
+    *,
+    projected: bool,
+    transaction_id: uuid.UUID | None = None,
+    label: str | None = None,
+) -> list[core_forecasting.ExpectedItem]:
+    """What a planned occurrence of ``schedule`` books on ``account``
+    through its ``[Account]`` lines (decision 308): each line's amount
+    negated (the flat form's sign is the schedule account's), from the
+    current template, dated on the occurrence."""
+    return [
+        core_forecasting.ExpectedItem(
+            date=on,
+            amount=-core.quantize(line.amount),
+            label=label or schedule.name,
+            transaction_id=transaction_id,
+            projected=projected,
+            basis=core_forecasting.BASIS_FIXED,
+            schedule_id=schedule.id,
+        )
+        for line in schedule.lines
+        if line.account_id == account.id and line.amount != 0
+    ]
+
+
 def _projected_items(
     session: Session,
     account: Account,
@@ -2885,12 +3047,14 @@ def _projected_items(
                 or_(
                     Schedule.account_id == account.id,
                     Schedule.counterparty_account_id == account.id,
+                    Schedule.id.in_(_line_schedules(account)),
                 ),
             )
         ).scalars()
     )
     items: list[core_forecasting.ExpectedItem] = []
     for schedule in schedules:
+        own_side = account.id in (schedule.account_id, schedule.counterparty_account_id)
         taken = {
             row
             for row in session.execute(
@@ -2919,6 +3083,9 @@ def _projected_items(
                 slot_amount(session, schedule, slot, plan) if plan is not None else estimate.amount
             )
             if rule_amount == 0:
+                continue
+            if not own_side:
+                items.extend(_line_items(schedule, account, slot, projected=True))
                 continue
             amount = -rule_amount if counterparty_side else rule_amount
             basis = instance_basis(
@@ -3036,7 +3203,7 @@ def forecast_items(
             matches_pending += 1
             matches_pending_net += Decimal(leg.amount)
             continue
-        owner = owners.get(tx.schedule_id) if tx.schedule_id else None
+        owner = owners.get(tx.schedule_id) if tx.schedule_id and tx.entry_terms is None else None
         detail = occurrences.describe(session, tx) if owner is not None else None
         plan = _cached_plan(session, owner, plans) if owner is not None else None
         basis = instance_basis(
@@ -3080,6 +3247,35 @@ def forecast_items(
                 schedule_id=tx.schedule_id,
             )
         )
+    # A planned occurrence on another account books its [Account] lines
+    # here (decision 308); entered, it is a split counted in the balance.
+    planned = session.execute(
+        select(Transaction)
+        .options(selectinload(Transaction.payee))
+        .where(
+            Transaction.schedule_id.in_(_line_schedules(account)),
+            Transaction.status == "expected",
+            Transaction.entry_terms.is_(None),
+            Transaction.superseded_by.is_(None),
+            Transaction.date <= end,
+        )
+        .order_by(Transaction.date, Transaction.id)
+    ).scalars()
+    line_owners: dict[uuid.UUID, Schedule] = {}
+    for tx in planned:
+        assert tx.schedule_id is not None
+        if tx.schedule_id not in line_owners:
+            line_owners[tx.schedule_id] = session.get_one(Schedule, tx.schedule_id)
+        items.extend(
+            _line_items(
+                line_owners[tx.schedule_id],
+                account,
+                tx.date,
+                projected=False,
+                transaction_id=tx.id,
+                label=tx.description or (tx.payee.name if tx.payee else None),
+            )
+        )
     instances = len(items)
     # Honour the horizon (#235): slots past MATERIALIZE_HORIZON_DAYS have no
     # rows yet, so the rules are expanded on the fly for them.
@@ -3110,6 +3306,19 @@ def forecast_account(
     # loop below; dropping it from the opening balance too would erase it
     # from the projection entirely.
     balance = networth_service.reported_balances(session, [account.id])[account.id].balance
+    from purser import matching
+
+    pending_adjustments = [
+        posting.amount
+        for _, tx, eligible in matching.pending_transfer_proposals(session, account_id=account.id)
+        if eligible
+        for posting in tx.postings
+        if posting.account_id == account.id
+    ]
+    # Both rows already count in the live basis. Project what accepting
+    # the proposal would do by removing the pending transfer's own leg.
+    pending_net = sum(pending_adjustments, Decimal(0))
+    balance -= pending_net
     end = today + timedelta(days=horizon_days)
     counted = forecast_items(session, account, today=today, end=end)
     result = core_forecasting.forecast_balance(
@@ -3117,7 +3326,8 @@ def forecast_account(
         start=today,
         horizon_days=horizon_days,
         items=counted.items,
-        min_balance=Decimal(account.min_balance) if account.min_balance is not None else None,
+        min_balance=account.min_balance,
+        check_floor=account.type != "credit_card",
     )
     from purser import suggestions as suggestions_service
 
@@ -3128,58 +3338,83 @@ def forecast_account(
         "suggestions_open": suggestions_service.open_count(
             session, account_id=account.id, kind=suggestions_service.KIND_SCHEDULE
         ),
-        "matches_pending": counted.matches_pending,
+        "matches_pending": counted.matches_pending + len(pending_adjustments),
     }
     # A Decimal, present only when nonzero: each surface serializes it the
     # way it serializes money (guardrail 1) and omits it otherwise.
-    if counted.matches_pending_net != 0:
-        coverage["matches_pending_net"] = counted.matches_pending_net
+    matches_pending_net = counted.matches_pending_net + pending_net
+    if matches_pending_net != 0:
+        coverage["matches_pending_net"] = matches_pending_net
     return {
         "account_path": account.path,
         "account_id": account.id,
+        "account_type": account.type,
         "forecast": result,
         "coverage": coverage,
     }
 
 
 def shortfall_scan_job() -> None:
-    """Nightly projected-shortfall scan for accounts with a min_balance."""
+    """Scan the 30-day point forecast for cash floors and card limits."""
     from purser.db import get_sessionmaker
-    from purser.models import Event
+    from purser.feed.sync_window import start_forecast_snapshot
+    from purser.ledger.accounts import FLOOR_TYPES
 
+    violations: list[tuple[uuid.UUID, dict[str, str]]] = []
     with get_sessionmaker()() as session:
-        accounts = session.execute(
-            select(Account).where(
-                Account.min_balance.is_not(None),
+        start_forecast_snapshot(session, wait=True)
+        accounts = session.scalars(
+            select(Account)
+            .where(
+                or_(
+                    Account.type.in_(FLOOR_TYPES) & Account.min_balance.is_not(None),
+                    (Account.type == "credit_card") & Account.credit_limit.is_not(None),
+                ),
                 Account.is_virtual.is_(False),
-                Account.closed_at.is_(None),  # closed accounts have no live forecast
+                Account.closed_at.is_(None),
             )
-        ).scalars()
+            .order_by(Account.id)
+        )
         for account in accounts:
             result = forecast_account(session, account_ref=str(account.id), horizon_days=30)
             forecast: core_forecasting.Forecast = result["forecast"]
-            if forecast.first_shortfall is None:
+            limit = account.credit_limit
+            threshold: Decimal | None
+            if limit is not None:
+                threshold_kind = "credit_limit"
+                threshold = limit
+                first = next((d.date for d in forecast.days if d.balance < -limit), None)
+                key_prefix = "credit_limit:"
+            else:
+                threshold_kind = "minimum_balance"
+                threshold = account.min_balance
+                first = forecast.first_shortfall
+                key_prefix = ""
+            if first is None or threshold is None:
                 continue
-            key = f"{account.id}:{forecast.first_shortfall.isoformat()}"
-            exists = session.execute(
-                select(Event.id).where(
-                    Event.type == "forecast.shortfall",
-                    Event.dedup_key == key,
-                )
-            ).first()
-            if exists is None:
-                events.emit(
-                    session,
-                    type_="forecast.shortfall",
-                    entity_type="account",
-                    entity_id=account.id,
-                    payload={
-                        "key": key,
+            violations.append(
+                (
+                    account.id,
+                    {
+                        "key": f"{key_prefix}{account.id}:{first.isoformat()}",
                         "account": account.path,
-                        "date": forecast.first_shortfall.isoformat(),
+                        "date": first.isoformat(),
                         "low": str(min(d.balance for d in forecast.days)),
-                        "min_balance": str(account.min_balance),
+                        "min_balance": str(threshold),
+                        "threshold_kind": threshold_kind,
                     },
-                    dedup_key=key,
                 )
-        session.commit()
+            )
+
+    # emit_once takes a lock and then checks deduplication. This transaction
+    # must see an event another scan committed while we waited for the lock.
+    with get_sessionmaker().begin() as session:
+        for account_id, payload in violations:
+            events.emit_once(
+                session,
+                type_="forecast.shortfall",
+                entity_type="account",
+                entity_id=account_id,
+                dedup_key=payload["key"],
+                payload=payload,
+            )

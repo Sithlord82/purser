@@ -2,7 +2,7 @@
 closed-account write guard (DESIGN §3.4)."""
 
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from datetime import date as date_type
@@ -41,7 +41,7 @@ CATEGORY_TYPES = {"category_expense", "category_income"}
 # 190) rather than cash flow, and categories have no
 # forecast, so a floor there is refused rather than stored and never useful
 # (#466).
-FLOOR_TYPES = frozenset({"checking", "savings", "cash", "credit_card"})
+FLOOR_TYPES = frozenset({"checking", "savings", "cash"})
 _MONEY_DIGITS = 20  # NUMERIC(20,4)
 _MONEY_PLACES = 4
 
@@ -60,28 +60,37 @@ def check_statement_close_day(account: Account, value: int | None) -> None:
         raise LedgerError("statement_close_day must be a day of the month, 1..31")
 
 
+def _check_threshold_amount(name: str, value: Decimal) -> None:
+    if not value.is_finite():
+        raise LedgerError(f"{name} must be a finite decimal amount")
+    exponent = value.as_tuple().exponent
+    if isinstance(exponent, int) and exponent < -_MONEY_PLACES:
+        raise LedgerError(f"{name} allows at most {_MONEY_PLACES} decimal places")
+    if value and value.adjusted() >= _MONEY_DIGITS - _MONEY_PLACES:
+        raise LedgerError(f"{name} is too large")
+
+
 def check_min_balance(account_type: str, value: Decimal | None) -> None:
-    """Validate a floor for an account of ``account_type`` (create and update
-    share it, #466). None (no floor, or clearing one) is always valid. A
-    value must be a finite decimal that fits NUMERIC(20,4); any sign is
-    allowed — 0 warns before overdraft, a negative floor suits a credit card
-    (ledger sign: negative when owed) or an overdraft line."""
+    """A cash account floor in ledger sign. None clears the floor."""
     if value is None:
         return
-    if not value.is_finite():
-        raise LedgerError("min_balance must be a finite decimal amount")
-    exponent = value.as_tuple().exponent
-    places = -exponent if isinstance(exponent, int) and exponent < 0 else 0
-    if places > _MONEY_PLACES:
-        raise LedgerError(f"min_balance allows at most {_MONEY_PLACES} decimal places")
-    integer_digits = len(value.as_tuple().digits) - places
-    if integer_digits > _MONEY_DIGITS - _MONEY_PLACES:
-        raise LedgerError("min_balance is too large")
+    _check_threshold_amount("min_balance", value)
     if account_type not in FLOOR_TYPES:
         raise LedgerError(
             f"min_balance applies only to {', '.join(sorted(FLOOR_TYPES))} accounts, "
             f"not {account_type}"
         )
+
+
+def check_credit_limit(account_type: str, value: Decimal | None) -> None:
+    """A positive card limit in the account's currency. None clears it."""
+    if value is None:
+        return
+    _check_threshold_amount("credit_limit", value)
+    if account_type != "credit_card":
+        raise LedgerError("credit_limit applies only to credit cards")
+    if value <= 0:
+        raise LedgerError("credit_limit must be positive")
 
 
 # System virtual accounts (#390 phase 1b, decision 103): virtual like a
@@ -329,7 +338,7 @@ def is_trade_cash_lineage(session: Session, tx: Transaction) -> bool:
     ``trade_cash_lineage_ids``): it carries a system leg, or the live head
     of its correction chain does. Walks forward through ``reverses_id``; an
     uncorrected row costs one lookup."""
-    if has_system_leg(tx.postings):
+    if _is_system_row(tx):
         return True
     head = tx
     while True:
@@ -339,7 +348,13 @@ def is_trade_cash_lineage(session: Session, tx: Transaction) -> bool:
         if later is None:
             break
         head = later
-    return head is not tx and has_system_leg(head.postings)
+    return head is not tx and _is_system_row(head)
+
+
+def _is_system_row(tx: Transaction) -> bool:
+    # As in _system_leg_rows, a split stays a register row after its account
+    # line moves to split clearing. A bank row held as the merge record is flat.
+    return tx.split_account_id is None and has_system_leg(tx.postings)
 
 
 def lock_transaction(
@@ -373,7 +388,7 @@ def lock_transaction(
         corrected = session.execute(
             select(exists().where(Transaction.reverses_id == tx_id))
         ).scalar_one()
-        if has_system_leg(row.postings) or (corrected and is_trade_cash_lineage(session, row)):
+        if _is_system_row(row) or (corrected and is_trade_cash_lineage(session, row)):
             raise RowBusy(f"transaction {tx_id} is a securities trade's cash")
     return row
 
@@ -713,6 +728,8 @@ def update_account(
     holdings_source: str | None = None,
     min_balance: Decimal | None = None,
     min_balance_set: bool = False,
+    credit_limit: Decimal | None = None,
+    credit_limit_set: bool = False,
     feed_balance_is_cash: bool | None = None,
     balance_true_up: bool | None = None,
     path: str | None = None,
@@ -740,7 +757,8 @@ def update_account(
     (``move_account``, decision 72); None = unchanged. ``min_balance`` (§3.4,
     #466), the floor the nightly forecast.shortfall scan checks, applies only
     when ``min_balance_set`` (None clears it, like ``feed_start``) and passes
-    ``check_min_balance``. ``balance_true_up`` (decision 119; None =
+    ``check_min_balance``. ``credit_limit`` is a card's optional positive limit,
+    with the same explicit-clear rule. ``balance_true_up`` (decision 119; None =
     unchanged) switches the post-sync balance true-up of a brokerage account
     whose holdings come from the feed; past adjustments stay.
     ``statement_close_day`` (§3.4, #674, decision 136; applies only when
@@ -754,6 +772,8 @@ def update_account(
         raise LedgerError(f"{account.path} is a category; use PATCH /categories")
     if min_balance_set:
         check_min_balance(account.type, min_balance)
+    if credit_limit_set:
+        check_credit_limit(account.type, credit_limit)
     if statement_close_day_set:
         check_statement_close_day(account, statement_close_day)
     if holdings_source is not None or feed_balance_is_cash is not None:
@@ -815,6 +835,7 @@ def update_account(
         "drift_basis_override": account.drift_basis_override,
         "holdings_source": account.holdings_source,
         "min_balance": _money(account.min_balance),
+        "credit_limit": _money(account.credit_limit),
         "feed_balance_is_cash": account.feed_balance_is_cash,
         "balance_true_up": account.balance_true_up,
         "statement_close_day": account.statement_close_day,
@@ -837,6 +858,8 @@ def update_account(
         account.drift_basis_override = drift_basis_override
     if min_balance_set:
         account.min_balance = min_balance
+    if credit_limit_set:
+        account.credit_limit = credit_limit
     close_day_changed = (
         statement_close_day_set and account.statement_close_day != statement_close_day
     )
@@ -879,6 +902,7 @@ def update_account(
             "drift_basis_override": account.drift_basis_override,
             "holdings_source": account.holdings_source,
             "min_balance": _money(account.min_balance),
+            "credit_limit": _money(account.credit_limit),
             "feed_balance_is_cash": account.feed_balance_is_cash,
             "balance_true_up": account.balance_true_up,
             "statement_close_day": account.statement_close_day,
@@ -1161,24 +1185,26 @@ def historical_accounts(session: Session, ids: set[uuid.UUID]) -> Iterator[None]
             session.info["historical_accounts"] = prior
 
 
-def _assert_accounts_open(session: Session, account_ids: set[uuid.UUID]) -> None:
-    """The single read-only chokepoint: no write may post to a CLOSED real
-    account (DESIGN §3.4). Categories (virtual) never close, so they're
-    skipped in one joined query."""
-    account_ids = account_ids - session.info.get("historical_accounts", frozenset())
+def closed_account_path(session: Session, account_ids: Collection[uuid.UUID]) -> str | None:
+    """Find a closed real account among the accounts a write would touch."""
     if not account_ids:
-        return
-    closed = (
-        session.execute(
-            select(Account.path).where(
-                Account.id.in_(account_ids),
-                Account.is_virtual.is_(False),
-                Account.closed_at.is_not(None),
-            )
+        return None
+    return session.scalar(
+        select(Account.path)
+        .where(
+            Account.id.in_(account_ids),
+            Account.is_virtual.is_(False),
+            Account.closed_at.is_not(None),
         )
-        .scalars()
-        .first()
+        .order_by(Account.id)
+        .limit(1)
     )
+
+
+def _assert_accounts_open(session: Session, account_ids: set[uuid.UUID]) -> None:
+    """No write may post to a closed real account except a scoped correction."""
+    account_ids = account_ids - session.info.get("historical_accounts", frozenset())
+    closed = closed_account_path(session, account_ids)
     if closed is not None:
         raise LedgerError(f"account {closed} is closed (read-only)")
 

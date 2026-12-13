@@ -35,6 +35,7 @@ from purser.ledger import LedgerError, NotFoundError
 from purser.models import (
     Account,
     ApiToken,
+    Award,
     AwardVest,
     HoldingsCapture,
     Lot,
@@ -58,6 +59,9 @@ class LotView:
     # The standing buy that records this captured lot's purchase (decision
     # 167): its id, date and cash row.
     linked_by: "BuyLink | None" = None
+    current_basis_per_share: Decimal | None = None
+    opened_quantity: Decimal | None = None
+    award_plan: str | None = None
 
 
 @dataclass(frozen=True)
@@ -65,6 +69,7 @@ class BuyLink:
     event_id: uuid.UUID
     occurred_on: date
     transaction_id: uuid.UUID | None
+    quantity: Decimal
 
 
 @dataclass(frozen=True)
@@ -109,6 +114,25 @@ def _book(session: Session, position: Position) -> tuple[list[core.Event], core_
     return facts, lotbook.book(loaded, facts)
 
 
+def open_lot_counts(
+    session: Session, position_ids: list[uuid.UUID], *, today: date
+) -> dict[uuid.UUID, int]:
+    """Count open lots for a holdings table in a bounded number of reads."""
+    loaded = lotbook.load(session, position_ids)
+    events_by_position = projection.position_events(session, list(loaded))
+    counts = {}
+    for position_id, rows in loaded.items():
+        book = lotbook.book(
+            rows, [projection.event_fact(e) for e in events_by_position.get(position_id, [])]
+        )
+        counts[position_id] = _open_count(book, today)
+    return counts
+
+
+def _open_count(book: core_lots.Book, today: date) -> int:
+    return sum(1 for lot in book.counted(today) if book.remaining(lot, today) > 0)
+
+
 def freshness(session: Session, account_id: uuid.UUID, symbol: str) -> Freshness | None:
     row = session.execute(
         select(HoldingsCapture)
@@ -128,6 +152,12 @@ def freshness(session: Session, account_id: uuid.UUID, symbol: str) -> Freshness
 def summary(session: Session, position: Position, *, today: date | None = None) -> LotSummary:
     today = today or clock.ledger_today()
     facts, book = _book(session, position)
+    return _summarize(session, position, facts, book, today)
+
+
+def _summarize(
+    session: Session, position: Position, facts: list[core.Event], book: core_lots.Book, today: date
+) -> LotSummary:
     quantity = core.Timeline(core.quantity_timeline(facts)).quantity_on(today)
     basis = core_lots.position_basis(book, today, quantity)
     tracks = bool(book.counted(today))
@@ -135,7 +165,7 @@ def summary(session: Session, position: Position, *, today: date | None = None) 
         position=position,
         quantity=quantity,
         tracks_lots=tracks,
-        open_lots=sum(1 for lot in book.counted(today) if book.remaining(lot, today) > 0),
+        open_lots=_open_count(book, today),
         lots_quantity=basis.lots_quantity,
         unallocated=basis.unallocated if tracks else quantity,
         basis_known=basis.known,
@@ -145,45 +175,87 @@ def summary(session: Session, position: Position, *, today: date | None = None) 
     )
 
 
-def _views(session: Session, position: Position) -> list[LotView]:
-    _facts, book = _book(session, position)
-    live = {lot.id: lot for lot in book.lots}
-    reversed_events = set(
-        session.execute(
-            select(PositionEvent.reverses_id).where(
-                PositionEvent.position_id == position.id, PositionEvent.reverses_id.is_not(None)
-            )
-        ).scalars()
+def _views(
+    session: Session,
+    position: Position,
+    *,
+    history: tuple[list[core.Event], core_lots.Book] | None = None,
+) -> list[LotView]:
+    return _views_over_positions(
+        session, {position.id: history or _book(session, position)}, clock.ledger_today()
     )
+
+
+def _views_over_positions(
+    session: Session,
+    histories: dict[uuid.UUID, tuple[list[core.Event], core_lots.Book]],
+    today: date,
+) -> list[LotView]:
+    reversed_events = {
+        event.reverses_id
+        for facts, _book in histories.values()
+        for event in facts
+        if event.reverses_id is not None
+    }
     rows = list(
         session.execute(
             select(Lot)
-            .where(Lot.position_id == position.id)
+            .where(Lot.position_id.in_(histories))
             .order_by(Lot.acquired_on, Lot.ordinal, Lot.created_at, Lot.id)
         ).scalars()
     )
-    vests: dict[uuid.UUID | None, uuid.UUID] = {
-        lot_id: vest_id
-        for lot_id, vest_id in session.execute(
-            select(AwardVest.lot_id, AwardVest.id).where(AwardVest.lot_id.in_([r.id for r in rows]))
-        ).tuples()
+    if not rows:
+        return []
+    vests = {
+        vest.lot_id: (vest, plan)
+        for vest, plan in session.execute(
+            select(AwardVest, Award.plan)
+            .join(Award, Award.id == AwardVest.award_id)
+            .where(AwardVest.lot_id.in_([r.id for r in rows]))
+        )
     }
     links = _buy_links(session, [r.id for r in rows])
+    live = {lot.id: lot for _facts, book in histories.values() for lot in book.lots}
     out: list[LotView] = []
-    for r in rows:
-        fact = live.get(r.id)
-        if r.opened_by_event_id is not None and r.opened_by_event_id in reversed_events:
-            status, left, left_basis, n = "reversed", Decimal(0), None, 0
-        elif r.voided_at is not None:
-            status, left, left_basis, n = "voided", Decimal(0), None, 0
+    for row in rows:
+        _facts, book = histories[row.position_id]
+        fact = live.get(row.id)
+        vest, award_plan = vests.get(row.id, (None, None))
+        link = links.get(row.id)
+        per_share = None
+        if row.opened_by_event_id is not None and row.opened_by_event_id in reversed_events:
+            status, left, left_basis, count = "reversed", Decimal(0), None, 0
+        elif row.voided_at is not None:
+            status, left, left_basis, count = "voided", Decimal(0), None, 0
         elif fact is None:
-            status, left, left_basis, n = "reversed", Decimal(0), None, 0
+            status, left, left_basis, count = "reversed", Decimal(0), None, 0
         else:
-            left = book.remaining(fact)
-            left_basis = book.remaining_basis(fact)
-            n = len(book.of(fact.id))
+            left = book.remaining(fact, today)
+            left_basis = book.remaining_basis(fact, today)
+            per_share = book.per_share(fact, today)
+            count = len(book.of(fact.id))
             status = "open" if left > 0 else "closed"
-        out.append(LotView(r, status, left, left_basis, n, vests.get(r.id), links.get(r.id)))
+        opened_quantity = None
+        if row.opened_by_event_id is not None:
+            opened_quantity = row.quantity
+        elif link is not None:
+            opened_quantity = link.quantity
+        elif vest is not None:
+            opened_quantity = vest.vested_net
+        out.append(
+            LotView(
+                row,
+                status,
+                left,
+                left_basis,
+                count,
+                vest.id if vest else None,
+                link,
+                per_share,
+                opened_quantity,
+                award_plan,
+            )
+        )
     return out
 
 
@@ -193,13 +265,14 @@ def _buy_links(session: Session, lot_ids: list[uuid.UUID]) -> dict[uuid.UUID, Bu
         return {}
     reversal = aliased(PositionEvent)
     return {
-        lot_id: BuyLink(event_id, occurred_on, transaction_id)
-        for lot_id, event_id, occurred_on, transaction_id in session.execute(
+        lot_id: BuyLink(event_id, occurred_on, transaction_id, quantity)
+        for lot_id, event_id, occurred_on, transaction_id, quantity in session.execute(
             select(
                 PositionEvent.links_lot_id,
                 PositionEvent.id,
                 PositionEvent.occurred_on,
                 PositionEvent.transaction_id,
+                PositionEvent.quantity,
             ).where(
                 PositionEvent.links_lot_id.in_(lot_ids),
                 ~exists().where(reversal.reverses_id == PositionEvent.id),
@@ -217,6 +290,7 @@ def list_lots(
     limit: int = 50,
     cursor: str | None = None,
     today: date | None = None,
+    show_closed: bool = False,
 ) -> LotPage:
     if status not in STATUSES:
         raise LedgerError(f"status must be one of: {', '.join(STATUSES)}")
@@ -228,14 +302,39 @@ def list_lots(
         raise LedgerError("cursor is the next_cursor of a previous page") from exc
     if offset < 0:
         raise LedgerError("cursor is the next_cursor of a previous page")
+    today = today or clock.ledger_today()
     position = holdings.get_position(session, position_id)
-    views = _views(session, position)
-    if status != "all":
+    ids = [position_id]
+    if show_closed:
+        ids.extend(
+            session.scalars(
+                select(Position.id).where(
+                    Position.account_id == position.account_id,
+                    Position.symbol == position.symbol,
+                    Position.id != position_id,
+                    Position.closed_at.is_not(None),
+                )
+            )
+        )
+    event_rows = projection.position_events(session, ids)
+    loaded = lotbook.load(session, ids)
+    histories = {}
+    for pid in ids:
+        facts = [projection.event_fact(row) for row in event_rows.get(pid, [])]
+        histories[pid] = (facts, lotbook.book(loaded.get(pid), facts))
+    views = _views_over_positions(session, histories, today)
+    if show_closed:
+        views = [
+            v
+            for v in views
+            if v.status == "closed" or (v.status == "open" and v.lot.position_id == position_id)
+        ]
+    elif status != "all":
         views = [v for v in views if v.status == status]
     page = views[offset : offset + limit]
     nxt = offset + limit
     return LotPage(
-        summary=summary(session, position, today=today),
+        summary=_summarize(session, position, *histories[position_id], today),
         lots=page,
         total=len(views),
         next_cursor=str(nxt) if nxt < len(views) else None,
@@ -258,8 +357,9 @@ class LotDetail:
 def lot_detail(session: Session, lot_id: uuid.UUID) -> LotDetail:
     lot = get_lot(session, lot_id)
     position = holdings.get_position(session, lot.position_id)
-    view = next(v for v in _views(session, position) if v.lot.id == lot.id)
-    _facts, book = _book(session, position)
+    facts, book = _book(session, position)
+    views = _views(session, position, history=(facts, book))
+    view = next(v for v in views if v.lot.id == lot.id)
     live = {(d.event_id, d.lot_id) for d in book.disposals}
     rows = list(
         session.execute(
@@ -455,12 +555,21 @@ class TermTotals:
 
 
 @dataclass(frozen=True)
+class SaleGain:
+    gain: Decimal | None
+    incomplete: bool
+
+
+@dataclass(frozen=True)
 class Realized:
     year: int
     account: Account
     symbol: str | None
     by_term: dict[str, TermTotals]
     unallocated_quantity: Decimal
+    sales: int
+    last_sale_on: date | None
+    sale_gains: dict[str, SaleGain]
 
 
 def realized_gains(
@@ -478,8 +587,17 @@ def realized_gains(
     positions = list(session.execute(stmt).scalars())
     totals: dict[str, TermTotals] = {"short": TermTotals(), "long": TermTotals()}
     unallocated = Decimal(0)
+    sale_dates: dict[uuid.UUID, date] = {}
+    classified_sales: set[uuid.UUID] = set()
+    unclassified_sales: set[uuid.UUID] = set()
+    sale_amounts: dict[str, list[Decimal | None]] = {"short": [], "long": []}
     for position in positions:
-        _facts, book = _book(session, position)
+        facts, book = _book(session, position)
+        sale_dates.update(
+            (event.id, event.occurred_on)
+            for event in core.effective_events(facts)
+            if event.kind == core.SELL and event.occurred_on.year == year
+        )
         live = {(d.event_id, d.lot_id) for d in book.disposals}
         rows = session.execute(
             select(LotDisposition).where(
@@ -493,7 +611,12 @@ def realized_gains(
                 continue
             if d.lot_id is None or d.term is None:
                 unallocated += Decimal(d.quantity)
+                if d.event_id in sale_dates:
+                    unclassified_sales.add(d.event_id)
                 continue
+            if d.event_id in sale_dates:
+                classified_sales.add(d.event_id)
+                sale_amounts[d.term].append(d.realized_gain)
             t = totals[d.term]
             known = d.cost_basis is not None and d.proceeds is not None
             totals[d.term] = TermTotals(
@@ -510,8 +633,24 @@ def realized_gains(
                 unknown_proceeds_quantity=t.unknown_proceeds_quantity
                 + (Decimal(d.quantity) if d.proceeds is None else 0),
             )
+    missing_term = bool(sale_dates.keys() - classified_sales or unclassified_sales)
+    sale_gains = {}
+    for term, amounts in sale_amounts.items():
+        known_amounts = [amount for amount in amounts if amount is not None]
+        incomplete = missing_term or len(known_amounts) != len(amounts)
+        sale_gains[term] = SaleGain(
+            sum(known_amounts, Decimal(0)) if known_amounts or not incomplete else None,
+            incomplete,
+        )
     return Realized(
-        year, account, holdings.symbol_of(symbol) if symbol else None, totals, unallocated
+        year,
+        account,
+        holdings.symbol_of(symbol) if symbol else None,
+        totals,
+        unallocated,
+        len(sale_dates),
+        max(sale_dates.values(), default=None),
+        sale_gains,
     )
 
 

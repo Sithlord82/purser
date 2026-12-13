@@ -704,7 +704,8 @@ class TestScheduledRemaining:
             Decimal(0),
         )
         assert Decimal(line["scheduled_remaining"]) == counted
-        assert counted == Decimal("5.00") * ((month_end - today()).days + 1)
+        assert Decimal(line["actual"]) == Decimal("5.00")
+        assert counted == Decimal("5.00") * (month_end - today()).days
         expected_left = Decimal("200.00") - Decimal(line["actual"]) - counted
         assert Decimal(line["left"]) == expected_left
         assert status["totals"]["expense"]["scheduled_remaining"] == line["scheduled_remaining"]

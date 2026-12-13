@@ -33,6 +33,7 @@ name (``session:<method>:<email>``) is never returned.
 
 import base64
 import binascii
+import contextlib
 import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -44,7 +45,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Text, and_, cast, or_, select, text
 from sqlalchemy.orm import Session, selectinload
 
-from purser import appsettings, audit, crypto, lineage, privacy
+from purser import appsettings, audit, crypto, lineage, privacy, transaction_identity
 from purser.admin import security
 from purser.admin.service import may_manage_token
 from purser.ledger.tx_read import get_transaction
@@ -169,6 +170,10 @@ class HistoryCreated(BaseModel):
 
 
 class HistoryChange(BaseModel):
+    revision_id: uuid.UUID | None = Field(description="exact ledger revision after this change")
+    reversal_revision_id: uuid.UUID | None = Field(
+        description="the reversal half of a posted correction"
+    )
     at: datetime
     action: HistoryAction
     label: str = Field(description="what happened, in plain words")
@@ -193,6 +198,7 @@ class TransactionHistory(BaseModel):
     its correction chain, newest first (#981)."""
 
     transaction_id: uuid.UUID
+    original_revision_id: uuid.UUID | None = Field(description="exact first revision when known")
     created: HistoryCreated | None = Field(
         description="read from the lineage's first row; null when that row is not known: the "
         "transaction was corrected more times than one history follows back "
@@ -242,12 +248,15 @@ def transaction_history(
     ``withheld`` and the audit call row (``privacy.note``)."""
     limit = max(1, min(int(limit), MAX_LIMIT))
     after = _decode_cursor(cursor) if cursor else None
-    asked = get_transaction(session, tx_id)
+    asked = get_transaction(session, transaction_identity.resolve(session, tx_id))
     chain = _lineage(session, asked)
     ctx = _Context(session=session, caller=caller, withheld=set(withheld))
     if privacy.AMOUNT in ctx.withheld:
         ctx.amounts |= _lineage_amounts(session, chain.ids)
-    created = _created(ctx, chain, chain.original) if chain.original is not None else None
+    root = chain.original
+    if root is None and chain.cut:
+        root = session.get(Transaction, transaction_identity.outward_id(asked))
+    created = _created(ctx, chain, root) if root is not None else None
     entries, capped = _entries(ctx, chain)
     if after is not None:
         entries = [e for e in entries if e.key < after]
@@ -257,7 +266,8 @@ def transaction_history(
     retention = appsettings.effective().audit_retention_days
     privacy.note(observed=ctx.observed, left_out=ctx.left_out)
     return TransactionHistory(
-        transaction_id=asked.id,
+        transaction_id=transaction_identity.outward_id(asked),
+        original_revision_id=root.id if root else None,
         created=created,
         changes=changes,
         next_cursor=_encode_cursor(page[-1].key) if more and page else None,
@@ -387,35 +397,15 @@ _MAX_REOPENS = 64
 
 
 def _reopened_as(session: Session, expected_id: uuid.UUID) -> uuid.UUID | None:
-    """The copy an undone match re-opened ``expected_id`` as, if any."""
-    return session.execute(
-        select(AuditLog.replacement_id)
-        .join(Match, Match.id == AuditLog.entity_id)
-        .where(
-            AuditLog.kind == audit.KIND_CHANGE,
-            AuditLog.action == "match.unmatch",
-            AuditLog.entity_type == "match",
-            Match.expected_id == expected_id,
-            AuditLog.replacement_id.is_not(None),
-        )
-        .order_by(*audit.latest_first())
-        .limit(1)
-    ).scalar_one_or_none()
+    """The copy an undone match re-opened expected_id as, if any."""
+    return session.scalar(
+        select(Transaction.id).where(Transaction.reopened_from_id == expected_id).limit(1)
+    )
 
 
 def _reopened_from(session: Session, copy_id: uuid.UUID) -> uuid.UUID | None:
-    """The expected an undone match re-opened as ``copy_id``, if it is one."""
-    return session.execute(
-        select(Match.expected_id)
-        .join(AuditLog, AuditLog.entity_id == Match.id)
-        .where(
-            AuditLog.kind == audit.KIND_CHANGE,
-            AuditLog.action == "match.unmatch",
-            AuditLog.entity_type == "match",
-            AuditLog.replacement_id == copy_id,
-        )
-        .limit(1)
-    ).scalar_one_or_none()
+    """The exact expected revision carried into this copy."""
+    return session.scalar(select(Transaction.reopened_from_id).where(Transaction.id == copy_id))
 
 
 # --------------------------------------------------------------------------
@@ -1038,6 +1028,7 @@ def _render(ctx: _Context, chain: _Chain, page: list[_Entry]) -> list[HistoryCha
     payloads = {i: (row.before_after or {}) for i, row in full.items()}
     tx_ids: set[uuid.UUID] = set()
     match_ids: set[uuid.UUID] = set()
+    voided_ids: dict[uuid.UUID, uuid.UUID] = {}
     paths: set[str] = set()
     for e in page:
         row = full[e.id]
@@ -1047,6 +1038,12 @@ def _render(ctx: _Context, chain: _Chain, page: list[_Entry]) -> list[HistoryCha
             tx_ids.add(row.entity_id)
         if row.replacement_id is not None:
             tx_ids.add(row.replacement_id)
+        if row.action in {"transaction.void_recorded", "transaction.void_reapplied"}:
+            voided = (payloads[e.id].get("after") or {}).get("voided_id")
+            if isinstance(voided, str):
+                with contextlib.suppress(ValueError):
+                    voided_ids[e.id] = uuid.UUID(voided)
+                    tx_ids.add(voided_ids[e.id])
         for side in ("before", "after"):
             value = (payloads[e.id].get(side) or {}).get("category")
             if isinstance(value, str):
@@ -1111,8 +1108,14 @@ def _render(ctx: _Context, chain: _Chain, page: list[_Entry]) -> list[HistoryCha
         row = full[e.id]
         action, label, detail, source = _describe(ctx, look, chain, row, payloads[e.id])
         token = ctx.tokens.get(e.actor_token_id) if e.actor_token_id is not None else None
+        voided_revision = rows.get(voided_ids[e.id]) if e.id in voided_ids else None
         out.append(
             HistoryChange(
+                revision_id=row.replacement_id
+                or voided_ids.get(e.id)
+                or (row.entity_id if row.entity_type == "transaction" else None),
+                reversal_revision_id=(payloads[e.id].get("after") or {}).get("reversal_id")
+                or (voided_revision.reverses_id if voided_revision else None),
                 at=e.at,
                 action=action,
                 label=label,
@@ -1183,8 +1186,9 @@ def _describe(
         old, new = _sides(look, row, before, after)
         lines = len(new.postings) - 1 if new is not None else None
         detail = f"{lines} lines" if lines and lines > 1 else None
-        if after.get("source") == "schedule":
-            # Its schedule's lines (decision 189), and the difference a line
+        source = after.get("source")
+        if source in ("schedule", "hand_entry"):
+            # The match's lines and the difference a line
             # took when the bank amount differed.
             took = after.get("difference_target")
             if took and after.get("difference"):
@@ -1195,7 +1199,12 @@ def _describe(
                     f"the difference added to {name}",
                 )
                 detail = f"{detail}; {added}" if detail else added
-            return "split", "Split by its schedule", detail, "schedule"
+            label = (
+                "Split by its schedule"
+                if source == "schedule"
+                else "Split from its manual transaction"
+            )
+            return "split", label, detail, str(source)
         return "split", "Split", detail, None
     if action == "transaction.unsplit":
         old, new = _sides(look, row, before, after)

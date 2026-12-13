@@ -21,11 +21,11 @@ follows a merged row into its transfer.)
 """
 
 import uuid
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import ColumnElement, exists, func, select
+from sqlalchemy import ColumnElement, exists, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from purser import voids
@@ -35,6 +35,16 @@ from purser.models import Account, Event, Match, Posting, Transaction
 # A chain is a handful of corrections long; the walks stop here even if a
 # cycle could ever be built by hand.
 _MAX_HOPS = 64
+
+
+def own_bank_leg_clause(
+    transaction: Any = Transaction, posting: Any = Posting
+) -> ColumnElement[bool]:
+    """A split's destination postings are never sightings from that bank."""
+    return or_(
+        transaction.split_account_id.is_(None),
+        transaction.split_account_id == posting.account_id,
+    )
 
 
 def chain_head_clause() -> ColumnElement[bool]:
@@ -97,14 +107,24 @@ def _sightings() -> tuple[Any, Any, Any]:
         Event.entity_id == earlier.id,
         earlier.source_fetch_id.is_not(None),
     )
+    first_leg, second_leg = aliased(Posting), aliased(Posting)
+    same_own_account = exists().where(
+        first_leg.transaction_id == earlier.id,
+        second_leg.transaction_id == later.id,
+        first_leg.account_id == second_leg.account_id,
+        own_bank_leg_clause(earlier, first_leg),
+        own_bank_leg_clause(later, second_leg),
+    )
     stmt = (
         select(earlier.id, later.id)
         .join(later, later.id == earlier.superseded_by)
         .where(
             earlier.status == "void",
             ~settled.exists(),
-            _one_real_leg(earlier.id) | converted,
-            _one_real_leg(later.id),
+            _one_real_leg(earlier.id) | earlier.split_account_id.is_not(None) | converted,
+            _one_real_leg(later.id) | later.split_account_id.is_not(None),
+            (earlier.split_account_id.is_(None) & later.split_account_id.is_(None))
+            | same_own_account,
         )
         .order_by(earlier.created_at, earlier.id)
     )
@@ -160,7 +180,13 @@ def _forward(session: Session, ids: Collection[uuid.UUID]) -> dict[uuid.UUID, uu
     return step
 
 
-def current_rows(session: Session, ids: Collection[uuid.UUID]) -> dict[uuid.UUID, uuid.UUID]:
+def current_rows(
+    session: Session,
+    ids: Collection[uuid.UUID],
+    *,
+    advance: Callable[[Session, Collection[uuid.UUID]], dict[uuid.UUID, uuid.UUID]] = _forward,
+    cap: int | None = _MAX_HOPS,
+) -> dict[uuid.UUID, uuid.UUID]:
     """``{row: the row that carries its bank line now}`` — the row itself
     when nothing replaced it: forward through corrections and through the
     rows that carry a void row's bank line on (a pending's posted successor,
@@ -168,11 +194,29 @@ def current_rows(session: Session, ids: Collection[uuid.UUID]) -> dict[uuid.UUID
     forward walk an explicit confirm, a reject and a card's decision follow
     stale ids with (#386 review), and the hold of a matched row."""
     current = {row_id: row_id for row_id in ids}
-    for _ in range(_MAX_HOPS):
-        step = _forward(session, set(current.values()))
-        if not step:
-            break
-        current = {row_id: step.get(now, now) for row_id, now in current.items()}
+    if cap is not None:
+        for _ in range(cap):
+            step = advance(session, set(current.values()))
+            if not step:
+                break
+            current = {row_id: step.get(now, now) for row_id, now in current.items()}
+        return current
+
+    front = set(ids)
+    edges: dict[uuid.UUID, uuid.UUID] = {}
+    visited: set[uuid.UUID] = set()
+    while front:
+        step = advance(session, front)
+        edges.update(step)
+        visited.update(front)
+        front = set(step.values()) - visited
+    for start in current:
+        now = start
+        path = {now}
+        while (later := edges.get(now, now)) not in path:
+            path.add(later)
+            now = later
+        current[start] = now
     return current
 
 

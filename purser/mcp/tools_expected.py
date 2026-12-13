@@ -9,6 +9,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from purser import transaction_identity
 from purser.mcp._registry import _amount, _principal, _run, _token_row, audited_tool
 from purser.privacy import NOTHING, Emits
 
@@ -42,7 +43,13 @@ async def payment_candidates(transaction_id: str, days: int | None = None) -> di
     def op(session: Session) -> dict[str, Any]:
         from purser import expected
 
-        found = expected.candidates(session, tx_id=uuid.UUID(transaction_id), days=days)
+        found = expected.candidates(
+            session,
+            tx_id=transaction_identity.resolve(
+                session, uuid.UUID(transaction_id), role="occurrence"
+            ),
+            days=days,
+        )
         shown = found["rows"][:10]
         return {
             "transaction_id": str(found["transaction_id"]),
@@ -91,7 +98,9 @@ async def settle_expected(
 
         tx = expected.settle(
             session,
-            tx_id=uuid.UUID(transaction_id),
+            tx_id=transaction_identity.resolve(
+                session, uuid.UUID(transaction_id), role="occurrence"
+            ),
             token=_token_row(session, _principal()),
             amount=Decimal(amount) if amount is not None else None,
             date=date_type.fromisoformat(date) if date else None,
@@ -116,7 +125,9 @@ async def reschedule_expected(transaction_id: str, date: str) -> dict[str, Any]:
 
         tx = expected.reschedule(
             session,
-            tx_id=uuid.UUID(transaction_id),
+            tx_id=transaction_identity.resolve(
+                session, uuid.UUID(transaction_id), role="occurrence"
+            ),
             date=date_type.fromisoformat(date),
             token=_token_row(session, _principal()),
         )
@@ -141,7 +152,11 @@ async def remind_tomorrow(transaction_id: str) -> dict[str, Any]:
         from purser import expected
 
         tx = expected.remind(
-            session, tx_id=uuid.UUID(transaction_id), token=_token_row(session, _principal())
+            session,
+            tx_id=transaction_identity.resolve(
+                session, uuid.UUID(transaction_id), role="occurrence"
+            ),
+            token=_token_row(session, _principal()),
         )
         assert tx.remind_on is not None
         return {"transaction_id": str(tx.id), "remind_on": tx.remind_on.isoformat()}

@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from purser import db
-from purser.models import AuditLog
+from purser.models import Account, AuditLog, Connection
 from tests.conftest import now, today
 
 
@@ -350,3 +350,310 @@ def test_a_buy_links_the_captured_lot_over_rest(admin_client: TestClient, broker
         },
     )
     assert split.status_code == 422 and "link_lot" in split.text
+
+
+def _response(request, status=200):
+    assert request.status_code == status, request.text
+    return request.json()
+
+
+def _event(client, position, kind, day, quantity, **fields):
+    return _response(
+        client.post(
+            f"/positions/{position}/events",
+            json={
+                "kind": kind,
+                "occurred_on": day.isoformat(),
+                **({"quantity": quantity} if quantity is not None else {}),
+                **fields,
+            },
+        ),
+        201,
+    )["event"]
+
+
+def test_lot_page_values_split_shares_and_terms(admin_client, broker, pinned_clock):
+    from datetime import UTC, datetime
+    from decimal import Decimal
+
+    pinned_clock.set(datetime(2025, 2, 28, 12, tzinfo=UTC))
+    acquired = date(2024, 2, 29)
+    position = _response(
+        admin_client.post(
+            f"/accounts/{broker}/positions",
+            json={"symbol": "XLOT", "as_of": acquired.isoformat(), "quantity": "2"},
+        ),
+        201,
+    )["id"]
+    _event(admin_client, position, "buy", acquired, "10", price="10", funded_from="none", lot={})
+    _response(
+        admin_client.post(
+            "/prices", json={"symbol": "XLOT", "date": acquired.isoformat(), "close": "12"}
+        ),
+    )
+    _event(
+        admin_client,
+        position,
+        "split",
+        acquired + timedelta(days=1),
+        None,
+        split_numerator=2,
+        split_denominator=1,
+    )
+    _event(
+        admin_client,
+        position,
+        "sell",
+        today(),
+        "6",
+        price="8",
+        lot_method="fifo",
+        proceeds_to="none",
+    )
+
+    page = _response(admin_client.get(f"/positions/{position}/lots"))
+    [lot] = page["lots"]
+    assert Decimal(lot["remaining"]) == 14
+    assert Decimal(lot["opened_quantity"]) == 10
+    assert Decimal(lot["current_basis_per_share"]) == 5
+    assert Decimal(lot["market_value"]) == 84
+    assert Decimal(page["position"]["market_value"]) == 108
+    assert Decimal(page["unallocated_value"]) == 24
+    assert page["position"]["cost_basis"] is page["position"]["unrealized_gain"] is None
+    assert lot["term"] == "short" and lot["long_on"] == "2025-03-01"
+
+    reader = _headers(admin_client, ["read"])
+    hidden = _response(
+        admin_client.get(
+            f"/lots/{lot['id']}?withhold=amount,description",
+            headers=reader,
+        )
+    )
+    for key in ("current_basis_per_share", "market_value", "gain_pct", "unrealized_gain"):
+        assert hidden.get(key) is None
+    assert hidden["opening"].get("price") is None
+    assert hidden["disposition_rows"][0].get("price") is None
+    assert hidden["disposition_rows"][0].get("proceeds") is None
+
+    pinned_clock.advance(timedelta(days=1))
+    lot = _response(admin_client.get(f"/lots/{lot['id']}"))
+    assert lot["term"] == "long" and lot["long_on"] is None
+
+
+def test_sale_count_and_terms_exclude_transfers_and_reversals(admin_client, broker):
+    from decimal import Decimal
+
+    acquired = today() - timedelta(days=500)
+    position = _response(
+        admin_client.post(
+            f"/accounts/{broker}/positions",
+            json={"symbol": "XTRD", "as_of": acquired.isoformat()},
+        ),
+        201,
+    )["id"]
+    for day in (acquired, acquired + timedelta(days=1)):
+        _event(admin_client, position, "buy", day, "5", price="10", funded_from="none", lot={})
+    _event(
+        admin_client,
+        position,
+        "sell",
+        today(),
+        "6",
+        price="13",
+        lot_method="fifo",
+        proceeds_to="none",
+    )
+    _event(admin_client, position, "transfer_out", today(), "1", lot_method="fifo")
+    undone = _event(
+        admin_client,
+        position,
+        "sell",
+        today(),
+        "1",
+        price="20",
+        lot_method="fifo",
+        proceeds_to="none",
+    )
+    _response(admin_client.post(f"/position-events/{undone['id']}/reverse"))
+    gains = _response(
+        admin_client.get(
+            f"/accounts/{broker}/realized-gains", params={"year": today().year, "symbol": "XTRD"}
+        )
+    )
+    assert gains["sales"] == 1 and gains["long"]["disposals"] == 3
+    assert Decimal(gains["long_sales"]["gain"]) == 18
+    assert not gains["long_sales"]["incomplete"]
+
+    simple = _response(
+        admin_client.post(
+            f"/accounts/{broker}/positions",
+            json={
+                "symbol": "XSIM",
+                "as_of": acquired.isoformat(),
+                "quantity": "2",
+                "cost_basis": "20",
+            },
+        ),
+        201,
+    )["id"]
+    _event(admin_client, simple, "sell", today(), "1", price="15", proceeds_to="none")
+    gains = _response(
+        admin_client.get(
+            f"/accounts/{broker}/realized-gains", params={"year": today().year, "symbol": "XSIM"}
+        )
+    )
+    assert gains["sales"] == 1
+    assert gains["short_sales"] == gains["long_sales"] == {"gain": None, "incomplete": True}
+
+
+def test_closed_lots_from_an_earlier_position_page_in_acquisition_order(admin_client, broker):
+    earlier, sale, reopened = (today() - timedelta(days=days) for days in (20, 5, 3))
+    path = f"/accounts/{broker}/positions"
+    old = _response(
+        admin_client.post(path, json={"symbol": "XRET", "as_of": earlier.isoformat()}), 201
+    )["id"]
+    _event(admin_client, old, "buy", earlier, "3", price="12", funded_from="none", lot={})
+    _event(admin_client, old, "sell", sale, "3", price="14", lot_method="fifo", proceeds_to="none")
+    _response(admin_client.patch(f"/positions/{old}", json={"closed": True}))
+    assert _response(admin_client.get(f"/accounts/{broker}/holdings/summary"))["lines"] == []
+    assert (
+        _response(admin_client.get(path, params={"symbol": "xret", "include_closed": True}))[0][
+            "id"
+        ]
+        == old
+    )
+    current = _response(
+        admin_client.post(path, json={"symbol": "XRET", "as_of": reopened.isoformat()}), 201
+    )["id"]
+    _event(admin_client, current, "buy", reopened, "4", price="11", funded_from="none", lot={})
+
+    url = f"/positions/{current}/lots"
+    first = _response(admin_client.get(url, params={"show_closed": True, "limit": 1}))
+    assert first["lots"][0]["position_id"] == old and first["lots"][0]["status"] == "closed"
+    second = _response(
+        admin_client.get(
+            url, params={"show_closed": True, "limit": 1, "cursor": first["next_cursor"]}
+        )
+    )
+    assert second["lots"][0]["position_id"] == current and second["next_cursor"] is None
+    assert first["position"] == second["position"] and second["summary"]["open_lots"] == 1
+    listing = _response(admin_client.get(f"/accounts/{broker}/holdings/summary"))
+    assert listing["lines"][0]["open_lots"] == 1 and listing["unvested"] == []
+    # A brokerage with a real feed mapping can switch while its manual snapshot is
+    # still the latest. File-imported cash history remains ordinary ledger history.
+    feed_start = today() - timedelta(days=15)
+    with db.get_sessionmaker()() as session:
+        account = session.get(Account, uuid.UUID(broker))
+        assert account is not None
+        conn = Connection(status="active")
+        session.add(conn)
+        session.flush()
+        account.connection_id = conn.id
+        account.external_id = "example-broker-feed"
+        account.feed_start = feed_start
+        session.commit()
+    qif = "!Account\nNPlan\nTBank\n^\n!Type:Bank\n"
+    for day in (feed_start - timedelta(days=1), feed_start + timedelta(days=1)):
+        qif += f"D{day:%m/%d/%Y}\nT-5.00\nPExample fee\n^\n"
+    _response(
+        admin_client.post(
+            "/import/qif", json={"account_map": {"Plan": "assets.plan"}, "content": qif}
+        )
+    )
+    register = _response(admin_client.get("/transactions", params={"account": broker}))
+    assert {row["date"] for row in register["items"]} >= {
+        (feed_start - timedelta(days=1)).isoformat(),
+        (feed_start + timedelta(days=1)).isoformat(),
+    }
+    _response(admin_client.patch(f"/accounts/{broker}", json={"holdings_source": "feed"}))
+    stale = _response(admin_client.get(f"/accounts/{broker}/holdings/summary"))
+    assert stale["lines"][0]["source"] == "manual" and stale["lines"][0]["open_lots"] is None
+
+
+def test_award_only_summary_is_outside_owned_totals_and_sums_same_day_ordinal_vests(
+    admin_client, broker
+):
+    from decimal import Decimal
+
+    endpoint = f"/accounts/{broker}/award-captures"
+    vests_on = (today() + timedelta(days=3)).isoformat()
+    body = {
+        "as_of": today().isoformat(),
+        "captured_at": now().isoformat(),
+        "completeness": "complete",
+        "awards": [
+            {
+                "grant_ref": "example-grant",
+                "symbol": "XAWD",
+                "granted_on": today().isoformat(),
+                "granted_quantity": "50",
+                "schedule": [
+                    {"vest_date": vests_on, "quantity": "20", "ordinal": 1},
+                    {"vest_date": vests_on, "quantity": "30", "ordinal": 2},
+                ],
+            }
+        ],
+    }
+    preview = _response(admin_client.post(endpoint, json=body))
+    _response(
+        admin_client.post(
+            endpoint, json={**body, "dry_run": False, "expect_hash": preview["plan_hash"]}
+        )
+    )
+    _response(
+        admin_client.post(
+            "/prices", json={"symbol": "XAWD", "date": today().isoformat(), "close": "12"}
+        ),
+    )
+    summary = _response(admin_client.get(f"/accounts/{broker}/holdings/summary"))
+    portfolio = _response(admin_client.get("/holdings/portfolio"))
+    line = next(a for a in portfolio["accounts"] if a["account_id"] == broker)
+    for data in (summary, line):
+        assert data["lines"] == [] and Decimal(data["total"]) == 0
+        [award] = data["unvested"]
+        assert award["symbol"] == "XAWD"
+        assert Decimal(award["units"]) == Decimal(award["next_vest_units"]) == 50
+        assert Decimal(award["next_vest_value"]) == 600 and award["next_vest_date"] == vests_on
+
+
+def test_lot_opened_by_a_direct_vest_shows_the_recorded_vest(admin_client, broker):
+    from decimal import Decimal
+
+    acquired = today() - timedelta(days=2)
+    position = _response(
+        admin_client.post(
+            f"/accounts/{broker}/positions",
+            json={"symbol": "XVST", "as_of": acquired.isoformat()},
+        ),
+        201,
+    )["id"]
+    _event(
+        admin_client,
+        position,
+        "vest",
+        acquired,
+        "6",
+        price="12",
+        gross_quantity="10",
+        withheld_quantity="4",
+    )
+    [lot] = _response(admin_client.get(f"/positions/{position}/lots"))["lots"]
+    endpoint = f"/lots/{lot['id']}"
+    details = _response(admin_client.get(endpoint))
+    assert details["opening"]["kind"] == "vest"
+    assert details["vest"]["date"] == acquired.isoformat()
+    assert {
+        key: Decimal(details["vest"][key]) for key in ("gross", "withheld", "delivered", "price")
+    } == {
+        "gross": 10,
+        "withheld": 4,
+        "delivered": 6,
+        "price": 12,
+    }
+    limited = _response(
+        admin_client.get(
+            endpoint, params={"withhold": "amount"}, headers=_headers(admin_client, ["read"])
+        )
+    )
+    assert limited["vest"].get("price") is None
+    assert Decimal(limited["vest"]["delivered"]) == 6

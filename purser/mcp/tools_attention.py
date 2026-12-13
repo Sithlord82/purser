@@ -424,7 +424,7 @@ async def needs_attention(
     level, title and help. Problems (level problem): late_bills (planned
     payments, deposits and transfers past their date with nothing recorded
     yet: a schedule's occurrence, a one-off planned ahead, an uncleared
-    imported row), unmatched_entries (a purchase entered by hand after the
+    imported row), unmatched_entries (a manual transaction recorded after the
     fact that no bank row has matched, only the entry match window plus 2
     days past it (7 by default): nothing is owed, its bank row is what is
     missing), reconciliation_adjustments, sign_changes (sign_change: the bank re-sent
