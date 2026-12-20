@@ -414,26 +414,27 @@ class TestClaimAndSecrets:
         assert resp.status_code == 422
 
     def test_missing_encryption_key_is_clear_error(
-        self, admin_client: TestClient, monkeypatch: pytest.MonkeyPatch
+        self, clean_db: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        import os
+        from contextlib import closing
 
-        import purser.config
-        from tests.conftest import TEST_ENCRYPTION_KEY
+        from purser.api.app import create_app
+        from purser.config import get_settings
 
-        # Admin setup writes an (encrypted, #137) audit row, so it needs the key;
-        # admin_client creates the admin first, THEN the key is dropped — the
-        # assertion is that spending the setup token without a key is a clear,
-        # named error.
-        os.environ.pop("PURSER_ENCRYPTION_KEY", None)
-        purser.config.get_settings.cache_clear()
-        try:
-            resp = admin_client.post("/connections", json={"setup_token": SETUP_TOKEN})
-            assert resp.status_code in (409, 422)
-            assert "PURSER_ENCRYPTION_KEY" in resp.text
-        finally:
-            os.environ["PURSER_ENCRYPTION_KEY"] = TEST_ENCRYPTION_KEY
-            purser.config.get_settings.cache_clear()
+        # This request deliberately runs without a key after setup. Use the
+        # HTTP client without starting the lifespan listeners: they need the
+        # same key to decrypt setup notifications on a background task.
+        with closing(TestClient(create_app())) as client:
+            assert client.post("/auth/setup", json=ADMIN_SETUP).status_code == 201
+            try:
+                with monkeypatch.context() as patch:
+                    patch.delenv("PURSER_ENCRYPTION_KEY")
+                    get_settings.cache_clear()
+                    resp = client.post("/connections", json={"setup_token": SETUP_TOKEN})
+                    assert resp.status_code in (409, 422)
+                    assert "PURSER_ENCRYPTION_KEY" in resp.text
+            finally:
+                get_settings.cache_clear()
 
 
 sf_transactions = st.lists(
