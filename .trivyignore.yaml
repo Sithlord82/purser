@@ -14,6 +14,9 @@
 # Re-reviewed 2026-12-19 (deploy run 21209): two new libsqlite3 IDs on the same version, both FTS5
 # heap overflows reached only by a full-text query (CVE-2026-154739, CVE-2026-154740); Debian has
 # no fixed version. The readers issue none and open no virtual table. No other ID or version changed.
+# Re-reviewed 2026-12-22 (#1547): the 2026.12.7 candidate's arm64 scan failed on glibc's
+# CVE-2026-146838 (libc6, libc-bin 2.41-12+deb13u6; Debian trixie no-dsa, no fixed version). It needs a
+# process running in a locale built from the CP1255 charmap (yi_US); the image has no such locale.
 # Re-review reachability on code/image changes; never extend dates automatically.
 # Raw scan artifacts retain all findings. New versions and new IDs fail closed.
 vulnerabilities:
@@ -84,6 +87,13 @@ vulnerabilities:
       Reviewed 2026-12-19. Heap overflow in FTS5's fts5MergePrefixLists(); needs a prefix full-text query (MATCH 'term*') on an FTS5 table whose index holds malformed position lists, which SQL or a crafted database file can leave. Purser's only SQLite use is reading a Quicken for Mac data file a person supplies (purser.core.quicken_mac, #810, and purser.core.quicken_mac_investments, #811, through the same hardened connection). No full-text query is issued and no virtual table the file defines is opened: a reader's name that is a virtual table is refused from the catalog before anything is read, and the readers' fixed SELECTs then run only on the plain tables the catalog check found, under a deny-by-default authorizer that allows reads of the columns they name in those tables, the schema pragmas they use on those tables, and no function but coalesce (tests/test_quicken_mac.py: an FTS5 table in the file is never opened). In the built image, libsqlite3.so.0 (3.46.1, FTS5 compiled in) is loaded only by Python's _sqlite3, which only the two readers import (SQLAlchemy's unused sqlite dialect aside; the database is Postgres), and by liblastlog2 for lslogins, which Purser never runs (it starts no process); there is no sqlite3 shell. Debian trixie has no fixed version.
     purls:
       - pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2
+  - id: CVE-2026-146838
+    expired_at: 2026-12-31
+    statement: >-
+      Reviewed 2026-12-22 (#1547). glibc's CP1255 charmap declares MB_CUR_MAX 1 although the charset needs up to 3 bytes a character, so a program running in a locale compiled from that charmap (only yi_US.CP1255) that sizes an output buffer with MB_CUR_MAX before wcrtomb() or wcsrtombs() can overflow it. The upstream fix (glibc 622b721b, GLIBC-SA-2026-0036) changes only the CP1255 and CP1258 charmap sources that localedef compiles; the iconv converters (gconv modules) are not changed and not affected. The built image cannot enter that locale: locale -a lists only C, C.utf8 and POSIX, there is no /usr/lib/locale/locale-archive, no /usr/share/i18n charmaps and no locales or locales-all package, and setlocale(LC_CTYPE, "yi_US.CP1255") fails (checked in the built amd64 and arm64 images). The image sets LANG=C.UTF-8 (MB_CUR_MAX 6, correct); Purser never calls setlocale, the locale comes only from the operator's environment, and imported data (files, bank feeds) never selects it; Python decodes text with its own codecs, not glibc. No library Purser loads imports wcrtomb or wcsrtombs (nm -D over every ELF file in the image: libpython imports wcstombs, psycopg's bundled libldap wcstombs and wctomb; the rest are base-system tools Purser never starts, as it starts no process). Debian trixie has no fixed version (no-dsa, minor issue); fixed in sid's 2.43-10.
+    purls:
+      - pkg:deb/debian/libc6@2.41-12%2Bdeb13u6
+      - pkg:deb/debian/libc-bin@2.41-12%2Bdeb13u6
   - id: CVE-2026-16742
     expired_at: 2026-12-31
     statement: >-
